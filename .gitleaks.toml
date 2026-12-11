@@ -1,0 +1,6 @@
+# gitleaks configuration for the published a4sx CLI.
+# Deliberately narrow: the defaults only. If a rule fires on a scrubber's own pattern or a word example in a
+# comment, allow-list that rule with a line regex and a reason here — never a whole file.
+title = "a4sx CLI"
+[extend]
+useDefault = true

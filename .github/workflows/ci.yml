@@ -1,0 +1,125 @@
+# CI for the published a4sx CLI: compile and smoke the two client files, and scan for leaked secrets.
+# Limits the owner set (2026-12-11): pull_request and push to main only (never pull_request_target),
+# `permissions: contents: read`, no secrets, every action pinned by its full commit sha.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+# Not `cli-release` (that group belongs to the release workflow). A newer push to a PR replaces the running check;
+# runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  cli-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: compile
+        run: python -I -m py_compile cli/amdx.py cli/ipc_proxy.py
+      - name: ipc_proxy.py is the file amdx.py pins
+        run: |
+          python -I - <<'PY'
+          import hashlib, re, sys
+          src = open("cli/amdx.py", encoding="utf-8").read()
+          pin = re.search(r'^IPC_PROXY_SHA = "([0-9a-f]{64})"', src, re.M).group(1)
+          got = hashlib.sha256(open("cli/ipc_proxy.py", "rb").read()).hexdigest()
+          if got != pin:
+              raise SystemExit(f"cli/ipc_proxy.py is {got}, amdx.py pins {pin}")
+          print("ipc_proxy.py matches the pin")
+          PY
+      - name: the client files stand alone
+        run: |
+          python -I - <<'PY'
+          # self-containment, not stdlib-only: the proxy needs the `cryptography` package. What must NOT appear is
+          # an import of a module of this project that is not published here, static or dynamic.
+          import ast, pathlib, sys
+          ok = set(sys.stdlib_module_names) | {"ipc_proxy", "cryptography"}
+          # the dynamic loads amdx.py does on purpose, by the module name each gives the loaded file (reviewed)
+          dynamic_ok = {"a4sx_browser_host", "a4sx_ipc_proxy_cstream"}
+          dynamic = {"__import__", "import_module", "spec_from_file_location", "run_path", "run_module"}
+          bad = []
+          for name in ("cli/amdx.py", "cli/ipc_proxy.py"):
+              tree = ast.parse(pathlib.Path(name).read_text(encoding="utf-8"))
+              for node in ast.walk(tree):
+                  mods = []
+                  if isinstance(node, ast.Import):
+                      mods = [a.name.split(".")[0] for a in node.names]
+                  elif isinstance(node, ast.ImportFrom):
+                      if node.level:
+                          bad.append(f"{name}:{node.lineno}: relative import (the client files are not a package)")
+                          continue
+                      mods = [node.module.split(".")[0]]
+                  elif isinstance(node, ast.Call):
+                      f = node.func
+                      fn = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+                      if isinstance(f, ast.Name) and fn in {"exec", "eval"}:
+                          bad.append(f"{name}:{node.lineno}: {fn}() of a string")
+                      elif fn in dynamic:
+                          a = node.args[0] if node.args else None
+                          lit = a.value if isinstance(a, ast.Constant) and isinstance(a.value, str) else None
+                          if lit not in dynamic_ok:
+                              bad.append(f"{name}:{node.lineno}: dynamic import {fn}({lit!r}) is not on the reviewed list")
+                  for m in mods:
+                      if m not in ok:
+                          bad.append(f"{name}:{node.lineno}: {m} (not the standard library, a published file or a declared dependency)")
+          if bad:
+              print("the client files do not stand alone:\n" + "\n".join(bad))
+              raise SystemExit(1)
+          print("self-contained")
+          PY
+      - name: version and help from a clean home
+        run: |
+          cwd=$(mktemp -d) home=$(mktemp -d)
+          (cd "$cwd" && HOME="$home" python -I "$GITHUB_WORKSPACE/cli/amdx.py" --version)
+          (cd "$cwd" && HOME="$home" python -I "$GITHUB_WORKSPACE/cli/amdx.py" --help >/dev/null)
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the whole history: a secret added and removed again inside a PR is still published
+      # gitleaks itself, pinned by version and verified by sha256, unpacked outside the checkout. No action and no
+      # token: the gitleaks action needs a licence secret for organisation repositories.
+      - name: fetch gitleaks 8.30.1
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --proto '=https' --tlsv1.2 -o gl.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gl.tar.gz" | sha256sum -c -
+          tar -xzf gl.tar.gz gitleaks
+          ./gitleaks version
+      # The scan is only meaningful if the scanner fires. Prove it on a key-shaped block made here and now, in a
+      # temporary directory: random bytes, never a real key, and the BEGIN/END words are assembled at run time so
+      # this file holds nothing secret-shaped. It must find exactly a `private-key` leak (exit 42), not just fail.
+      - name: the scanner is not blind
+        run: |
+          d=$(mktemp -d)
+          kind="PRIVATE KEY"
+          { printf -- '-----BEGIN %s-----\n' "$kind"
+            head -c 1218 /dev/urandom | base64 -w 64
+            printf -- '-----END %s-----\n' "$kind"; } > "$d/canary.pem"
+          rc=0
+          "$RUNNER_TEMP/gitleaks" dir --no-banner --redact --config .gitleaks.toml --exit-code 42 \
+            --report-format json --report-path "$d/report.json" "$d/canary.pem" >/dev/null 2>&1 || rc=$?
+          if [ "$rc" -ne 42 ]; then
+            echo "gitleaks exited $rc on a planted key, expected 42 (leak found): the scan below would mean nothing"
+            exit 1
+          fi
+          python3 -I -c 'import json,sys; ids={f["RuleID"] for f in json.load(open(sys.argv[1]))}; sys.exit(0 if "private-key" in ids else f"rules fired: {sorted(ids)}")' "$d/report.json"
+          echo "the scanner fires when there is something to find"
+      - name: scan the history and the tree
+        run: |
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact --config .gitleaks.toml .
+          "$RUNNER_TEMP/gitleaks" dir --no-banner --redact --config .gitleaks.toml .
