@@ -1621,7 +1621,7 @@ GROK_TURN_NOTICE_PREFIXES = ("policy:", "closed-preset:")
 #: credstore-warn: the harnesses that never read the quiet-notice spool at a prompt (no UserPromptSubmit hook): their
 #: safety notices (GROK_TURN_NOTICES, e.g. "mesh-stopped") go to them at once through their own deliver path. A new
 #: prompt-less harness with a deliver path joins here.
-NOTICE_TURN_HARNESSES = frozenset(("grok", "codex", "agy", "claude-stream"))   # agy, claude-stream: no prompt hook
+NOTICE_TURN_HARNESSES = frozenset(("grok", "codex", "agy", "claude-stream", "opencode"))   # agy, claude-stream, OpenCode: no prompt hook
 
 
 def grok_turn_notice(conf, key) -> bool:
@@ -17024,7 +17024,8 @@ PEER_TEXT_ESCAPES = (("&", "&amp;"), ("<", "&lt;"), ("\uff1c", "&lt;"), ("\ufe64
 #: renderer parses markup or tags: PEER_TEXT_ESCAPES too). A harness not in it gets "markup" (the safe side).
 #: claude-stream (headless Claude Code, the turn is a user-role message: HAP P0/P1): markup, so no tag-like text in a
 #: peer's body reads as one to the model
-PEER_TEXT_HOSTS = {"grok": "plain", "codex": "plain", "agy": "markup", "claude-stream": "markup"}
+PEER_TEXT_HOSTS = {"grok": "plain", "codex": "plain", "agy": "markup", "claude-stream": "markup",
+                   "opencode": "markup"}   # OpenCode (experimental): its renderer unchecked, so the safe side
 
 
 def hc_normalise(text):
@@ -17855,7 +17856,8 @@ def codex_inject(path, thread_id, text, timeout=CODEX_RPC_TIMEOUT, info=None):
 # agy's own text. The proxy never answers what the agent asks (session/request_permission goes to the person).
 # Another ACP harness (Gemini CLI) joins ACP_HARNESSES with its own runner; this side doesn't change.
 #: claude-stream: a headless Claude Code cell (amdx _CStreamDriver) serves the same control socket protocol
-ACP_HARNESSES = frozenset(("agy", "claude-stream"))
+#: OpenCode (experimental, tester cut): `opencode acp`, the same path
+ACP_HARNESSES = frozenset(("agy", "claude-stream", "opencode"))
 ACP_RPC_TIMEOUT = 20.0          # the whole exchange with the runner (it waits up to its own accept window inside)
 ACP_STATUS_TIMEOUT = 3.0
 ACP_RECV_MAX = 1 << 16          # the runner's answers are small
@@ -24800,8 +24802,8 @@ def main_run(argv):
             conf["acp_key_file"] = a.acp_key_file
     elif a.harness_kind is not None:   # Grok cells (experimental): the harness is Grok Build, not Claude Code
         if a.harness_kind != "grok":
-            die(EXIT_CONFIG, "--harness-kind takes grok, codex, browser, agy or claude-stream (the a4sx launcher writes it); "
-                             "nothing was started")
+            die(EXIT_CONFIG, "--harness-kind takes grok, codex, browser, agy, claude-stream or opencode (the a4sx launcher "
+                             "writes it); nothing was started")
         home, gbin = a.grok_home, a.grok_bin
         if not (home and os.path.isabs(home) and gbin and os.path.isabs(gbin)):
             die(EXIT_CONFIG, "--harness-kind grok needs --grok-home and --grok-bin, both absolute; nothing was started")
