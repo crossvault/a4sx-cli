@@ -1,5 +1,5 @@
 a4sx CLI
-Copyright 2026 CrossVault GmbH and Christoph Heuwieser
+Copyright 2026 crossVault GmbH and Christoph Heuwieser
 
 The BIP-39 English word list in cli/ipc_proxy.py (HC_BIP39) is from BIP 39 (bitcoin/bips, bip-0039/english.txt;
 also trezor/python-mnemonic, https://github.com/trezor/python-mnemonic/blob/f3348b32217d2bacf7438f5c40e8da4653887c70/LICENSE),
