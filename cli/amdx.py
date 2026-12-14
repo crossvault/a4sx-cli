@@ -54,7 +54,7 @@ and stays the fallback if the copy fails.
 
 Environment (first non-empty wins; see specs/cli/v0.3.md):
   A4SX_<X>  ->  AGENT_MDX_<X>                      for X in SESSION, BASE, API_KEY, UPSTREAM_KEY
-  A4SX_<X>  ->  AMDX_<X>                           for the hint vars DEFAULT_HEADERS, DEFAULT_MODEL,
+  A4SX_<X>                                         for the hint vars DEFAULT_HEADERS, DEFAULT_MODEL,
                                                    FLEET_ROUTER_HOSTS, HINTS, NO_BROWSER
 """
 from __future__ import annotations
@@ -1144,7 +1144,7 @@ def pf_win_utf8_stdio():
 # === PLATFORM END ===
 
 
-__version__ = "0.59.132"   # CLI version — bump on every change to this file
+__version__ = "0.59.156"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,
@@ -1161,8 +1161,8 @@ LEGACY_SLUG = "agent-mdx"                # frozen: ~/.config/agent-mdx, AGENT_MD
 ENV_PREFIX = re.sub(r"[^A-Z0-9]", "_", BRAND_SLUG.upper()) + "_"     # "A4SX_"
 #: Env precedence for the user-facing vars: new prefix, then the agent-mdx names.
 ENV_PREFIXES = (ENV_PREFIX, "AGENT_MDX_")
-#: Env precedence for the opt-in hint vars (AMDX_DEFAULT_HEADERS, AMDX_HINTS, …).
-HINT_ENV_PREFIXES = (ENV_PREFIX, "AMDX_")
+#: Env prefix for the opt-in hint vars (A4SX_DEFAULT_HEADERS, A4SX_HINTS, …).
+HINT_ENV_PREFIXES = (ENV_PREFIX,)
 #: The retired prefix: never read as a setting (owner order 387d33f9 removed reading only), still stripped as a
 #: credential: a leftover <prefix>SESSION / API_KEY / UPSTREAM_KEY in a person's shell never reaches a child.
 ENV_RETIRED_PREFIXES = ("POLARIS_",)   # legacy prefix: stripped from child envs, never read (owner order 387d33f9 removed reading only)
@@ -1255,6 +1255,123 @@ SESSION_FLAG = ROUTER_FLAG = ""
 _set_prog(_invoked_name())
 
 
+# --- a system helper's environment (#2950) ------------------------------------------------------------------------
+#: A system helper a4sx starts (omarchy-agent-account-home, herdr, PowerShell, sudo, qrencode, the keyring and
+#: keychain tools, ioreg, ps, taskkill, bwrap) gets this ALLOW-list of the person's environment, never all of it: no
+#: a4sx, old-CLI or legacy-prefix variable (AMDX_DEFAULT_HEADERS may carry an auth header), no session (A4SX_SESSION),
+#: no provider key (ANTHROPIC_*, OPENAI_*). Built on an agent-binary probe's list (#2894, AGENT_PROBE_ENV_*), plus USER
+#: and LOGNAME (scripts like Omarchy's name the account by them). Each call site adds only the names that helper needs.
+HELPER_ENV_ALLOW = AGENT_PROBE_ENV_ALLOW + ("USER", "LOGNAME")
+#: LC_*, MISE_* as a probe's; XDG_*: all of it, not only a probe's four folders: where the session's services
+#: (XDG_RUNTIME_DIR: herdr's, D-Bus's sockets) and a tool's own config and data live. A MISE_* never passes when it
+#: looks like a secret (MISE_GITHUB_TOKEN, MISE_SOPS_AGE_KEY) or holds a user:password@ URL
+HELPER_ENV_ALLOW_PREFIXES = AGENT_PROBE_ENV_ALLOW_PREFIXES + ("XDG_",)
+#: Windows only, compared case-insensitively: what a process needs to start there (a probe's list)
+HELPER_ENV_ALLOW_WIN = AGENT_PROBE_ENV_ALLOW_WIN
+_HELPER_ENV_URL_CRED_RE = re.compile(r"://[^/@\s]*:[^/@\s]*@")
+#: omarchy-agent-account-home: Omarchy's scripts may ask the desktop session (its D-Bus, the Wayland/X display, and
+#: Hyprland: `hyprctl` finds its compositor by HYPRLAND_INSTANCE_SIGNATURE; XDG_CURRENT_DESKTOP names the desktop);
+#: OMARCHY_* (its own paths) is the call site's prefix
+OMARCHY_HELPER_ENV = ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "HYPRLAND_INSTANCE_SIGNATURE",
+                      "XDG_CURRENT_DESKTOP")
+#: herdr: HERDR_* is how its CLI finds its server and the pane it runs in (HERDR_SOCKET_PATH, HERDR_PANE_ID,
+#: HERDR_ENV, HERDR_BIN_PATH: `herdr pane current` resolves the pane from HERDR_PANE_ID); nothing else of the session
+HERDR_HELPER_ENV_PREFIXES = ("HERDR_",)
+#: the keyring tools: secret-tool talks to the Secret Service over the session's D-Bus
+KEYRING_HELPER_ENV = ("DBUS_SESSION_BUS_ADDRESS",)
+#: Windows PowerShell (_deploy_ps): the system's basics the installer keeps (PSModulePath: where Get-ScheduledTask and
+#: Get-AuthenticodeSignature's modules load from; ProgramData, ProgramFiles…: where PowerShell and its modules look),
+#: and the person's profile folders (HOMEDRIVE, HOMEPATH: PowerShell's $HOME; the scheduled-task cmdlets run as them)
+DEPLOY_PS_HELPER_ENV = ("SystemRoot", "windir", "ComSpec", "PATHEXT", "OS", "NUMBER_OF_PROCESSORS",
+                        "PROCESSOR_ARCHITECTURE", "PATH", "SystemDrive", "ProgramData", "ALLUSERSPROFILE",
+                        "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles",
+                        "CommonProgramFiles(x86)", "CommonProgramW6432", "PUBLIC", "USERNAME", "USERDOMAIN",
+                        "COMPUTERNAME", "PSModulePath", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+                        "HOMEDRIVE", "HOMEPATH")
+#: --notify-cmd is the person's own command (mail, ntfy, a script): it keeps the helper's environment, as before, less
+#: a4sx's own and other agents' variables and anything that looks like a secret (#2950; a command that needs a token
+#: reads it from its own config file; cell01's decision (a), a4sx msg 3bde721d)
+NOTIFY_CMD_ENV_DROP = ("A4SX_", "AGENT_MDX_", "POLARIS_", "AMDX_", "ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_",
+                       "GROK_", "XAI_")
+#: whole names dropped too: the token-file pointer, and the agent/session markers (an agent's own environment)
+NOTIFY_CMD_ENV_DROP_NAMES = ("EMIT_TOKEN_FILE", "CLAUDECODE", "IS_SANDBOX", "GIT_CONFIG_COUNT",
+                             "GIT_CONFIG_PARAMETERS")
+#: git's environment config is one unit (GIT_CONFIG_COUNT, GIT_CONFIG_KEY_<n>, GIT_CONFIG_VALUE_<n>, and
+#: GIT_CONFIG_PARAMETERS): a value may be an http.extraheader with an Authorization, and dropping only the KEY_<n> (a
+#: KEY part) would leave every git the command runs failing on "missing config key". So all of it goes
+NOTIFY_CMD_ENV_DROP_GIT_CONFIG = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+#: A secret-shaped NAME, by its parts (split at `_`, any case), so that a word merely containing one (PATH,
+#: XAUTHORITY, KEYBOARD) stays: a part that holds one of these words anywhere (GITHUBTOKEN, ACCESSTOKEN) …
+SECRET_NAME_WORDS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "APIKEY", "BEARER",
+                     "COOKIE", "WEBHOOK")
+#: … or a part that IS one of these (SMTP_PASS, KEYCHAIN_PW, GITHUB_PAT, NTFY_AUTH, SENTRY_DSN, a bare KEY or PAT,
+#: CI_JOB_JWT, TOTP_SEED, WEBHOOK_HMAC, HASH_SALT, GITLAB_PRIVATE, APP_SIGNING, DB_CREDS, HTTP_AUTHORIZATION) …
+SECRET_NAME_PARTS = ("KEY", "PASS", "PW", "PAT", "AUTH", "DSN", "SK", "JWT", "OTP", "TOTP", "HMAC", "SALT", "PRIVATE",
+                     "SIGNING", "CREDS", "AUTHORIZATION")
+#: … or a part that ENDS in one of these (TS_AUTHKEY, PRIVATEKEY, SSHKEY, SMTPPASS, SSHPASS, NGROK_AUTHTOKEN's kin);
+#: accepted false positives: MONKEY, HOTKEY, COMPASS, BYPASS. ASKPASS is a program (SSH_ASKPASS, GIT_ASKPASS): kept
+SECRET_NAME_SUFFIXES = ("KEY", "PASS", "AUTH")
+SECRET_NAME_SUFFIX_KEEP = ("ASKPASS",)
+#: … or one of these names, or a name starting with one of these: the password managers' CLI session tokens
+#: (Bitwarden's BW_SESSION, 1Password's OP_SESSION_<account>). No SESSION part as such: XDG_SESSION_TYPE stays
+SECRET_NAMES = ("BW_SESSION", "BW_CLIENTSECRET")
+SECRET_NAME_PREFIXES = ("OP_SESSION_",)
+#: PWD is a password as a part of a longer name (MYSQL_PWD), the shell's working folder on its own (PWD, OLDPWD)
+SECRET_NAME_PWD_KEEP = ("PWD", "OLDPWD")
+#: A VALUE holding a URL whose userinfo carries a secret: a password (`user:pass@`, `:pw@`, any scheme) or, on http(s),
+#: any userinfo (`https://TOKEN@host`). A user name alone elsewhere is no secret and stays (ssh://git@host,
+#: socks5h://u@proxy, DOCKER_HOST=ssh://user@host). Searched anywhere in the value, not only at its start: a command
+#: line (`curl https://u:pw@…`) carries one as well; GIT_SSH_COMMAND='ssh -J ssh://jump@host' still stays.
+SECRET_VALUE_URL_RE = re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^/?#@\s:]*:[^/?#@\s]*@|\bhttps?://[^/?#@\s]+@")
+
+
+def _secret_shaped_name(k: str) -> bool:
+    """Whether the variable name `k` looks like it holds a secret (SECRET_NAME_WORDS, SECRET_NAME_PARTS,
+    SECRET_NAME_SUFFIXES, PWD in a longer name, SECRET_NAMES, SECRET_NAME_PREFIXES). Name parts, any case: a few false
+    positives (NO_PASSWORD_PROMPT, MONKEY) are the accepted price."""
+    u = k.upper()
+    parts = [p for p in re.split(r"[^A-Z0-9]+", u) if p]
+    return (any(w in p for p in parts for w in SECRET_NAME_WORDS) or any(p in SECRET_NAME_PARTS for p in parts)
+            or any(p.endswith(SECRET_NAME_SUFFIXES) and p not in SECRET_NAME_SUFFIX_KEEP for p in parts)
+            or ("PWD" in parts and u not in SECRET_NAME_PWD_KEEP)
+            or u in SECRET_NAMES or u.startswith(SECRET_NAME_PREFIXES))
+
+
+def _notify_cmd_env(base=None) -> dict:
+    """The environment of the person's --notify-cmd (#2950): `base` (default os.environ) without NOTIFY_CMD_ENV_DROP
+    (any case), NOTIFY_CMD_ENV_DROP_NAMES, git's environment config (NOTIFY_CMD_ENV_DROP_GIT_CONFIG), a secret-shaped
+    name (_secret_shaped_name) or a value holding a URL whose userinfo carries a secret (SECRET_VALUE_URL_RE: a
+    password, or any userinfo on http(s); a user name alone stays)."""
+    return {k: v for k, v in (os.environ if base is None else base).items()
+            if not (k.upper().startswith(NOTIFY_CMD_ENV_DROP + NOTIFY_CMD_ENV_DROP_GIT_CONFIG)
+                    or k.upper() in NOTIFY_CMD_ENV_DROP_NAMES
+                    or _secret_shaped_name(k) or SECRET_VALUE_URL_RE.search(v or ""))}
+
+
+def _helper_env(extra: tuple = (), prefixes: tuple = (), base=None, win: bool | None = None) -> dict:
+    """The environment of a system helper (#2950): of `base` (default os.environ) only HELPER_ENV_ALLOW (the proxy
+    names in any case), HELPER_ENV_ALLOW_PREFIXES and, on Windows, HELPER_ENV_ALLOW_WIN, plus the call site's `extra`
+    names and `prefixes`; on Windows every name is compared case-insensitively. Never a name that looks like a secret
+    (GROK_ENV_SECRET_RE), whatever kept it, and no MISE_* whose value holds a user:password@ URL. `win`: the
+    platform's rule (default pf_win())."""
+    win = pf_win() if win is None else win
+    names = set(HELPER_ENV_ALLOW) | set(extra) | (set(HELPER_ENV_ALLOW_WIN) if win else set())
+    pre = HELPER_ENV_ALLOW_PREFIXES + tuple(prefixes)
+    if win:
+        names, pre = {n.upper() for n in names}, tuple(p.upper() for p in pre)
+    proxies = {n for n in HELPER_ENV_ALLOW if n.endswith("_PROXY")}
+    env = {}
+    for k, v in (os.environ if base is None else base).items():
+        u = k.upper()
+        name = u if win else k
+        if not (name in names or u in proxies or name.startswith(pre)):
+            continue
+        if GROK_ENV_SECRET_RE.search(k) or (u.startswith("MISE_") and _HELPER_ENV_URL_CRED_RE.search(v or "")):
+            continue
+        env[k] = v
+    return env
+
+
 # --- config dir -------------------------------------------------------------------------------
 # New: ~/.config/<BRAND_SLUG>. Old: ~/.config/agent-mdx (frozen, docs/frozen-identifiers.md). Import
 # only READS the filesystem (new if present, else old, else new); the one-time copy runs from main()
@@ -1291,18 +1408,82 @@ LINEAGE_DIR = os.path.join(CFG_DIR, "lineage")
 DEFAULT_BASE = PUBLIC_DOMAIN
 
 
+_BASE_HOST_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
+
+
 def _base_host(b) -> tuple[str, str | None]:
-    """(the bare host of a base, its problem: None, "no_host" or "userinfo"). An empty base is the apex."""
-    b = (b or "").strip()
-    if not b:
+    """(the bare host of a base, its problem: None, "no_host", "userinfo", or "bad_host").
+    An empty/whitespace-only base is the apex (`DEFAULT_BASE`).
+
+    Non-ASCII hosts are refused (not silently IDNA-encoded) to prevent Unicode homograph spoofing;
+    callers with an IDN server can pass its explicit ASCII punycode (`xn--...`) form. Underscores
+    are accepted for Docker/LAN hostnames (e.g. `collector_1:8080`). Note: these checks are stricter
+    than `install.sh` / `install.ps1`, which are updated separately."""
+    import ipaddress
+
+    raw = (b or "").strip()
+    if not raw:
         return DEFAULT_BASE, None
-    if "://" in b:
-        b = b.split("://", 1)[1]
-    host = b.strip("/").split("/", 1)[0]
+    # Refuse backslashes, query/fragment markers, or internal whitespace/control characters anywhere
+    # in the value (before stripping any path) so `https://h/a?q=secret` or `h\evil` never slip past.
+    if "\\" in raw or "?" in raw or "#" in raw:
+        return "", "bad_host"
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return "", "bad_host"
+
+    rest = raw
+    if "://" in rest:
+        scheme, rest = rest.split("://", 1)
+        if scheme.lower() not in ("http", "https"):
+            return "", "bad_host"
+    host = rest.strip("/").split("/", 1)[0]
     if not host:
         return "", "no_host"
     if "@" in host:
         return host, "userinfo"
+
+    if host.startswith("["):
+        end = host.find("]")
+        if end < 0:
+            return "", "bad_host"
+        addr_part = host[1:end]
+        after = host[end + 1:]
+        if not addr_part or not addr_part.isascii():
+            return "", "bad_host"
+        try:
+            ipaddress.IPv6Address(addr_part)
+        except ValueError:
+            return "", "bad_host"
+        if after:
+            if not after.startswith(":"):
+                return "", "bad_host"
+            port_s = after[1:]
+            if not port_s or not port_s.isascii() or not port_s.isdigit():
+                return "", "bad_host"
+            if not (1 <= int(port_s) <= 65535):
+                return "", "bad_host"
+        return host, None
+
+    if "[" in host or "]" in host:
+        return "", "bad_host"
+
+    if ":" in host:
+        if host.count(":") > 1:
+            return "", "bad_host"
+        h_part, port_s = host.split(":", 1)
+        if not h_part:
+            return "", "no_host"
+        if not port_s or not port_s.isascii() or not port_s.isdigit():
+            return "", "bad_host"
+        if not (1 <= int(port_s) <= 65535):
+            return "", "bad_host"
+    else:
+        h_part = host
+
+    if not h_part.isascii() or not _BASE_HOST_RE.fullmatch(h_part):
+        return "", "bad_host"
+    if ".." in h_part or h_part.startswith(".") or h_part.startswith("-") or h_part.endswith("-"):
+        return "", "bad_host"
     return host, None
 
 
@@ -1322,9 +1503,9 @@ def _norm_base(b: str, saved_in: str | None = None, fix: str | None = None) -> s
 
 def _base_refusal(why: str, saved_in: str | None = None, fix: str | None = None) -> str:
     if saved_in is None:
-        t = BASE_TEXT_NO_HOST if why == "no_host" else BASE_TEXT_USERINFO
+        t = {"no_host": BASE_TEXT_NO_HOST, "userinfo": BASE_TEXT_USERINFO}.get(why, BASE_TEXT_BAD_HOST)
         return t.format(prefix=ENV_PREFIX, default=DEFAULT_BASE, prog=PROG)
-    t = BASE_TEXT_SAVED_NO_HOST if why == "no_host" else BASE_TEXT_SAVED_USERINFO
+    t = {"no_host": BASE_TEXT_SAVED_NO_HOST, "userinfo": BASE_TEXT_SAVED_USERINFO}.get(why, BASE_TEXT_SAVED_BAD_HOST)
     return t.format(file=_tilde(saved_in), default=DEFAULT_BASE, prog=PROG,
                     fix=fix or BASE_TEXT_SAVED_FIX_EDIT.format(default=DEFAULT_BASE))
 
@@ -1334,12 +1515,20 @@ BASE_TEXT_NO_HOST = ("the server address (--base or {prefix}BASE) names no host,
 BASE_TEXT_USERINFO = ("the server address (--base or {prefix}BASE) has '@' in its host part (a user name or password "
                       "before the host), and {prog} doesn't take sign-ins in the server address, so nothing was sent. "
                       "Give the host alone, like {default}.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aac82d23
+BASE_TEXT_BAD_HOST = ("the server address (--base or {prefix}BASE) isn't a valid server address: it may not contain "
+                      "spaces, backslashes, '?', '#', non-ASCII characters or extra colons, and a port must be "
+                      "1-65535. Nothing was sent. Give an ASCII host like {default} or a URL like https://{default}.")
 #: a stored server address (#2006 second review): the file it is in, and how to correct it
 BASE_TEXT_SAVED_NO_HOST = ("the server address saved in {file} (its \"base\") names no host, so nothing was sent. "
                            "To fix it, {fix}.")
 BASE_TEXT_SAVED_USERINFO = ("the server address saved in {file} (its \"base\") has '@' in its host part (a user name "
                             "or password before the host), which {prog} no longer takes, so nothing was sent. To fix "
                             "it, {fix}.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aac82d23
+BASE_TEXT_SAVED_BAD_HOST = ("the server address saved in {file} (its \"base\") isn't a valid server address: it may "
+                            "not contain spaces, backslashes, '?', '#', non-ASCII characters or extra colons, and a "
+                            "port must be 1-65535. Nothing was sent. To fix it, {fix}.")
 BASE_TEXT_SAVED_FIX_LOGIN = ("sign in again with the host alone: `{prog} login --base <host>` (it saves the host), or "
                              "edit that \"base\" line to a host like {default}")
 BASE_TEXT_SAVED_FIX_EDIT = "edit that \"base\" line to the host alone, like {default}"
@@ -5740,10 +5929,10 @@ DEFAULT_PROFILE = {
 # Opt-in host defaults for a fleet (e.g. our own dev containers), applied only where no profile
 # field sets the value. Prefer a launch profile (`amdx profile --header K=V --set model=M`), which
 # travels with the account; these env vars are for hosts that launch without one.
-#   AMDX_DEFAULT_HEADERS  a JSON object ('{"X-Example":"value"}'), or
+#   A4SX_DEFAULT_HEADERS  a JSON object ('{"X-Example":"value"}'), or
 #                         'Name: value; Name2: value' pairs separated by ';'
-#   AMDX_DEFAULT_MODEL    a model id passed as --model (e.g. 'claude-opus-4-8')
-ENV_DEFAULT_HEADERS = "AMDX_DEFAULT_HEADERS"
+#   A4SX_DEFAULT_MODEL    a model id passed as --model (e.g. 'claude-opus-4-8')
+ENV_DEFAULT_HEADERS = "A4SX_DEFAULT_HEADERS"
 # "Harness default" (owner, 2026-11-20: "lets the harness pick what it wants to run"): a profile whose model and
 # effort are the harness default passes no --model, no --effort and no CLAUDE_CODE_EFFORT_LEVEL, so Claude Code picks
 # both from its own settings. It is what the built-in default profile does, and what a blank model / no effort means
@@ -5753,11 +5942,11 @@ ENV_DEFAULT_HEADERS = "AMDX_DEFAULT_HEADERS"
 HARNESS_DEFAULT = "harness-default"
 PROFILE_EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"
 ENV_CUSTOM_HEADERS = "ANTHROPIC_CUSTOM_HEADERS"
-ENV_DEFAULT_MODEL = "AMDX_DEFAULT_MODEL"
+ENV_DEFAULT_MODEL = "A4SX_DEFAULT_MODEL"
 
 
 def _parse_default_headers(raw: str, var: str = ENV_DEFAULT_HEADERS) -> dict:
-    """AMDX_DEFAULT_HEADERS -> {name: value}. JSON object, or `Name: value` pairs split on ';'.
+    """A4SX_DEFAULT_HEADERS -> {name: value}. JSON object, or `Name: value` pairs split on ';'.
     Malformed input is reported on stderr and ignored — a bad env var never blocks a launch."""
     raw = (raw or "").strip()
     if not raw:
@@ -5768,6 +5957,7 @@ def _parse_default_headers(raw: str, var: str = ENV_DEFAULT_HEADERS) -> dict:
         except ValueError:
             obj = None
         if not isinstance(obj, dict):
+            # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 3547905f
             print(f"{PROG}: ignoring {var}: not a JSON object", file=sys.stderr)
             return {}
         return {str(k).strip(): str(v).strip() for k, v in obj.items()
@@ -5785,6 +5975,7 @@ def _parse_default_headers(raw: str, var: str = ENV_DEFAULT_HEADERS) -> dict:
             # off at a `;` cannot be told apart — so the entry's position stands in for it. `=` is not
             # a separator here: a `;`-split base64 fragment ends in `=` padding (#1491 review B4).
             shown = _header_name_for_error(part, ":")
+            # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 3547905f
             print(f"{PROG}: ignoring {var} entry #{pos} ({shown}): want 'Name: value'", file=sys.stderr)
             continue
         out[k.strip()] = v.strip()
@@ -5795,7 +5986,7 @@ def _client_defaults() -> dict:
     """The built-in defaults with the opt-in env defaults applied (read at call time)."""
     eff = {**DEFAULT_PROFILE, "headers": dict(DEFAULT_PROFILE["headers"]),
            "flags": list(DEFAULT_PROFILE["flags"])}
-    var, raw = _env_src("DEFAULT_HEADERS", HINT_ENV_PREFIXES)   # A4SX_DEFAULT_HEADERS -> AMDX_DEFAULT_HEADERS
+    var, raw = _env_src("DEFAULT_HEADERS", HINT_ENV_PREFIXES)   # A4SX_DEFAULT_HEADERS
     eff["headers"].update(_parse_default_headers(raw, var))
     model = _hint_env("DEFAULT_MODEL")
     if model:
@@ -5804,14 +5995,14 @@ def _client_defaults() -> dict:
 
 
 # Internal fleet routers: the only upstreams for which a missing X-Fleet-Operator is worth a hint.
-# A private/loopback IP literal on a fleet-router port, or a host listed in AMDX_FLEET_ROUTER_HOSTS
+# A private/loopback IP literal on a fleet-router port, or a host listed in A4SX_FLEET_ROUTER_HOSTS
 # (comma-separated `host` or `host:port`). The public router never matches: its users send no
 # fleet-internal header and must not be told to.
 FLEET_ROUTER_PORTS = (8077, 8078)
 # Where a fleet/collector token may go by port alone: the fleet-router only. :8077 is fleetcache, which
 # forwards what it gets to Anthropic as the API key.
 FLEET_TOKEN_PORTS = (8078,)
-ENV_FLEET_ROUTER_HOSTS = "AMDX_FLEET_ROUTER_HOSTS"
+ENV_FLEET_ROUTER_HOSTS = "A4SX_FLEET_ROUTER_HOSTS"
 FLEET_HEADER = "X-Fleet-Operator"
 
 
@@ -5930,6 +6121,7 @@ def _fleet_header_hint(upstream: str, headers: dict, inherited: str = "") -> str
         return None
     if FLEET_HEADER.lower() in _custom_header_names(inherited):
         return None
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 3547905f
     return (f"{PROG}: launching via a fleet router without {FLEET_HEADER} — set "
             f"{ENV_DEFAULT_HEADERS} or a profile if this host should be identified")
 
@@ -6481,7 +6673,7 @@ def _profile_over_defaults(srv: dict) -> dict:
 
 def _effective_profile(name: str | None = None) -> dict:
     """Server profile (named, else default) merged over the client defaults — built-ins plus the
-    opt-in AMDX_DEFAULT_* env (server wins per field; headers are merged, server wins per header).
+    opt-in A4SX_DEFAULT_* env (server wins per field; headers are merged, server wins per header).
     Falls back to the client defaults if not logged in / offline."""
     return _effective_profile_parts(name)[0]
 
@@ -6489,7 +6681,7 @@ def _effective_profile(name: str | None = None) -> dict:
 # --- local config (local mode) -------------------------------------------------------------------
 # One optional file, CFG_DIR/config.json (or --config / A4SX_CONFIG). Without it every launch behaves
 # exactly as before. Per field: CLI > A4SX_REASONING_* env > this file > server profile > the
-# AMDX_DEFAULT_* hint env > built-ins. Keys are never stored here, only a `key_ref` pointing at one.
+# A4SX_DEFAULT_* hint env > built-ins. Keys are never stored here, only a `key_ref` pointing at one.
 CONFIG_VERSION = 1
 CONFIG_TOP_KEYS = ("version", "reasoning", "ipc", "tenant", "mesh", "harness", "update")
 CONFIG_HARNESS_KEYS = ("claude_path", "grok_auth_path", "gemini_key_ref", "agy_signin_home")   # 0.21.1: where Claude Code is; Grok cells: its sign-in
@@ -6923,7 +7115,7 @@ def _resolve_key_ref(ref: str) -> str:
         else:
             raise ConfigError("key_ref keyring: needs secret-tool (Linux) or security (macOS); use env: or file:")
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=_helper_env(KEYRING_HELPER_ENV))
         except (OSError, subprocess.TimeoutExpired):
             raise ConfigError("key_ref keyring: the keyring did not answer")
         v = (r.stdout or "").strip()
@@ -7396,7 +7588,7 @@ def _explain_harness_picks(a, prof: dict, hres: dict) -> list[str]:
 def _fleet_host_ok(url: str, trusted=()) -> bool:
     """May a fleet/collector token go to `url`? Only to a private or loopback IP literal on the fleet-router
     port (:8078; never :8077, fleetcache), or to a host / host:port in `trusted` (the local config's
-    reasoning.fleet_hosts, or the router our own collector handed out). AMDX_FLEET_ROUTER_HOSTS only
+    reasoning.fleet_hosts, or the router our own collector handed out). A4SX_FLEET_ROUTER_HOSTS only
     drives the missing-header hint and never widens this."""
     import ipaddress
     from urllib.parse import urlsplit
@@ -7742,7 +7934,7 @@ def _new_name_installed() -> bool:
 
 def _rename_notice() -> None:
     """One stderr line, at most once per calendar day, when run as the old name (any subcommand,
-    `amdx update` included). Silent with A4SX_HINTS/AMDX_HINTS=0 (byte-identical output for scripts)."""
+    `amdx update` included). Silent with A4SX_HINTS=0 (byte-identical output for scripts)."""
     if PROG != LEGACY_CLI_NAME:
         return
     if _hint_env("HINTS").lower() in ("0", "false", "off", "no"):
@@ -7863,9 +8055,9 @@ def _upload_timeout(n_bytes: int) -> int:
     """Read timeout for an upload: the server answers only after it has received, scrubbed and
     stored the whole file, so a fixed 120 s timed out on large sessions although the push landed.
     Default: 120 s plus ~2 s per MB, at most UPLOAD_TIMEOUT_MAX_S. Override: the first of
-    A4SX_UPLOAD_TIMEOUT_S / AMDX_UPLOAD_TIMEOUT_S that parses as a positive integer, clamped to
+    A4SX_UPLOAD_TIMEOUT_S that parses as a positive integer, clamped to
     UPLOAD_TIMEOUT_OVERRIDE_MAX_S; unparsable or non-positive values are ignored."""
-    for var in ("A4SX_UPLOAD_TIMEOUT_S", "AMDX_UPLOAD_TIMEOUT_S"):
+    for var in ("A4SX_UPLOAD_TIMEOUT_S",):
         try:
             v = int((os.environ.get(var) or "").strip())
         except ValueError:
@@ -8077,8 +8269,8 @@ b64 = lambda s: base64.b64encode(s.encode()).decode()
 # One "next:" line on stderr after push / fetch / acquire / craft / launch, naming the command that
 # usually comes next. stdout (the JSON a script parses) is never touched, and the hint is shown only
 # to a person at a terminal: nothing when stderr is not a TTY (pipes, CI, agents capturing output),
-# nothing when AMDX_HINTS=0 — output is then byte-identical to 0.8.4.
-HINTS_ENV = "AMDX_HINTS"
+# nothing when A4SX_HINTS=0 — output is then byte-identical to 0.8.4.
+HINTS_ENV = "A4SX_HINTS"
 
 
 def _hints_on() -> bool:
@@ -8494,7 +8686,7 @@ def _qr_lines(text: str) -> list[str]:
         return []
     try:
         out = subprocess.run([exe, "-t", "UTF8", "-m", "1", text], capture_output=True, text=True,
-                             timeout=5, check=True).stdout
+                             timeout=5, check=True, env=_helper_env()).stdout
     except Exception:
         return []
     return out.rstrip("\n").splitlines()
@@ -12160,8 +12352,11 @@ def _rproxy_file_log(path: str | None = None, max_bytes: int = RPROXY_LOG_MAX):
 # `A4SX_EXPERIMENTAL=codex` + `--harness codex`. a4sx starts `codex app-server` on a socket in a private overlay
 # CODEX_HOME and the person's TUI as `codex --remote unix://<socket>` (the ipc-proxy attaches to the same server for
 # cells, b2). The model goes through a4sx's reasoning proxy (which forwards /v1/responses): the router credential stays
-# in THIS process; the overlay's config.toml names only the proxy's address and the NAME of the variable holding the
-# proxy's per-launch secret, which only the app server gets. No auth.json is ever put in the overlay.
+# in THIS process; the overlay's config.toml names only the proxy's address. #2716: the proxy's per-launch secret is in
+# no process's environment (Codex 0.142.4's app server ignores shell_environment_policy for the commands it runs, so
+# whatever its environment holds, they get): a4sx logs the app server in over its private socket instead
+# (account/login/start, apiKey) and Codex keeps it in memory only (cli_auth_credentials_store = "ephemeral"). No
+# auth.json is ever put in the overlay.
 CODEX_MIN_VERSION = (0, 142, 4)   # the version the adapter was proven against (ipc_proxy.CODEX_MIN_VERSION)
 CODEX_TEXT_REDUCED_WHY = ("Codex has no sandbox a4sx can set up, so a Codex cell runs with reduced isolation: Codex "
                           "and the commands it runs can read this cell's mesh key, and with it the cell's model access "
@@ -12169,7 +12364,7 @@ CODEX_TEXT_REDUCED_WHY = ("Codex has no sandbox a4sx can set up, so a Codex cell
 #: b2: set by cmd_launch for a typed `--harness codex` cell launch (A4SX_EXPERIMENTAL=codex, --cell / --new-cell)
 _CODEX_CELL = [False]
 CODEX_CELL_RUN_CMD = "codex-cell-run"   # the hidden runner: the cell's app server and its TUI (_codex_cell_run)
-CODEX_KEY_ENV = "A4SX_CODEX_PROXY_KEY"
+CODEX_KEY_ENV = "A4SX_CODEX_PROXY_KEY"   # #2716: no longer set anywhere; still stripped wherever it might come in
 CODEX_SOCKET_WAIT_S = 20
 CODEX_TEXT_NEEDS_PROXY = ("not started: Codex runs only through a4sx's reasoning proxy, so the model key never "
                           "reaches Codex. Drop --reasoning-proxy=off. Nothing was started.")
@@ -12238,6 +12433,8 @@ _CODEX_PREFLIGHT_VER: dict = {}
 
 def _codex_flag_refusals(a) -> None:
     """The Codex refusals that only read the command line (sys.exit), so they come before anything else."""
+    if getattr(a, "agent_host_attach_fd", None) is not None:   # #2716: the launch must end with its Codex session
+        sys.exit(f"{PROG}: " + CODEX_TEXT_NOT_YET.format(what=AGENT_HOST_ATTACH_FLAG))
     if _CODEX_CELL[0]:   # b2: a cell (--cell, --new-cell, with --mesh) runs; a join doesn't yet
         if getattr(a, "join", None) is not None:
             sys.exit(f"{PROG}: " + CODEX_TEXT_NOT_YET.format(what="--join"))
@@ -12322,23 +12519,33 @@ def _codex_sock_base() -> str:
     return _ipc_secure_dir(os.path.join(rt, "a4sx", "codex") if rt != "/tmp" else f"/tmp/a4sx-codex-{os.getuid()}", rt)
 
 
-def _codex_config_toml(port: int, model: str | None) -> str:
-    """The overlay's config.toml: the model through the reasoning proxy (Responses API). The proxy's secret is not in
-    it, only the NAME of the variable that holds it (CODEX_KEY_ENV), which only the app server's environment has."""
+#: #2716: a4sx's own and other agents' variable names, kept out of the commands Codex runs (shell_environment_policy
+#: exclude: case-insensitive globs, applied before `set`). A second layer only: Codex 0.142.4's app server ignores the
+#: policy for exec_command, so a4sx's variables are kept out of the app server's environment itself (_codex_child_env)
+_CODEX_EXCLUDED_PREFIXES = ENV_PREFIXES + ENV_STRIP_LEGACY_PREFIXES   # a strip list, never read from
+CODEX_ENV_EXCLUDE = tuple(f"{p}*" for p in _CODEX_EXCLUDED_PREFIXES)
+
+
+def _codex_config_toml(port: int, model: str | None, markers: tuple = (), home: str | None = None) -> str:
+    """The overlay's config.toml: the model through the reasoning proxy (Responses API). No key in it, and no name of
+    a variable holding one (#2716): the provider takes the OpenAI-style login (requires_openai_auth), which a4sx gives
+    the app server over its socket (_codex_app_login); Codex keeps it in memory only (ephemeral: never an auth.json)
+    and accepts no other login. `markers`: a4sx's in-cell markers ("1"), put back after the exclude (#2553 B1).
+    `home`: Codex's SQLite databases (its log DB with them) pinned there, where _codex_log_scrub looks."""
     def q(v: str) -> str:
         # a TOML basic string: no surrogate-pair escapes (non-BMP stays raw), and DEL, which TOML forbids raw, escaped
         return json.dumps(str(v), ensure_ascii=False).replace("\x7f", "\\u007f")
-    lines = []
+    lines = ['cli_auth_credentials_store = "ephemeral"', 'forced_login_method = "api"']
+    if home:
+        lines.append(f"sqlite_home = {q(home)}")
     if model:
         lines.append(f"model = {q(model)}")
     lines += ['model_provider = "a4sx"', "", "[model_providers.a4sx]", 'name = "a4sx"',
-              f'base_url = "http://127.0.0.1:{int(port)}"', 'wire_api = "responses"', f'env_key = "{CODEX_KEY_ENV}"', "",
-              # the app server's own environment holds the proxy secret: keep it out of the environment of the commands
-              # Codex runs and out of its shell snapshots (shell_snapshots/*.sh in the overlay held it on the Omarchy VM,
-              # 0.172.0; with this, in no overlay file). A command of the same user can still read the server's
-              # /proc/<pid>/environ: the secret only reaches this launch's loopback proxy, and only while it runs.
-              "[shell_environment_policy]", f'exclude = ["{CODEX_KEY_ENV}"]', ""]
-    return "\n".join(lines)
+              f'base_url = "http://127.0.0.1:{int(port)}"', 'wire_api = "responses"', "requires_openai_auth = true", "",
+              "[shell_environment_policy]", "exclude = [" + ", ".join(q(x) for x in CODEX_ENV_EXCLUDE) + "]"]
+    if markers:
+        lines.append("set = { " + ", ".join(f'{k} = "1"' for k in markers) + " }")
+    return "\n".join(lines + [""])
 
 
 CODEX_TEXT_ENV_DROPPED = ("a4sx passed Codex only its working environment; {n} other variables were not passed (pass one "
@@ -12376,7 +12583,8 @@ def _codex_cell_home(name: str) -> str:
 CODEX_MCP_TOOL_TIMEOUT_S = 120   # above BROWSER_MCP_WAIT_S (60 s) plus its .wait skew
 
 
-def _codex_cell_config_toml(port: int, model: str | None, mcp: dict, auto_send: bool = False) -> str:
+def _codex_cell_config_toml(port: int, model: str | None, mcp: dict, auto_send: bool = False,
+                            markers: tuple = (), home: str | None = None) -> str:
     """b2: b1's config.toml (the model through this launch's reasoning proxy) plus the cell's mesh tools
     ([mcp_servers.a4sx_mesh], the same server and keys a Grok cell has; Codex 0.172 reads them, 11-29) and a4sx's own
     variables kept out of the commands Codex runs. Written whole at every start: a tool the agent pointed elsewhere
@@ -12387,9 +12595,9 @@ def _codex_cell_config_toml(port: int, model: str | None, mcp: dict, auto_send: 
     def q(v: str) -> str:
         return json.dumps(str(v), ensure_ascii=False).replace("\x7f", "\\u007f")
     # a top-level key: before b1's first table
-    out = "check_for_update_on_startup = false\n" + _codex_config_toml(port, model)
-    # only the secret is excluded: a4sx's in-cell markers must reach the commands Codex runs (#2553 review B1); no
-    # other A4SX_* variable reaches Codex at all (_codex_child_env)
+    out = "check_for_update_on_startup = false\n" + _codex_config_toml(port, model, markers, home)
+    # a4sx's in-cell markers must reach the commands Codex runs (#2553 review B1): put back after the exclude; no other
+    # A4SX_* variable reaches Codex at all (_codex_child_env)
     env = {GROK_MESH_ENV_CFG: mcp["cfg"], GROK_MESH_ENV_RUN: mcp["run"], GROK_MESH_ENV_NAME: mcp["name"]}
     if mcp.get("notices"):
         env[GROK_MESH_ENV_NOTICES] = mcp["notices"]
@@ -12546,22 +12754,305 @@ def _codex_auto_send(a, cell: dict, name: str) -> bool:
     return True
 
 
-#: the runner's environment from its launcher (never Codex's: _codex_child_env drops A4SX_* and CODEX_*)
+#: the runner's environment from its launcher (never Codex's: _codex_child_env drops A4SX_* and CODEX_*). #2716: the
+#: reasoning-proxy secret is not in it, only the path of a 0600 file in the cell's private runtime folder holding it,
+#: which the runner reads once and removes before the app server starts (_codex_key_file_take)
 CODEX_CELL_ENV_BIN, CODEX_CELL_ENV_SOCK = "A4SX_CODEX_BIN", "A4SX_CODEX_SOCK"
+CODEX_CELL_ENV_KEYFILE = "A4SX_CODEX_KEY_FILE"
+CODEX_KEY_FILE_MAX = 4096
+
+
+def _codex_key_file_put(path: str, secret: str) -> None:
+    """The launcher: the secret into a new 0600 file (never through a link; a stale one from a killed start goes)."""
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0), 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(secret)
+
+
+def _codex_key_file_take(path: str) -> str:
+    """The runner: the secret from the launcher's file, read once; the file is removed whatever it holds. "" when it
+    is missing, not a regular file of ours, open to anyone else, or too long."""
+    import stat
+    if not os.path.isabs(path or ""):
+        return ""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0))   # a FIFO there can't hold the runner (#3004 review N-a)
+    except OSError:
+        return ""
+    try:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077
+                or (hasattr(os, "geteuid") and st.st_uid != os.geteuid())):
+            return ""
+        data = os.read(fd, CODEX_KEY_FILE_MAX + 1)
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+    text = data.decode("utf-8", "replace").strip() if len(data) <= CODEX_KEY_FILE_MAX else ""
+    return text if text and text.isprintable() else ""
 
 
 def _codex_cell_run() -> int:
-    """b2: the hidden runner a Codex cell's supervisor starts (CODEX_CELL_RUN_CMD): the cell's app server (the only
-    Codex process given this launch's reasoning-proxy secret; the runner itself holds it in its own environment,
-    as b1's launcher does) and the person's TUI attached to it, through b1's _codex_launch in cell mode. Its pid is
-    the one the cell's ipc-proxy supervises (--harness-pid), and the tool servers Codex starts are below it."""
+    """b2: the hidden runner a Codex cell's supervisor starts (CODEX_CELL_RUN_CMD): the cell's app server and the
+    person's TUI attached to it, through b1's _codex_launch in cell mode. #2716: this launch's reasoning-proxy secret
+    comes in a file read once (never in an environment) and reaches only the app server's memory, over its socket.
+    Its pid is the one the cell's ipc-proxy supervises (--harness-pid), and the tool servers Codex starts are below
+    it."""
     exe, sock, home = (os.environ.get(k) or "" for k in (CODEX_CELL_ENV_BIN, CODEX_CELL_ENV_SOCK, "CODEX_HOME"))
-    secret = os.environ.get(CODEX_KEY_ENV) or ""
+    secret = _codex_key_file_take(os.environ.get(CODEX_CELL_ENV_KEYFILE) or "")
     if not (os.path.isabs(exe) and os.path.isabs(sock) and os.path.isabs(home) and secret):
         print(f"{PROG}: {CODEX_CELL_RUN_CMD} is started by `{PROG} launch --harness codex --cell`", file=sys.stderr)
         return 2
-    env = {k: v for k, v in os.environ.items() if k not in (CODEX_CELL_ENV_BIN, CODEX_CELL_ENV_SOCK, CODEX_KEY_ENV)}
+    env = {k: v for k, v in os.environ.items()
+           if k not in (CODEX_CELL_ENV_BIN, CODEX_CELL_ENV_SOCK, CODEX_CELL_ENV_KEYFILE, CODEX_KEY_ENV)}
     return _codex_launch(exe, env, 0, secret, "", None, cell={"home": home, "sock": sock})
+
+
+#: #2716 review B1: the agent can get this launch's model-access key from Codex's app server (same user, its socket);
+#: said at every Codex start, right after the start line. {where}: CODEX_KEY_READABLE_WHERE
+# tester-approved (cell01, 2026-12-12), verbatim — a4sx msg 2ec89f72
+CODEX_TEXT_KEY_READABLE = ("The agent in {where} can read the key for this launch's model access; it works only for "
+                           "this launch and stops when the launch ends.")
+# both forms: # tester-approved (cell01, 2026-12-12), verbatim — a4sx msg 2ec89f72
+CODEX_KEY_READABLE_WHERE = {"cell": "this Codex cell", "launch": "this Codex session"}
+#: #2716: the app server didn't take the login; said by the launcher once the launch is over (_codex_say_after)
+# tester-approved (cell01, 2026-12-12), verbatim — a4sx msg 16051cc6
+CODEX_TEXT_NO_LOGIN = ("Codex's app server didn't take this launch's model access, so the Codex screen wasn't "
+                       "started. Its log is in {log}; look there, then start again.")
+#: #2716: Codex kept the login in its own log files and a4sx couldn't remove it; said by the launcher once the launch
+#: is over (_codex_say_after): the key is this launch's reasoning-proxy secret, checked only in this launcher's memory
+#: and never sent upstream, so with the proxy closed it works nowhere
+# tester-approved (cell01, 2026-12-12), verbatim — a4sx msg 16051cc6
+CODEX_TEXT_LOGIN_KEPT = ("Codex wrote this launch's model-access key into its own log files in {home}, and a4sx "
+                         "couldn't remove it there, so the Codex screen wasn't started. That key stopped working when "
+                         "this launch ended. Start again.")
+#: #2716: how _codex_launch (in a cell: its runner, by its exit code and a word in the socket's private folder) tells
+#: the launcher which of the two to say after the teardown
+CODEX_RC_NO_LOGIN, CODEX_RC_LOGIN_KEPT = 86, 87
+CODEX_REFUSED_FILE = "refused"
+_CODEX_REFUSED: list = [None]   # b1 (same process): (rc, home)
+#: #2716: Codex 0.142.4's app server TRACE-logs every WebSocket message it receives, the login's key with it, into its
+#: SQLite log database in CODEX_HOME (logs_2.sqlite; its log filter is fixed, RUST_LOG doesn't reach it). It writes in
+#: batches (every 2 s): a4sx waits up to this long for the login's own request row, then removes what holds the key
+CODEX_LOG_SCRUB_WAIT_S = 6.0
+
+
+def _codex_server_env(env: dict, upstream_key: str, home: str, cell: bool) -> dict:
+    """The app server's (and the TUI's) environment: _codex_child_env, plus a4sx's in-cell markers for a cell
+    (#2553 review B1: a4sx run inside the cell, by the agent, must know it is in one). Never the proxy secret
+    (#2716): whatever is here, every command Codex runs gets."""
+    base = _codex_child_env(env, upstream_key, home)
+    base.pop("RUST_LOG", None)   # #2716: a trace level would put the login's frame into app-server.log in `home`
+    # (the TUI gets it back in _codex_launch: it never holds the key)
+    if cell:
+        base.update({k: "1" for k in ("A4SX_HARNESS", MESH_SESSION_ENV) if env.get(k) == "1"})
+    return base
+
+
+def _codex_app_login(sock: str, secret: str, wait_s: float) -> bool:
+    """#2716: give the app server this launch's reasoning-proxy secret over its private socket (account/login/start,
+    apiKey; the verified ipc-proxy's client, which checks the socket and who answers), retrying until it listens or
+    `wait_s` passes. Codex keeps it in memory only (the overlay's ephemeral store): it is in no environment, no
+    file and no command line, so nothing Codex starts inherits it and nothing that prints an environment shows it.
+    It is NOT secret from the agent: anything running as the same user can connect to this socket and get it back
+    (Codex 0.142.4 and 0.174.0 answer the v1 getAuthStatus {"includeToken": true} with it; account/read says only
+    {"type": "apiKey"}), or point the app server's provider at another URL and receive it as a Bearer header. It
+    works only against this launch's loopback reasoning proxy and only while the launch runs (#2716 review B1)."""
+    try:
+        ipc = _cstream_ipc()
+    except (ConfigError, OSError, SystemExit):
+        return False
+    t_end = time.monotonic() + wait_s
+    while True:
+        path = ipc.codex_socket_path(sock)
+        if path:
+            try:
+                with ipc.CodexAppClient(path, timeout=max(1.0, min(10.0, t_end - time.monotonic())),
+                                        name="a4sx-codex-login") as c:
+                    got = c.call("account/login/start", {"type": "apiKey", "apiKey": secret})
+                return got.get("type") == "apiKey"
+            except ipc.CodexRpcError:
+                return False
+            except OSError:
+                pass
+        if time.monotonic() >= t_end:
+            return False
+        time.sleep(0.1)
+
+
+def _codex_log_dbs(home: str) -> list:
+    return sorted(os.path.join(home, n) for n in os.listdir(home)
+                  if n.startswith("logs_") and n.endswith(".sqlite") and os.path.isfile(os.path.join(home, n)))
+
+
+def _codex_log_scrub(home: str, secret: str, wait_s: float) -> bool:
+    """#2716: after the login, remove the rows of Codex's own log databases (logs_*.sqlite in `home`, where the
+    overlay pins sqlite_home) that hold the key, with SQLite's secure delete and a truncating checkpoint, so no byte of
+    it is left in them. Runs before the TUI starts. True only when a log database is there (none: it was moved, so
+    the key may sit elsewhere: fail closed) and no file under `home` holds the key afterwards. Codex's tables and
+    columns are not assumed: every text column of every table is checked."""
+    try:
+        import sqlite3
+    except ImportError:
+        sqlite3 = None
+    marker = "account/login/start"
+    t_end = time.monotonic() + wait_s
+    while sqlite3 is not None:   # the login's own request row: the batch that held its frame is written by then
+        seen = False
+        for db in _codex_log_dbs(home):
+            try:
+                con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+                try:
+                    seen = seen or any(con.execute(f'SELECT 1 FROM "{t}" WHERE {w} LIMIT 1', [marker] * n).fetchone()
+                                       for t, w, n in _codex_log_text_where(con))
+                finally:
+                    con.close()
+            except sqlite3.Error:
+                pass
+        if seen or time.monotonic() >= t_end:
+            break
+        time.sleep(0.2)
+    if sqlite3 is None or not _codex_log_dbs(home):   # moved elsewhere (a managed config) or never made: fail closed
+        return False
+    for db in _codex_log_dbs(home):
+        try:
+            con = sqlite3.connect(db, timeout=5, isolation_level=None)
+            try:
+                con.execute("PRAGMA secure_delete = ON")
+                for t, w, n in _codex_log_text_where(con):
+                    con.execute(f'DELETE FROM "{t}" WHERE {w}', [secret] * n)
+                for _ in range(25):   # TRUNCATE: the WAL file emptied, not just rewound (it still held the frame)
+                    if not con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                        break
+                    time.sleep(0.2)
+            finally:
+                con.close()
+        except sqlite3.Error:
+            pass
+    return not _codex_home_holds(home, secret.encode())
+
+
+def _codex_home_holds(home: str, want: bytes) -> bool:
+    """Whether any regular file under `home` (links not followed) holds `want`; unreadable counts as holding it."""
+    for dirpath, _dirs, files in os.walk(home):
+        for n in files:
+            p = os.path.join(dirpath, n)
+            try:
+                if os.path.islink(p) or not os.path.isfile(p):
+                    continue
+                with open(p, "rb") as f:
+                    tail = b""
+                    while True:
+                        chunk = f.read(1 << 20)
+                        if not chunk:
+                            break
+                        if want in tail + chunk:
+                            return True
+                        tail = chunk[-len(want):]
+            except OSError:
+                return True
+    return False
+
+
+def _codex_log_text_where(con) -> list:
+    """(table, WHERE over its text columns, the number of ?) for each table of a Codex log database."""
+    out = []
+    for (t,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"):
+        cols = [r[1] for r in con.execute(f'PRAGMA table_info("{t}")')
+                if not r[2] or any(x in r[2].upper() for x in ("TEXT", "CHAR", "CLOB", "BLOB"))]
+        if cols and '"' not in t and not any('"' in c for c in cols):
+            out.append((t, " OR ".join(f'instr("{c}", ?) > 0' for c in cols), len(cols)))
+    return out
+
+
+def _codex_refused(rc: int, home: str, sock: str, cell: bool) -> int:
+    """#2716: a login refusal is not said here, while this launch's proxies still take the key: the launcher says it
+    after the teardown (_codex_say_after). A cell's runner leaves the word in its socket's private folder (the launcher
+    made it; nothing else of the launch writes there) and exits with `rc`."""
+    if not cell:
+        _CODEX_REFUSED[0] = (rc, home)
+        return rc
+    try:
+        path = os.path.join(os.path.dirname(sock), CODEX_REFUSED_FILE)
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(str(rc))
+    except OSError:
+        pass   # the launcher then says nothing it can't vouch for; the launch still ends with 1
+    return rc
+
+
+def _codex_cell_refusal(sock: str) -> int | None:
+    """The launcher, after its cell's runner ended with CODEX_RC_NO_LOGIN/LOGIN_KEPT (only then: the folder is the
+    agent's to write too): the refusal code the runner left, read once, or None. Whatever is at the path is removed;
+    only a small regular file of ours is read, opened without blocking (a FIFO planted there can't hang the person's
+    terminal, #3004 review N-a) and never through a link."""
+    import stat
+    path = os.path.join(os.path.dirname(sock), CODEX_REFUSED_FILE)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        fd = None
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    if fd is None:
+        return None
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_size > 16
+                or (hasattr(os, "geteuid") and st.st_uid != os.geteuid())):
+            return None
+        word = os.read(fd, 16).decode("ascii", "replace").strip()
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return int(word) if word in (str(CODEX_RC_NO_LOGIN), str(CODEX_RC_LOGIN_KEPT)) else None
+
+
+def _codex_cell_after(rc: int, srv, pre: dict) -> int:
+    """cmd_launch, once a Codex cell's launch returned (runner, app server and ipc-proxy gone): its runner's login
+    refusal, said now (_codex_say_after). The runner's folder is read only for its two refusal codes."""
+    if not pre.get("codex_sock") or rc not in (CODEX_RC_NO_LOGIN, CODEX_RC_LOGIN_KEPT):
+        return rc
+    code = _codex_cell_refusal(pre["codex_sock"])
+    return _codex_say_after(rc, srv, (code, pre["codex_home"]) if code is not None else None)
+
+
+def _codex_say_after(rc: int, srv, refusal) -> int:
+    """#2716: the launcher, once the launch is over (the ipc-proxy stopped by _ipc_supervise, the runner and its app
+    server gone): close this launch's reasoning proxy, the only place its key works, then say why the Codex screen
+    wasn't started. `refusal`: (code, CODEX_HOME) when one was left, else None (the launch's own rc then)."""
+    if refusal is None or rc != refusal[0]:
+        return rc
+    for stop in (srv.shutdown, srv.server_close):
+        try:
+            stop()
+        except Exception:
+            pass
+    code, home = refusal
+    text = (CODEX_TEXT_NO_LOGIN.format(log=_tilde(os.path.join(home, "app-server.log"))) if code == CODEX_RC_NO_LOGIN
+            else CODEX_TEXT_LOGIN_KEPT.format(home=_tilde(home)))
+    print(f"{PROG}: " + text, file=sys.stderr)
+    return 1
 
 
 def _codex_launch(exe: str, env: dict, port: int, secret: str, upstream_key: str, model: str | None,
@@ -12595,15 +13086,12 @@ def _codex_launch(exe: str, env: dict, port: int, secret: str, upstream_key: str
                 home = _codex_overlay()
                 fd = os.open(os.path.join(home, "config.toml"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:   # TOML is UTF-8, whatever the locale
-                    f.write(_codex_config_toml(port, model))
+                    f.write(_codex_config_toml(port, model, home=home))
             except (ConfigError, OSError) as e:   # checked in preflight; changed since (a full disk, a read-only folder)
                 print(f"{PROG}: " + _codex_private_dir_text(e, "settings"), file=sys.stderr)
                 return 1
         log_path = os.path.join(home, "app-server.log")
-        base = _codex_child_env(env, upstream_key, home)
-        if cell is not None:   # #2553 review B1: a4sx run inside the cell (by the agent) must know it is in one
-            base.update({k: "1" for k in ("A4SX_HARNESS", MESH_SESSION_ENV) if env.get(k) == "1"})
-        server_env = dict(base, **{CODEX_KEY_ENV: secret})   # only the server calls the model
+        base = _codex_server_env(env, upstream_key, home, cell is not None)
         ver = _CODEX_PREFLIGHT_VER.get(exe) or _codex_version(exe)
         try:
             sock = cell["sock"] if cell is not None else os.path.join(_codex_sock_dir(), "s")   # short: ~107 bytes max
@@ -12633,7 +13121,7 @@ def _codex_launch(exe: str, env: dict, port: int, secret: str, upstream_key: str
             print(f"{PROG}: " + _codex_private_dir_text(e, "settings"), file=sys.stderr)
             return 1
         try:
-            server = subprocess.Popen([exe, "app-server", "--listen", f"unix://{sock}"], env=server_env,
+            server = subprocess.Popen([exe, "app-server", "--listen", f"unix://{sock}"], env=base,
                                       stdin=subprocess.DEVNULL, stdout=log_fd, stderr=log_fd,
                                       preexec_fn=_pdeath_preexec(), start_new_session=True)
         finally:
@@ -12645,10 +13133,19 @@ def _codex_launch(exe: str, env: dict, port: int, secret: str, upstream_key: str
                       file=sys.stderr)
                 return 1
             time.sleep(0.1)
+        # #2716: only the server calls the model: the secret goes to its memory, before any client (the TUI, the
+        # cell's proxy) can start a turn, so before any command Codex runs exists
+        if not _codex_app_login(sock, secret, max(1.0, CODEX_SOCKET_WAIT_S - (time.monotonic() - t0))):
+            return _codex_refused(CODEX_RC_NO_LOGIN, home, sock, cell is not None)
+        if not _codex_log_scrub(home, secret, CODEX_LOG_SCRUB_WAIT_S):   # fail closed: never a turn on a kept key
+            return _codex_refused(CODEX_RC_LOGIN_KEPT, home, sock, cell is not None)
         if cell is None:   # a cell's start line was said by its launcher (CODEX_TEXT_CELL_START)
             print(f"{PROG}: " + CODEX_TEXT_START.format(ver=".".join(map(str, ver or ())) or "?", home=_tilde(home)),
                   file=sys.stderr)
-        tui = subprocess.Popen([exe, "--remote", f"unix://{sock}"], env=base, preexec_fn=_pdeath_preexec())
+            print(f"{PROG}: " + CODEX_TEXT_KEY_READABLE.format(where=CODEX_KEY_READABLE_WHERE["launch"]),
+                  file=sys.stderr)
+        tui_env = dict(base, **({"RUST_LOG": env["RUST_LOG"]} if env.get("RUST_LOG") else {}))   # it never holds the key
+        tui = subprocess.Popen([exe, "--remote", f"unix://{sock}"], env=tui_env, preexec_fn=_pdeath_preexec())
         _pf_supervisor_signals(tui)   # replaces _on_signal for the TUI's lifetime
         return _wait_harness(tui)
     finally:
@@ -12697,8 +13194,9 @@ def _codex_stop_group(server) -> None:
 # `A4SX_EXPERIMENTAL=grok` + `--harness grok`. Grok runs on the person's OWN Grok sign-in (owner, 11-26: GROK_AUTH_PATH
 # names their auth.json, which is never copied; no reasoning proxy, no router). Every cell has its own GROK_HOME
 # overlay (config, sessions, the leader's socket), with leader mode on, so the ipc-proxy can join the live session
-# (g3), Claude Code's MCP servers, hooks, sessions and agents not imported, and a4sx's variables kept out of the
-# commands Grok runs. Proven on Grok Build 1.0.92 (cell01, Omarchy VM, P1–P6, 11-26).
+# (g3), Claude Code's MCP servers, hooks, sessions and agents not imported, and GROK_AUTH_PATH kept out of the
+# commands Grok runs (caller A4SX_* stripped by _grok_child_env; in-cell markers stay visible).
+# Proven on Grok Build 1.0.92 (cell01, Omarchy VM, P1–P6, 11-26).
 GROK_MIN_VERSION = (1, 0, 92)
 GROK_AUTH_ENV = "GROK_AUTH_PATH"
 #: Grok's import of Claude Code's surfaces that a Grok cell must not take (the env wins over config and xAI's remote
@@ -14704,8 +15202,11 @@ def _grok_auth_path(cfg: dict | None = None, env: dict | None = None) -> str:
         cands.append(os.path.join(om, "auth.json"))
     elif shutil.which("omarchy-agent-account-home"):
         try:
+            # #2950: a helper's env; Omarchy's own OMARCHY_* settings (its paths), and the desktop session it may ask
+            # (DISPLAY, WAYLAND_DISPLAY, D-Bus; XDG_RUNTIME_DIR comes with XDG_*)
             out = subprocess.run(["omarchy-agent-account-home", "grok"], stdin=subprocess.DEVNULL, capture_output=True,
-                                 text=True, timeout=10).stdout.strip()
+                                 text=True, timeout=10, env=_helper_env(OMARCHY_HELPER_ENV, ("OMARCHY_",), base=env)
+                                 ).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             out = ""
         if out and os.path.isabs(out):
@@ -14727,8 +15228,10 @@ def _grok_overlay(name: str) -> str:
 
 
 def _grok_config_toml(mcp: dict | None = None, auto_send: bool = False) -> str:
-    """The overlay's config.toml (P1–P6): leader mode, no Claude Code import (skills and rules stay), a4sx's and the
-    sign-in path's variables kept out of the commands Grok runs. `mcp` (g2): the cell's mesh tools, as an MCP server
+    """The overlay's config.toml (P1–P6): leader mode, no Claude Code import (skills and rules stay), the sign-in
+    path's variable kept out of the commands Grok runs (other A4SX_* vars are already stripped by _grok_child_env,
+    leaving only A4SX_HARNESS / A4SX_MESH_SESSION visible to shell commands for #2932, as in Codex cells).
+    `mcp` (g2): the cell's mesh tools, as an MCP server
     Grok starts itself ({python, cli, cfg, run, name}): this CLI's hidden `grok-mesh-mcp` command. `auto_send`
     (12-01, the person's yes to GROK_TEXT_AUTO_SEND_ASK): one allow rule, for the mesh tool's send_message only, so
     Grok's reviewer (1.0.96) stops asking before each mesh send in this cell; everything else stays reviewed. Without
@@ -14740,7 +15243,7 @@ def _grok_config_toml(mcp: dict | None = None, auto_send: bool = False) -> str:
     out = ("# written by a4sx for this Grok cell; a4sx writes it again at every start\n"
            "[cli]\nuse_leader = true\n\n"
            f"[compat.claude]\n{off}\n\n"
-           f'[shell_environment_policy]\nexclude = ["A4SX_*", "{GROK_AUTH_ENV}"]\n')
+           f'[shell_environment_policy]\nexclude = ["{GROK_AUTH_ENV}"]\n')
     if auto_send:
         out += f'\n[permission]\nallow = ["{GROK_AUTO_SEND_RULE}"]\n'
     else:   # 12-07 security: no yes, so a PERSON is asked before each send (GROK_ASK_SEND_RULE's comment)
@@ -14750,7 +15253,8 @@ def _grok_config_toml(mcp: dict | None = None, auto_send: bool = False) -> str:
         out += (f"\n[mcp_servers.{GROK_MESH_MCP_NAME}]\ncommand = {q(mcp['python'])}\n"
                 f"args = [\"-I\", {q(mcp['cli'])}, {q(GROK_MESH_MCP_CMD)}]\nenabled = true\n"
                 f"env = {{ {GROK_MESH_ENV_CFG} = {q(mcp['cfg'])}, {GROK_MESH_ENV_RUN} = {q(mcp['run'])}, "
-                f"{GROK_MESH_ENV_NAME} = {q(mcp['name'])}"
+                f"{GROK_MESH_ENV_NAME} = {q(mcp['name'])}, "
+                f'A4SX_HARNESS = "1", {MESH_SESSION_ENV} = "1"'
                 + (f", {GROK_MESH_ENV_NOTICES} = {q(mcp['notices'])}" if mcp.get("notices") else "") + " }\n")
     return out
 
@@ -15569,6 +16073,13 @@ AGY_APPROVE_WRITE_NAMES = frozenset(("write_file", "edit_file", "replace", "dele
 #: the name, and a name that doesn't belong to the kind stops the cell). The VM recorded `read_file` for a read;
 #: no name is recorded for a search, so a search that reports one is judged by it and stops
 AGY_APPROVE_READ_NAMES = {"read": frozenset(("read_file",)), "search": frozenset()}
+#: Issue #2889: agy's internal conversation-UI-only tools (no path, command, URL, or external write).
+#: Matched strictly by exact tool name + kind == "other" + exact input schema (no extra keys, bounded sizes).
+AGY_APPROVE_UI_TOOLS = frozenset(("update_steps", "update_focus"))
+AGY_APPROVE_UI_STEP_STATUSES = frozenset(("pending", "in_progress", "done", "skipped", "failed"))
+AGY_APPROVE_UI_STEPS_MAX = 12
+AGY_APPROVE_UI_TITLE_MAX = 256
+AGY_APPROVE_UI_FOCUS_MAX = 256
 #: the toolCall fields of the recorded requests (V4); any other field (also `_meta`) refuses
 AGY_APPROVE_TC_FIELDS = frozenset(("sessionUpdate", "toolCallId", "name", "args", "status", "kind", "title",
                                    "rawInput", "locations", "content"))   # see AGY_APPROVE_REPORT_EXTRA (D1)
@@ -16149,8 +16660,9 @@ class _AcpDriver:
 
     def mcp_servers(self, mcp: dict) -> list[dict]:
         """ACP session/new `mcpServers` (stdio form): the cell's a4sx_mesh tools, the server and variables a Grok
-        and a Codex cell have."""
-        env = {GROK_MESH_ENV_CFG: mcp["cfg"], GROK_MESH_ENV_RUN: mcp["run"], GROK_MESH_ENV_NAME: mcp["name"]}
+        and a Codex cell have, plus the advisory cell session markers (#2932)."""
+        env = {GROK_MESH_ENV_CFG: mcp["cfg"], GROK_MESH_ENV_RUN: mcp["run"], GROK_MESH_ENV_NAME: mcp["name"],
+               "A4SX_HARNESS": "1", MESH_SESSION_ENV: "1"}
         if mcp.get("notices"):
             env[GROK_MESH_ENV_NOTICES] = mcp["notices"]
         return [{"name": GROK_MESH_MCP_NAME, "command": mcp["python"],
@@ -16191,6 +16703,8 @@ class _AgyDriver(_AcpDriver):
             cur = [x for x in (child.get(var) or "").split(",") if x]
             child[var] = ",".join(cur + [h for h in ("127.0.0.1", "localhost") if h not in cur])
         child.update(AGY_ENV_PINNED)
+        child["A4SX_HARNESS"] = "1"
+        child[MESH_SESSION_ENV] = "1"
         child[AGY_BASE_ENV] = AGY_BASE_URL.format(port=port)
         child[AGY_KEY_ENV] = secret
         return child
@@ -16242,6 +16756,8 @@ class _AgyOwnDriver(_AgyDriver):
                       "XDG_CACHE_HOME": os.path.join(home, ".cache"),
                       "XDG_STATE_HOME": os.path.join(home, ".local", "state")})
         child.update(AGY_ENV_PINNED)
+        child["A4SX_HARNESS"] = "1"
+        child[MESH_SESSION_ENV] = "1"
         child["BROWSER"] = AGY_OWN_BROWSER
         return child
 
@@ -17871,6 +18387,71 @@ def _agy_read_content_ok(content) -> bool:
     return True
 
 
+def _agy_ui_status_output_ok(content, raw_out) -> bool:
+    """Issue #2889: exact allowlist for `update_steps` / `update_focus` output/content:
+    - `content` is None, [], or a single plain-text block (`_agy_read_content_ok`) whose text is empty or "OK";
+    - `rawOutput` is None, "", "OK", {}, or `{"output": "OK"}` / `{"output": ""}`.
+    Anything else (diffs, resource_links, stdout, exit codes, arbitrary text, extra keys) -> False."""
+    if content not in (None, []):
+        if not _agy_read_content_ok(content) or len(content) > 1:
+            return False
+        if content[0]["content"]["text"].strip() not in ("", "OK"):
+            return False
+    if raw_out is not None and raw_out not in ("", "OK", {}):
+        if not (isinstance(raw_out, dict) and set(raw_out) == {"output"}
+                and type(raw_out["output"]) is str and raw_out["output"].strip() in ("", "OK")):
+            return False
+    return True
+
+
+def _agy_ui_status_input_ok(name: str, src) -> bool:
+    """Issue #2889: exact input schema for `update_steps` and `update_focus`.
+    Zero extra keys, exact value types, bounded sizes; no paths, commands, URLs, or writes."""
+    if not isinstance(src, dict) or not src:
+        return False
+    if name == "update_steps":
+        if set(src) != {"steps"}:
+            return False
+        steps = src["steps"]
+        if not isinstance(steps, list) or len(steps) > AGY_APPROVE_UI_STEPS_MAX:
+            return False
+        for item in steps:
+            if not isinstance(item, dict) or set(item) != {"title", "status"}:
+                return False
+            title, st = item["title"], item["status"]
+            if type(title) is not str or not title or len(title) > AGY_APPROVE_UI_TITLE_MAX:
+                return False
+            if type(st) is not str or st not in AGY_APPROVE_UI_STEP_STATUSES:
+                return False
+        return True
+    if name == "update_focus":
+        if set(src) != {"focus"}:
+            return False
+        focus = src["focus"]
+        return type(focus) is str and 1 <= len(focus) <= AGY_APPROVE_UI_FOCUS_MAX
+    return False
+
+
+def _agy_refusal_obeyed(status: str, upd: dict, known: dict, ref_snap: dict | None = None) -> bool:
+    """Issue #2889: whether a terminal report on a REFUSED call proves agy obeyed the refusal:
+    - `status` is `cancelled` or `failed` (never `completed`, `error`, or non-terminal);
+    - the terminal update `upd` itself carries empty/absent `rawOutput` and `content`;
+    - `known` carries no `rawOutput`, and either no `content` or only the exact proposed `content` already on the
+      refused permission request (`ref_snap`, e.g. a refused `write_file` diff — never post-refusal output).
+    Anything else -> False (`refused-ran`)."""
+    if status not in ("cancelled", "failed"):
+        return False
+    if not (_agy_val_empty(upd.get("rawOutput")) and _agy_val_empty(upd.get("content"))):
+        return False
+    if not _agy_val_empty(known.get("rawOutput")):
+        return False
+    k_content = known.get("content")
+    if _agy_val_empty(k_content):
+        return True
+    return (isinstance(ref_snap, dict) and "content" in ref_snap
+            and _agy_json_same(k_content, ref_snap["content"]))
+
+
 def _agy_is_plain_text_block(x) -> bool:
     """Whether `x` is strictly a plain-text ACP content block (no extra non-empty keys; never a diff or
     resource_link). Round 20: ONLY such blocks on non-write kinds are excluded as tool output rather than input."""
@@ -18761,8 +19342,9 @@ def _agy_own_cell_setup(pre: dict, name: str, overlay: str, hrun: str, env: dict
     pre["agy_home"], pre["agy_sock"] = home, os.path.join(sdir, "s")
     extra = tuple(pre.get("agy_env") or ())
     child_env = drv.child_env(env, home, extra=extra)
-    child_env.update({"XDG_RUNTIME_DIR": hrun, "A4SX_HARNESS": "1", AGY_CELL_ENV_BIN: pre["agy_bin"],
-                      AGY_CELL_ENV_SOCK: pre["agy_sock"], AGY_CELL_ENV_ROUTE: "own", AGY_CELL_ENV_LOGS: logs,
+    child_env.update({"XDG_RUNTIME_DIR": hrun, "A4SX_HARNESS": "1", MESH_SESSION_ENV: "1",
+                      AGY_CELL_ENV_BIN: pre["agy_bin"], AGY_CELL_ENV_SOCK: pre["agy_sock"],
+                      AGY_CELL_ENV_ROUTE: "own", AGY_CELL_ENV_LOGS: logs,
                       AGY_CELL_ENV_MCP: json.dumps(drv.mcp_servers(mcp), separators=(",", ":"))})
     if workdir:   # the runner's only: read with its --auto-approve flag only, never passed on to agy
         child_env[AGY_CELL_ENV_WORKDIR] = workdir
@@ -18891,8 +19473,9 @@ def _agy_cell_setup(pre: dict, name: str, overlay: str, hrun: str, env: dict, po
         child_env = drv.child_env(env, home, secret, api_key, extra, port=port)
     except ConfigError as e:
         sys.exit(f"{PROG}: " + AGY_TEXT_BAD_UPSTREAM.format(why=e))
-    child_env.update({"XDG_RUNTIME_DIR": hrun, "A4SX_HARNESS": "1", AGY_CELL_ENV_BIN: pre["agy_bin"],
-                      AGY_CELL_ENV_SOCK: pre["agy_sock"], AGY_CELL_ENV_ROUTE: pre.get("agy_route") or "gemini",
+    child_env.update({"XDG_RUNTIME_DIR": hrun, "A4SX_HARNESS": "1", MESH_SESSION_ENV: "1",
+                      AGY_CELL_ENV_BIN: pre["agy_bin"], AGY_CELL_ENV_SOCK: pre["agy_sock"],
+                      AGY_CELL_ENV_ROUTE: pre.get("agy_route") or "gemini",
                       AGY_CELL_ENV_MCP: json.dumps(drv.mcp_servers(mcp), separators=(",", ":"))})
     if pre.get("agy_auto_send"):
         print(f"{PROG}: " + AGY_TEXT_AUTO_SEND_ON.format(cell=name), file=sys.stderr)
@@ -20153,19 +20736,73 @@ def _opencode_config(port: int, secret: str, model: str) -> dict:
                 "models": {model: {"name": model, "tool_call": True}}}}}
 
 
+_OPENCODE_CONFIG_TOP_KEYS = frozenset({
+    "share", "autoupdate", "snapshot", "enabled_providers", "model", "small_model", "provider",
+})
+_OPENCODE_PROVIDER_KEYS = frozenset({"options", "models"})
+_OPENCODE_OPTIONS_KEYS = frozenset({"baseURL", "apiKey"})
+_OPENCODE_MODEL_KEYS = frozenset({"name", "tool_call"})
+_OPENCODE_API_KEY_RE = re.compile(r"\A[A-Za-z0-9_-]{43}\Z")
+
+
 def _opencode_config_ok(env: dict) -> bool:
-    """The runner's check before OpenCode starts (fail closed): OPENCODE_CONFIG_CONTENT is a4sx's own shape, sharing
-    off, no self-update, the anthropic provider only and its baseURL this computer's loopback proxy."""
-    try:
-        c = json.loads(env.get(OPENCODE_CONFIG_ENV) or "")
-        p = c["provider"][OPENCODE_PROVIDER]["options"]
-    except (ValueError, TypeError, KeyError):
+    """The runner's check before OpenCode 1.x starts (fail closed): OPENCODE_CONFIG_CONTENT matches
+    `_opencode_config`'s exact schema — no unknown top-level, provider, options, or model keys, no
+    `npm`/`api`/`headers`/`models` overrides, matching `model`/`small_model`, sharing/autoupdate/snapshot off,
+    the anthropic provider only, and `baseURL` pointed at this computer's loopback proxy."""
+    def _no_dup(pairs):
+        d = {}
+        for k, v in pairs:
+            if k in d:
+                raise ValueError("duplicate key")
+            d[k] = v
+        return d
+
+    raw = env.get(OPENCODE_CONFIG_ENV)
+    if not isinstance(raw, str) or not raw:
         return False
-    return (isinstance(c, dict) and c.get("share") == "disabled" and c.get("autoupdate") is False
-            and c.get("snapshot") is False
-            and c.get("enabled_providers") == [OPENCODE_PROVIDER] and set(c["provider"]) == {OPENCODE_PROVIDER}
-            and isinstance(p.get("baseURL"), str) and OPENCODE_BASE_URL_RE.fullmatch(p["baseURL"]) is not None
-            and isinstance(p.get("apiKey"), str) and bool(p["apiKey"]))
+    # Belt and braces against OpenCode 1.17.20 pre-JSON `{env:VAR}` / `{file:path}` raw-text expansion:
+    # `_opencode_config` emits exactly 6 JSON objects and never emits `{` or `}` inside any key or value.
+    if raw.count("{") != 6 or raw.count("}") != 6 or "{env:" in raw or "{file:" in raw:
+        return False
+    try:
+        c = json.loads(raw, object_pairs_hook=_no_dup)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(c, dict) or set(c) != _OPENCODE_CONFIG_TOP_KEYS:
+        return False
+    if (c["share"] != "disabled" or c["autoupdate"] is not False or c["snapshot"] is not False
+            or c["enabled_providers"] != [OPENCODE_PROVIDER]):
+        return False
+    model_val, small_val = c["model"], c["small_model"]
+    prefix = f"{OPENCODE_PROVIDER}/"
+    if (not isinstance(model_val, str) or not isinstance(small_val, str) or model_val != small_val
+            or not model_val.startswith(prefix)):
+        return False
+    model_id = model_val[len(prefix):]
+    if not model_id or AGY_MODEL_RE.fullmatch(model_id) is None:
+        return False
+    providers = c["provider"]
+    if not isinstance(providers, dict) or set(providers) != {OPENCODE_PROVIDER}:
+        return False
+    prov = providers[OPENCODE_PROVIDER]
+    if not isinstance(prov, dict) or set(prov) != _OPENCODE_PROVIDER_KEYS:
+        return False
+    opts, models = prov["options"], prov["models"]
+    if not isinstance(opts, dict) or set(opts) != _OPENCODE_OPTIONS_KEYS:
+        return False
+    base_url, api_key = opts["baseURL"], opts["apiKey"]
+    m_url = OPENCODE_BASE_URL_RE.fullmatch(base_url) if isinstance(base_url, str) else None
+    if m_url is None or m_url.group(1).startswith("0") or not (1 <= int(m_url.group(1)) <= 65535):
+        return False
+    if not isinstance(api_key, str) or _OPENCODE_API_KEY_RE.fullmatch(api_key) is None:
+        return False
+    if not isinstance(models, dict) or set(models) != {model_id}:
+        return False
+    m_entry = models[model_id]
+    if not isinstance(m_entry, dict) or set(m_entry) != _OPENCODE_MODEL_KEYS:
+        return False
+    return m_entry["name"] == model_id and m_entry["tool_call"] is True
 
 
 def _opencode_pin_env(env: dict) -> dict:
@@ -22105,6 +22742,7 @@ class _AcpHost:
                     known["_during_cmd"] = True
             cmd_just_done = False
             tick_seq = 0
+            obeyed_refusal = False
             if stop is None and asked is not None and asked[0] == "allowed":
                 # rule 1: one permission covers ONE run. A call that has already finished (its terminal report) may
                 # not be reported again AT ALL, whatever status that later report carries (round 8 F3: a second
@@ -22122,6 +22760,16 @@ class _AcpHost:
                     tick_seq = self._tick_seq
                     self._tick_ev.clear()
                     cmd_just_done = True
+            elif stop is None and asked is not None:
+                # Issue #2889: a refused call that ends cleanly with `cancelled` or empty `failed` (no execution
+                # output/content) during the live turn is an obeyed refusal; seal `tid` in `self.ran` so any
+                # later report for that refused id still stops the cell as `refused-ran`.
+                if tid in self.ran:
+                    stop = "refused-ran"
+                elif (done and self.turn_live and self.auto_off is None and not self.stopping.is_set()
+                      and _agy_refusal_obeyed(status, upd, known, asked[1] if isinstance(asked, tuple) and len(asked) > 1 else None)):
+                    _agy_turn_put(self.ran, tid, True)
+                    obeyed_refusal = True
             info = dict(known)
             # round 7 (B2): a report that arrives when the turn, and so its sweep, is over is judged NOW, whatever
             # a4sx answered for it: a refused call then stops the cell exactly as an unasked one does
@@ -22129,8 +22777,8 @@ class _AcpHost:
             # so non-terminal reports are judged at once rather than parked after the cell's sweep
             late = done or not self.turn_live or self.auto_off is not None or self.stopping.is_set()
             if stop is None:
-                if late or (asked is not None and asked[0] == "allowed"):
-                    self.pending_judge.pop(tid, None)   # judged now, or allowed and unchanged (nit N1)
+                if late or obeyed_refusal or (asked is not None and asked[0] == "allowed"):
+                    self.pending_judge.pop(tid, None)   # judged now, obeyed refusal, or allowed and unchanged (nit N1)
                 else:
                     # rule 2: judged at the turn's end if no terminal status comes (a4sx's refusal included: 2a).
                     # The map is never shortened: an id a4sx hasn't judged is never forgotten (2b)
@@ -22144,6 +22792,8 @@ class _AcpHost:
         if asked is not None:
             if asked[0] == "allowed":
                 return   # a4sx allowed it, nothing changed, and this is its first run
+            if obeyed_refusal:
+                return   # Issue #2889: agy obeyed the refusal (`cancelled` / empty `failed`, no exec output)
             if not late:
                 return   # refused, and nothing says it ran yet: the sweep judges it at the turn's end (2a)
             return self._auto_unasked(info, "refused-ran")   # refused, and agy ran it (or may have: round 7 B2)
@@ -22285,6 +22935,8 @@ class _AcpHost:
         if kind == "think" and name is None and self._auto_think_ok(info):
             return   # round 6 (B2): no per-kind pass: a think call that names a path or carries a key a4sx doesn't
             #          know is judged like anything else (agy chooses the kind it reports)
+        if self._auto_ui_status_ok(info):
+            return   # Issue #2889: exact allowlist for agy's internal UI-only tools (`update_steps`, `update_focus`)
         # round 17/18 + Option C (S1/S7/S8/S9): cell-lifetime quiescence. Once ANY command was allowed in this cell
         # (`allow_now > 0`), reads/searches MUST satisfy: no in-flight allow, not started during a running command,
         # no command currently active, and strict `st_ctime_ns < threshold` where threshold is earliest batch `t_allow`
@@ -22494,6 +23146,27 @@ class _AcpHost:
             if src not in (None, {}):
                 return False
         return True
+
+    def _auto_ui_status_ok(self, info: dict) -> bool:
+        """Issue #2889: exact allowlist for agy's internal conversation-UI-only status tools (`update_steps`,
+        `update_focus`). Requires exact `name`, `kind == "other"`, no `locations`, empty or `"OK"` output/content,
+        `args == rawInput` when both are present, and the exact bounded input schema (no extra keys, paths,
+        commands, or URLs). Anything else fails closed (`False` -> `unasked`)."""
+        if info.get("kind") != "other":
+            return False
+        name = info.get("name")
+        if not isinstance(name, str) or name not in AGY_APPROVE_UI_TOOLS:
+            return False
+        if info.get("locations") not in (None, []):
+            return False
+        if not _agy_ui_status_output_ok(info.get("content"), info.get("rawOutput")):
+            return False
+        raw = info.get("rawInput")
+        args = info.get("args")
+        if raw is not None and args is not None and not _agy_json_same(raw, args):
+            return False
+        payload = raw if raw is not None else args
+        return _agy_ui_status_input_ok(name, payload)
 
     def _auto_read_ok(self, info: dict, *, max_ctime_ns: int | None = None, reason: list | None = None) -> bool:
         """An unasked read or search may go on only when its SHAPE is one a4sx knows (cell01's rule 3): every key of
@@ -23553,6 +24226,8 @@ def _agy_cell_run() -> int:
     env = {k: v for k, v in os.environ.items()
            if k not in (AGY_CELL_ENV_BIN, AGY_CELL_ENV_SOCK, AGY_CELL_ENV_MCP, AGY_CELL_ENV_ROUTE,
                         AGY_CELL_ENV_WORKDIR)}
+    env["A4SX_HARNESS"] = "1"
+    env[MESH_SESSION_ENV] = "1"
     base = _agy_base_url_ok(env)
     if base is None:   # cell01 (1): fail closed: the secret never goes to an agy not pointed at our own proxy
         print(f"{PROG}: " + AGY_TEXT_NO_BASE.format(var=AGY_BASE_ENV, prog=PROG), file=sys.stderr)
@@ -23700,6 +24375,8 @@ def _agy_cell_run_own(exe: str, sock: str, home: str, mcp: list, logs: str, work
     env = {k: v for k, v in os.environ.items()
            if k not in (AGY_CELL_ENV_BIN, AGY_CELL_ENV_SOCK, AGY_CELL_ENV_MCP, AGY_CELL_ENV_ROUTE, AGY_CELL_ENV_LOGS,
                         AGY_CELL_ENV_WORKDIR)}
+    env["A4SX_HARNESS"] = "1"
+    env[MESH_SESSION_ENV] = "1"
     stray = _agy_own_stray(env)
     if stray is not None:   # a proxy mode's environment (or anything naming an endpoint or key): never started
         print(f"{PROG}: " + AGY_TEXT_OWN_STRAY.format(var=_mesh_clean(stray, 64), prog=PROG), file=sys.stderr)
@@ -27952,7 +28629,7 @@ def _claude_kill_tree(child) -> None:
         if pf_win():
             # taskkill's flags are case-blind; lower case keeps this apart from icacls' recursive flag
             subprocess.run(["taskkill", "/f", "/t", "/pid", str(child.pid)], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, env=_helper_env())
         else:
             os.killpg(child.pid, signal.SIGKILL)
     except (OSError, subprocess.SubprocessError):
@@ -28091,7 +28768,7 @@ def _bwrap_ok() -> bool:
         return False
     try:
         return subprocess.run(["bwrap", "--ro-bind", "/", "/", "true"], capture_output=True,
-                              timeout=15).returncode == 0
+                              timeout=15, env=_helper_env()).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -31726,7 +32403,7 @@ def _claude_keychain_has(service: str) -> bool | None:
     import subprocess
     try:
         r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", service], capture_output=True,
-                           timeout=10, stdin=subprocess.DEVNULL)
+                           timeout=10, stdin=subprocess.DEVNULL, env=_helper_env())
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return {0: True, 44: False}.get(r.returncode)   # 44: errSecItemNotFound
@@ -32608,25 +33285,30 @@ def _ipc_launch_locked(pre: dict, argv: list[str], env: dict, port: int | None, 
             sys.exit(f"{PROG}: " + GROK_TEXT_PRIVATE_DIR.format(why=e))
         child_env = _grok_child_env(env, pre["grok_home"], pre["grok_auth"], pre.get("grok_env") or ())
         child_env.update({"XDG_RUNTIME_DIR": hrun, "A4SX_HARNESS": "1"})
-    elif codex:   # b2: the cell's own CODEX_HOME and the app server's socket in its runtime dir; the runner gets the secret
+    elif codex:   # b2: the cell's own CODEX_HOME and the app server's socket in its runtime dir; the runner gets the
+        # secret in a 0600 file next to the socket, never in an environment (#2716)
         try:
             home = _codex_cell_home(name)
             sdir = _ipc_secure_dir(os.path.join(hrun, "cx"), hrun)
             mcp = {"python": sys.executable or "python3", "cli": os.path.realpath(__file__), "cfg": overlay,
                    "run": hrun, "name": name, "notices": pre.get("sender_dir")}
+            markers = ("A4SX_HARNESS",) + ((MESH_SESSION_ENV,) if mesh is not None else ())
             _codex_write_cell_overlay(home, _codex_cell_config_toml(port, pre.get("codex_model"), mcp,
-                                                                    auto_send=bool(pre.get("codex_auto_send"))))
+                                                                    auto_send=bool(pre.get("codex_auto_send")),
+                                                                    markers=markers, home=home))
+            pre["codex_keyfile"] = kfile = os.path.join(sdir, "k")   # written just before the runner starts
         except (ConfigError, OSError) as e:
             sys.exit(f"{PROG}: " + _codex_private_dir_text(e, "settings"))
         pre["codex_home"], pre["codex_sock"] = home, os.path.join(sdir, "s")
         extra = tuple(pre.get("codex_env") or ())
         child_env = _codex_child_env(env, api_key, home, allow=extra)
-        child_env.update({"XDG_RUNTIME_DIR": hrun, "A4SX_HARNESS": "1", CODEX_KEY_ENV: secret,
+        child_env.update({"XDG_RUNTIME_DIR": hrun, "A4SX_HARNESS": "1", CODEX_CELL_ENV_KEYFILE: kfile,
                           CODEX_CELL_ENV_BIN: pre["codex_bin"], CODEX_CELL_ENV_SOCK: pre["codex_sock"]})
         ver = ".".join(map(str, _CODEX_PREFLIGHT_VER.get(pre["codex_bin"]) or ())) or "?"
         if pre.get("codex_auto_send"):   # said where Grok's is: just before the cell's start line
             print(f"{PROG}: " + CODEX_TEXT_AUTO_SEND_ON.format(cell=name), file=sys.stderr)
         print(f"{PROG}: " + CODEX_TEXT_CELL_START.format(ver=ver, name=name, home=_tilde(home)), file=sys.stderr)
+        print(f"{PROG}: " + CODEX_TEXT_KEY_READABLE.format(where=CODEX_KEY_READABLE_WHERE["cell"]), file=sys.stderr)
         dropped = sum(1 for k in env if not _grok_env_ok(k, extra))
         if dropped:
             print(f"{PROG}: " + CODEX_TEXT_ENV_DROPPED.format(n=dropped), file=sys.stderr)
@@ -32775,10 +33457,20 @@ def _ipc_launch_locked(pre: dict, argv: list[str], env: dict, port: int | None, 
         holder["attach"] = (pre["attach_fd"], hargv[:len(hargv) - len(rest)] + _cc_strip_session_flags(rest))
     try:
         kw = {} if mesh is None else {"proxy_pass_fds": pass_fds, "extra_tick": tick, "holder": holder}
+        if pre.get("codex_keyfile"):   # #2716: inside the try whose finally removes it (no exit path leaves it)
+            try:
+                _codex_key_file_put(pre["codex_keyfile"], secret)
+            except OSError as e:
+                sys.exit(f"{PROG}: " + _codex_private_dir_text(e, "settings"))
         rc = _ipc_supervise(hargv, child_env, proxy_argv, proxy_env, proxy_log=proxy_log, **kw)
     finally:
         if grok:   # its leader outlives the TUI; stopped with the cell (the next start: a fresh one)
             _grok_leader_kill(pre["grok_bin"], pre["grok_home"])
+        if pre.get("codex_keyfile"):   # #2716: the runner took it; gone too when it never started
+            try:
+                os.unlink(pre["codex_keyfile"])
+            except OSError:
+                pass
         notices.close()
         _launch_close_pass_fds(pass_fds, notices.peer_closed)
         if holder.get("session") is not None:
@@ -33827,6 +34519,11 @@ HERDR_CALL_S = 3                 # each call's whole budget; it runs off the sup
 HERDR_HOOK_ENV = ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH")
 
 
+def _herdr_env() -> dict:
+    """herdr's environment (#2950): a helper's, with HERDR_* (HERDR_HELPER_ENV_PREFIXES)."""
+    return _helper_env(prefixes=HERDR_HELPER_ENV_PREFIXES)
+
+
 def _herdr_pane() -> tuple[str, str] | None:
     """(herdr binary, pane id) when this launch runs inside a herdr pane (herdr sets HERDR_ENV=1, HERDR_PANE_ID and
     HERDR_BIN_PATH in every pane), else None."""
@@ -33851,7 +34548,7 @@ def _herdr_current_pane(binary: str, pane: str) -> str:
     import subprocess
     try:
         r = subprocess.run([binary, "pane", "current"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           timeout=HERDR_CALL_S)
+                           timeout=HERDR_CALL_S, env=_herdr_env())
         out = (r.stdout or "{}")[:65536]   # a pane object is small: more is never parsed
         cur = (((json.loads(out) or {}).get("result") or {}).get("pane") or {}).get("pane_id")
         return cur if r.returncode == 0 and isinstance(cur, str) and _HERDR_PANE_RE.fullmatch(cur) else pane
@@ -33976,7 +34673,8 @@ def _herdr_version(b: str) -> tuple | None:
     for what a4sx SAYS: whether a restore command is taken is decided by herdr's exit status (_herdr_restore_tick)."""
     import subprocess
     try:
-        r = subprocess.run([b, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=HERDR_READ_S)
+        r = subprocess.run([b, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=HERDR_READ_S,
+                           env=_herdr_env())
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     m = _HERDR_VERSION_RE.match(r.stdout[:200].decode("utf-8", "replace").strip()) if r.returncode == 0 else None
@@ -33989,7 +34687,7 @@ def _herdr_pane_claim(b: str, pane: str) -> str | None:
     import subprocess
     try:
         r = subprocess.run([b, "pane", "get", pane], stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=HERDR_READ_S)
+                           timeout=HERDR_READ_S, env=_herdr_env())
         if r.returncode != 0 or len(r.stdout) > 1 << 16:
             return None
         sess = ((json.loads(r.stdout.decode("utf-8")).get("result") or {}).get("pane") or {}).get("agent_session")
@@ -34086,7 +34784,8 @@ def _herdr_pane_in_view(b: str, pane: str) -> bool | None:
     import subprocess
 
     def ask(argv):
-        r = subprocess.run([b] + argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=HERDR_CALL_S)
+        r = subprocess.run([b] + argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=HERDR_CALL_S,
+                           env=_herdr_env())
         if r.returncode != 0 or len(r.stdout) > 1 << 18:
             raise ValueError("no answer")
         return json.loads(r.stdout.decode("utf-8")).get("result") or {}
@@ -34275,7 +34974,7 @@ def _herdr_hold_watch(proxy_log: str, cell: str, then=None):
                 n=n, sender=sender, pane=where[1])
             subprocess.run([where[0], "notification", "show", title, "--body", body, "--sound", "request"],
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=HERDR_CALL_S)
+                           timeout=HERDR_CALL_S, env=_herdr_env())
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
 
@@ -34332,7 +35031,7 @@ def _herdr_restore_tick(watch: dict, name: str, argv: list, then=None, notices: 
     def call(argv_: list, box: dict) -> None:
         try:
             box["rc"] = subprocess.run(argv_, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, timeout=HERDR_CALL_S).returncode
+                                       stderr=subprocess.DEVNULL, timeout=HERDR_CALL_S, env=_herdr_env()).returncode
         except (OSError, subprocess.SubprocessError, ValueError):
             box["rc"] = None
         box["over"] = True
@@ -34424,7 +35123,7 @@ def _herdr_title_tick(name: str, then=None):
     def call(argv_: list, box: dict) -> None:
         try:
             box["rc"] = subprocess.run(argv_, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, timeout=HERDR_CALL_S).returncode
+                                       stderr=subprocess.DEVNULL, timeout=HERDR_CALL_S, env=_herdr_env()).returncode
         except (OSError, subprocess.SubprocessError, ValueError):
             box["rc"] = None
         box["over"] = True
@@ -36904,9 +37603,12 @@ def _cmd_launch(a) -> int:
                 ipc_pre.update(harness="codex", codex_bin=codex_bin, codex_model=getattr(a, "model", None),
                                codex_env=tuple(getattr(a, "codex_env", None) or ()))
                 argv = [sys.executable or "python3", "-I", os.path.realpath(__file__), CODEX_CELL_RUN_CMD]
-            return _ipc_launch(ipc_pre, argv, env, port, secret, api_key)
+            rc = _ipc_launch(ipc_pre, argv, env, port, secret, api_key)
+            return _codex_cell_after(rc, _srv, ipc_pre) if _CODEX_CELL[0] else rc
         if codex_mode:
-            return _codex_launch(codex_bin, env, port, secret, api_key, getattr(a, "model", None))
+            _CODEX_REFUSED[0] = None
+            rc = _codex_launch(codex_bin, env, port, secret, api_key, getattr(a, "model", None))
+            return _codex_say_after(rc, _srv, _CODEX_REFUSED[0])
         return _rproxy_supervise(argv, _rproxy_child_env(env, port, secret, api_key))
     return _launch_harness_exec(a, argv, env)
 
@@ -37490,7 +38192,7 @@ def _update_notice_tick(notices, tick=None):
 # `python3 tools/stamp_ipc_proxy_sha.py`. The sibling sits next to this file's realpath (or, when that dir
 # is not writable, in the user cache as ipc_proxy-<sha>.py) and is fetched on first use, so a CLI that was
 # updated by an older `update` (which replaced amdx.py only) still works.
-IPC_PROXY_SHA = "5402eef329d06b6c1383192c8124f77907a6e813368df9966fba22f0928e0e0a"
+IPC_PROXY_SHA = "f63af801fc38d1d112ebc4fd9939ff43c3904bfe374e012068321aeccbd1dda8"
 IPC_PROXY_FILE = "ipc_proxy.py"
 IPC_PROXY_PATH = f"/cli/{IPC_PROXY_FILE}"
 #: The pin line. `update` reads the NEW build's pin with it, and tools/stamp_ipc_proxy_sha.py writes it.
@@ -37880,8 +38582,17 @@ UPDATE_TEXT_UNREACHABLE = "update failed: could not reach {base}."
 UPDATE_TEXT_BAD_BASE = ("update failed: {src} {problem}, so {prog} can't download from it, and it doesn't switch to "
                         "another server on its own. Nothing was downloaded. To fix it, give the host alone ({how}), or "
                         "{unset} to update from {default}.")
-BASE_PROBLEM = {"no_host": "names no host",
-                "userinfo": "has '@' in its host part (a user name or password before the host)"}
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 05176892
+UPDATE_TEXT_BAD_HOST = ("update failed: {src} {problem}, so {prog} can't download from it, and it doesn't switch to "
+                        "another server on its own. Nothing was downloaded. To fix it, give a valid host ({how}), or "
+                        "{unset} to update from {default}.")
+BASE_PROBLEM = {
+    "no_host": "names no host",
+    "userinfo": "has '@' in its host part (a user name or password before the host)",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 05176892
+    "bad_host": ("isn't a valid server address (it may not contain spaces, backslashes, '?', '#', non-ASCII "
+                 "characters or extra colons, and a port must be 1-65535)"),
+}
 UPDATE_TEXT_OTHER = "update failed: HTTP {st} from {base}."
 
 
@@ -37897,10 +38608,17 @@ def _update_base(a) -> tuple[str, str]:
         # SAVED address (amdx.json) is never read here, so a bad saved file can't lock `update` out
         if var == "--base":
             how, unset = f"`{PROG} update --base <host>`", f"run `{PROG} update` without --base"
+        elif pf_win():
+            # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 05176892
+            how = f"`$env:{var} = '<host>'`"
+            unset = f"run `Remove-Item Env:{var}; {PROG} update`"
         else:
             how, unset = f"`export {var}=<host>`", f"run `env -u {var} {PROG} update`"
-        sys.exit(UPDATE_TEXT_BAD_BASE.format(src=var, problem=BASE_PROBLEM[why], prog=PROG, how=how, unset=unset,
-                                             default=DEFAULT_BASE))
+        tmpl = UPDATE_TEXT_BAD_HOST if why not in ("no_host", "userinfo") else UPDATE_TEXT_BAD_BASE
+        problem = BASE_PROBLEM.get(why, BASE_PROBLEM["bad_host"])
+        sys.exit(tmpl.format(
+            src=var, problem=problem, prog=PROG, how=how, unset=unset, default=DEFAULT_BASE,
+        ))
     return _norm_base(DEFAULT_BASE), ""
 
 
@@ -42818,7 +43536,8 @@ class _Guard:
         import shlex
         import subprocess
         try:
-            r = subprocess.run(shlex.split(self.notify_cmd), input=text, text=True, capture_output=True, timeout=30)
+            r = subprocess.run(shlex.split(self.notify_cmd), input=text, text=True, capture_output=True, timeout=30,
+                               env=_notify_cmd_env())
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
         return r.returncode == 0
@@ -43528,8 +44247,10 @@ MESH_DELIVERY_SHOW = {
     "sent": "sent, waiting for the other cell to confirm",
     "queued": "queued: the other cell is offline; it goes when that cell is back, within the time limit",
     "unconfirmed": "can't be confirmed",
-    "inbox": "in its Claude Code inbox",
-    "held": "held by its Claude Code until its person approves it there (not seen by its agent yet)",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 7f6b8efb (#2973: no receiver's harness)
+    "inbox": "in the receiving agent session's inbox",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 7f6b8efb (#2973: no receiver's harness)
+    "held": "held by the receiving cell until its person approves it (not seen by its agent yet)",
     "released": "released after a hold: reached its agent",
     "denied": "declined by its person",
     "expired": "held, then expired undelivered",
@@ -43548,20 +44269,20 @@ MESH_DELIVERY_SHOW_WHY = {
     # tester-approved (cell01, 12-04): the agent host's hold (#2129), where the person decides in the agent host, not `mesh held`
     ("held", "host"): "held until its person approves it in the a4sx agent host",
     ("expired", "ttl"): "expired: not confirmed within the mesh's delivery time limit",
-    ("untracked", "held_no_final"): "held for an hour without a decision: its person has to approve or decline it in "
-                                    "their Claude Code; a4sx stopped following it",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 7f6b8efb (#2973: no receiver's harness)
+    ("untracked", "held_no_final"): "held for an hour without a decision: the receiving cell's person has to approve "
+                                    "or decline it there; a4sx stopped following it",
     ("queued", "requeued"): "queued again: the other cell was back but not ready for it yet; it goes first, shortly",
     ("expired", "queue_ttl"): "dropped from the queue: the other cell didn't come back within the time limit",
     ("refused", "queue_full"): "not queued: the queue for that cell was full",
     ("dropped", "queue_overflow"): "dropped from a full queue to make room for a newer message",
     ("untracked", "too_many_tracked"): "not followed: too many messages in flight at once",
-    ("inbox", "late"): "reached its Claude Code inbox after all, after it had been reported as not confirmed",
-    ("refused", "not_this_session"): "not sent: it didn't come from this cell's own Claude Code session",
-    ("refused", "unreadable"): "not sent: this cell's a4sx couldn't read what Claude Code wrote",
-    ("refused", "bad_token"): "not sent: a program without this cell's inbox key wrote to it (not its Claude Code)",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 7f6b8efb (#2973: no receiver's harness)
+    ("inbox", "late"): "reached the receiving agent session's inbox after all, after it had been reported as not "
+                       "confirmed",
     ("released", "late"): "released after all, after it had been reported as not confirmed",
-    ("inbox", "uncertain"): "handed to that cell's Claude Code, which didn't confirm it (it most likely arrived)",
-    ("unconfirmed", "uncertain"): "handed to this cell's Claude Code, which didn't confirm it in time (it may be there)",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 7f6b8efb (#2973: no receiver's harness)
+    ("inbox", "uncertain"): "handed to the receiving agent session, which didn't confirm it (it most likely arrived)",
     ("untracked", "held_restarted"): "held there, then that cell restarted: a4sx can't follow it any more",
     ("refused", "other_cell"): "not sent: another cell took that name while it was offline",
     ("refused", "too_large"): "not sent: too large for the mesh",
@@ -43570,6 +44291,58 @@ MESH_DELIVERY_SHOW_WHY = {
     ("tool", "rcpt_unsent"): ("an answer to this cell's own browser request: given to its tool, not held (the browser "
                               "cell wasn't told)"),
 }
+#: #2992: rows about this cell's OWN harness: {harness} is its name (_own_harness_name, from the kind the cell's proxy
+#: writes into deliveries.json), else the neutral form. Read through _mesh_delivery_label only
+MESH_DELIVERY_SHOW_OWN = {
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    ("refused", "not_this_session"): "not sent: it didn't come from this cell's own {harness} session",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    ("refused", "unreadable"): "not sent: this cell's a4sx couldn't read what {harness} wrote",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    ("refused", "bad_token"): "not sent: a program without this cell's inbox key wrote to it (not its {harness})",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    ("unconfirmed", "uncertain"): "handed to this cell's {harness}, which didn't confirm it in time (it may be there)",
+}
+MESH_DELIVERY_SHOW_OWN_NEUTRAL = {
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    ("refused", "not_this_session"): "not sent: it didn't come from this cell's own agent session",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    ("refused", "unreadable"): "not sent: this cell's a4sx couldn't read what its agent wrote",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    ("refused", "bad_token"): "not sent: a program without this cell's inbox key wrote to it (not its agent)",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    ("unconfirmed", "uncertain"): "handed to this cell's agent, which didn't confirm it in time (it may be there)",
+}
+
+
+def _own_harness_name(kind) -> str | None:
+    """#2992: the name a person reads for a cell's own harness, from the harness kind its ipc-proxy runs ("claude",
+    "grok", "codex", "agy", "claude-stream", ...; ipc_proxy.OWN_HARNESS_NAMES holds the same names), out of the
+    existing display-name tables. None (the neutral text): no kind (an older or the Go proxy), a browser cell (no
+    agent), or a kind without a name here. "opencode" (from _HARNESS_NAMES) is unused until a launch passes that kind
+    (#2995 review N1): kept so the name is ready."""
+    if not isinstance(kind, str):
+        return None
+    kind = {"claude": "claude-code", CSTREAM_HARNESS: "claude-code"}.get(kind, kind)
+    if kind in PERSON_HOLD_HARNESSES:
+        return PERSON_HOLD_HARNESSES[kind][1]
+    if kind in HARNESS_INSTALL:
+        return HARNESS_INSTALL[kind]["name"]
+    if kind == AGY_HARNESS:
+        return AGY_HARNESS
+    return _HARNESS_NAMES.get(kind) if kind != BROWSER_HARNESS else None
+
+
+def _mesh_delivery_label(status, reason, harness=None) -> str | None:
+    """The (status, reason) label of a delivery row (MESH_DELIVERY_SHOW_WHY), a row about this cell's own harness
+    named by `harness` (the kind from the cell's deliveries.json; #2992), or None."""
+    own = MESH_DELIVERY_SHOW_OWN.get((status, reason))
+    if own is not None:
+        name = _own_harness_name(harness)
+        return own.format(harness=name) if name else MESH_DELIVERY_SHOW_OWN_NEUTRAL[(status, reason)]
+    return MESH_DELIVERY_SHOW_WHY.get((status, reason))
+
+
 MESH_TEXT_DELIVERIES_NONE = ("no delivery results for «{peer}» on this host: no cell of yours here has exchanged "
                              "messages with it since its proxy started (each running cell keeps its last 200 results, "
                              "and they go when it stops). Check the name with `{prog} mesh peers MESH`, then send again "
@@ -43578,6 +44351,18 @@ MESH_TEXT_DELIVERIES_NONE = ("no delivery results for «{peer}» on this host: n
 CELL_TEXT_DELIVERIES_NONE_IN_CELL = ("no delivery results for «{peer}» in this cell's diagnosis: it has exchanged no "
                                      "messages with it since its proxy started (or its a4sx is older than 0.38.0). "
                                      "`{prog} cell diagnose` shows this cell's peers and links.")
+#: #2989: the same when a cell's results have rotated (it keeps only its last MESH_DELIVERIES_KEEP): "since its proxy
+#: started" would be false then, so these say only what the kept results show
+MESH_DELIVERIES_KEEP = 200   # ipc_proxy.DELIVERIES_KEEP: a cell with this many results may have dropped older ones
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+MESH_TEXT_DELIVERIES_NONE_ROTATED = ("no delivery results for «{peer}» on this host. Your cells here keep only their "
+                                     "last {keep} results (and lose them when a cell stops), and none of those is with "
+                                     "«{peer}». Check the name with `{prog} mesh peers MESH`, send again from the cell, "
+                                     "then run this once more.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+CELL_TEXT_DELIVERIES_NONE_IN_CELL_ROTATED = ("no delivery results for «{peer}» in this cell's diagnosis. It keeps only "
+                                             "its last {keep} results, and none of those is with «{peer}». "
+                                             "`{prog} cell diagnose` shows this cell's peers and links.")
 
 
 def _mesh_delivery_docs(mesh_id: str | None):
@@ -43661,11 +44446,13 @@ def cmd_mesh_deliveries(a) -> int:
                                     if hits else MESH_TEXT_NO_STORED_NAME.format(name=_mesh_clean(mesh_ref), prog=PROG)))
         mesh_id = hits[0]
     last = max(1, min(int(a.last or 10), 200))
-    out = []
+    out, kinds, rotated = [], [], False
     for ag, mid, doc, at in (_cell_diag_delivery_docs if in_cell else _mesh_delivery_docs)(mesh_id):
-        rows = [r for r in doc["rows"][-200:] if isinstance(r, dict)
+        rotated = rotated or len(doc["rows"]) >= MESH_DELIVERIES_KEEP   # #2989: older results may be gone
+        rows = [r for r in doc["rows"][-MESH_DELIVERIES_KEEP:] if isinstance(r, dict)
                 and (r.get("peer") == peer or r.get("peer_id") == peer)]
         if rows:
+            kinds.append(doc.get("harness"))   # #2992: the cell's own harness kind (its rows about itself)
             out.append({"cell": ag, "mesh_id": mid, "updated": doc["at"], "age_s": max(0, int(time.time() - at)),
                         "rows": rows[-last:],
                         "last_error": next((r for r in reversed(rows) if r.get("status") in MESH_DELIVERY_ERRORS),
@@ -43677,10 +44464,11 @@ def cmd_mesh_deliveries(a) -> int:
     if stale is not None:   # #2160 review: never old rows shown as live
         print(f"{PROG}: " + CELL_TEXT_DIAG_STALE.format(age=stale), file=sys.stderr)
     if not out:
-        print(f"{PROG}: " + (CELL_TEXT_DELIVERIES_NONE_IN_CELL if in_cell else MESH_TEXT_DELIVERIES_NONE).format(
-            peer=_mesh_show(peer), prog=PROG), file=sys.stderr)
+        text = ((CELL_TEXT_DELIVERIES_NONE_IN_CELL_ROTATED if rotated else CELL_TEXT_DELIVERIES_NONE_IN_CELL) if in_cell
+                else MESH_TEXT_DELIVERIES_NONE_ROTATED if rotated else MESH_TEXT_DELIVERIES_NONE)
+        print(f"{PROG}: " + text.format(peer=_mesh_show(peer), prog=PROG, keep=MESH_DELIVERIES_KEEP), file=sys.stderr)
         return 1
-    for c in out:
+    for c, kind in zip(out, kinds):
         print(f"cell {c['cell']} ↔ {_mesh_show(peer)} (mesh {c['mesh_id']}; its last result was written "
               f"{c['age_s']} s ago, a running cell adds each new one within seconds):")
         for r in c["rows"]:
@@ -43688,13 +44476,13 @@ def cmd_mesh_deliveries(a) -> int:
             when = time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(at))
             way = "to" if r.get("dir") == "out" else "from"
             st = str(r.get("status") or "?")
-            label = MESH_DELIVERY_SHOW_WHY.get((st, r.get("reason")))
+            label = _mesh_delivery_label(st, r.get("reason"), kind)
             why = f" ({_mesh_show(r['reason'], 40)})" if r.get("reason") and not label else ""
             label = label or MESH_DELIVERY_SHOW.get(st, _mesh_show(st, 20))
             print(f"  {when}  {way:<4} msg {_mesh_show(r.get('msg_id'), 40)}  {label}{why}")
         e = c["last_error"]
         if e:
-            label = MESH_DELIVERY_SHOW_WHY.get((e.get("status"), e.get("reason")))
+            label = _mesh_delivery_label(e.get("status"), e.get("reason"), kind)
             why = f" ({_mesh_show(e['reason'], 40)})" if e.get("reason") and not label else ""
             label = label or MESH_DELIVERY_SHOW.get(e.get("status"), e.get("status"))
             print(f"  last error: {label}{why}, msg "
@@ -43736,7 +44524,10 @@ _CELL_DIAG_LONG_RE = re.compile(r"[A-Za-z0-9+/=_-]{40,}")       # a long unbroke
 _CELL_DIAG_LONG_OK_RE = re.compile(r"(?:ins|msh)_[A-Za-z0-9]{1,64}")   # ... unless it is an instance or mesh id
 _CELL_DIAG_FIELDS = {"peer": "id", "name": "id", "msg_id": "id", "reason": "code", "code": "code", "error": "code",
                      "status": "code", "mode": "code", "http": "int", "policy_rev": "int", "ok": "bool",
-                     "out": "bool", "why": "code", "mint": "code"}   # 11-30: what paused a cell (list or own token)
+                     "out": "bool", "why": "code", "mint": "code",   # 11-30: what paused a cell (list or own token)
+                     # #2989: a refusal's detail (`not_ready`: refused before the receiving agent got it), shown
+                     # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+                     "detail": "code"}
 
 
 #: P0 (2026-12-03, review round 1 of #2613; texts approved by cell01): a link's key exchange, as `cell diagnose`
@@ -43999,6 +44790,8 @@ def _cell_diag_collect(name: str, launch: dict | None = None, log: dict | None =
                        "rules": _cell_diag_value("code", (pv or {}).get("rules")),
                        "publish": _cell_diag_publish((pv or {}).get("publish")),
                        "peers": peers, "other_sessions": others, "deliveries": rows,
+                       # #2992: the cell's own harness kind, as its proxy wrote it (a row about itself names it)
+                       **({"harness": h} if (h := _cell_diag_value("code", (dv or {}).get("harness"))) else {}),
                        **({"tool_answers": ta} if (ta := _cell_diag_tool_answers((dv or {}).get("tool_answers")))
                           else {})})
     known = {x for m in meshes for p in m["peers"] for x in (p.get("name"), p.get("instance_id")) if x}
@@ -44113,8 +44906,16 @@ CELL_TEXT_DIAG_FIX = {
     "no_link": ("«{peer}» has no link to this cell now: it is offline or still connecting, and messages to it are "
                 "dropped (nothing queues). Ask your person to check with «{peer}»'s person that it runs, then send "
                 "again."),
-    "unknown_peer": ("no link and no messages with «{peer}» since this cell's proxy started. Check the name in "
-                     "Claude Code's list of sessions; if it is right, its cell may be offline."),
+    # #2973 follow-up: the real command that lists a mesh's sessions, not one harness's list
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 47e207ff
+    "unknown_peer": ("no link and no messages with «{peer}» since this cell's proxy started. Check the name in a "
+                     "normal terminal with `{prog} mesh peers {mesh}`; if it is right, its cell may be offline."),
+    # #2989: the same when this cell's results have rotated (it keeps its last {keep}): "since this cell's proxy
+    # started" would be false then
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    "unknown_peer_rotated": ("no link with «{peer}», and none of this cell's last {keep} delivery results is with it "
+                             "(older ones are no longer kept). Check the name in a normal terminal with `{prog} mesh "
+                             "peers {mesh}`; if it is right, its cell may be offline."),
 }
 
 
@@ -44207,7 +45008,8 @@ def _cell_diag_delivery_docs(mesh_id: str | None):
             continue
         at = _mesh_parse_ts(m.get("deliveries_at"))
         if at and isinstance(m.get("deliveries"), list):
-            yield name, m["mesh_id"], {"at": m["deliveries_at"], "rows": m["deliveries"]}, at
+            yield name, m["mesh_id"], {"at": m["deliveries_at"], "rows": m["deliveries"],
+                                       "harness": m.get("harness")}, at   # #2992
 
 
 def _cell_diag_mesh_ids(ref: str) -> list[str]:
@@ -44323,7 +45125,7 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
     if not meshes:
         fixes.append(CELL_TEXT_DIAG_FIX["no_mesh"].format(**fx))
     want_rules_fix = rules.get("ok") is False and rules.get("mode") != "preset"
-    seen_peer = False
+    seen_peer = rotated = False
     for m in meshes:
         parts = [f"mesh {_mesh_show(m.get('mesh_id'))}: this cell {_mesh_show(m.get('instance_id') or '?')}"]
         if m.get("policy_mode") != "grants" and "traffic_legacy" not in m:   # under access rules it means nothing
@@ -44367,6 +45169,7 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
         if m.get("rules") == "unavailable":
             want_rules_fix = True
         rows = [r for r in m.get("deliveries") or [] if isinstance(r, dict)]
+        rotated = rotated or len(rows) >= MESH_DELIVERIES_KEEP   # #2989: older results may be gone
         peers = [p for p in m.get("peers") or [] if isinstance(p, dict)]
         if peer:
             peers = [p for p in peers if peer in (p.get("name"), p.get("instance_id"))]
@@ -44400,7 +45203,7 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
                 when = ("?" if t is None else
                         time.strftime("%H:%M:%SZ" if t[:3] == time.gmtime()[:3] else "%Y-%m-%d %H:%M:%SZ", t))
                 st = str(r.get("status") or "?")
-                label = (MESH_DELIVERY_SHOW_WHY.get((st, r.get("reason"))) or MESH_DELIVERY_SHOW.get(st)
+                label = (_mesh_delivery_label(st, r.get("reason"), m.get("harness")) or MESH_DELIVERY_SHOW.get(st)
                          or _mesh_show(st, 20))
                 why = f" ({_mesh_show(r['reason'], 40)})" if r.get("reason") else ""
                 way = "to" if r.get("dir") == "out" else "from"
@@ -44414,7 +45217,8 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
                     fixes.append(CELL_TEXT_DIAG_FIX["refused"].format(
                         **{**fx, "peer": _mesh_show(peer or r.get("peer") or "PEER")}))
     if peer and not seen_peer:
-        fixes.append(CELL_TEXT_DIAG_FIX["unknown_peer"].format(**fx))
+        fixes.append(CELL_TEXT_DIAG_FIX["unknown_peer_rotated" if rotated else "unknown_peer"].format(
+            **fx, keep=MESH_DELIVERIES_KEEP))
     if want_rules_fix:
         fixes.append(CELL_TEXT_DIAG_FIX["rules"].format(**fx))
     errs = [e for e in doc.get("errors") or [] if isinstance(e, dict)]
@@ -47358,7 +48162,7 @@ def _host_test_pass_mac_snapshot() -> dict:
     import subprocess
     try:
         out = subprocess.run(["/bin/ps", "-A", "-ww", "-o", "pid=,ppid=,args="], capture_output=True, text=True,
-                             timeout=HOST_TEST_PASS_PS_TIMEOUT_S).stdout
+                             timeout=HOST_TEST_PASS_PS_TIMEOUT_S, env=_helper_env()).stdout
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
     snap = {}
@@ -47423,7 +48227,7 @@ def _host_test_pass_machine_id() -> str | None:
         if pf_mac():
             import subprocess
             out = subprocess.run(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True,
-                                 text=True, timeout=10).stdout
+                                 text=True, timeout=10, env=_helper_env()).stdout
             m = re.search(r'"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]{16,64})"', out or "")
             return m.group(1).lower() if m else None
         for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
@@ -55235,8 +56039,11 @@ def _mesh_sudo_rule_fixed(cmd: str) -> bool:
     if not _mesh_sudo_ok([]):
         return False
     try:
-        ok = subprocess.run([MESH_SUDO, "-n", "-l", cmd], capture_output=True, timeout=15).returncode == 0
-        extra = subprocess.run([MESH_SUDO, "-n", "-l", cmd, "--a4sx-probe"], capture_output=True, timeout=15).returncode
+        # #2950: sudo gets a helper's environment (-n: it never asks, so it needs nothing of the session)
+        ok = subprocess.run([MESH_SUDO, "-n", "-l", cmd], capture_output=True, timeout=15,
+                            env=_helper_env()).returncode == 0
+        extra = subprocess.run([MESH_SUDO, "-n", "-l", cmd, "--a4sx-probe"], capture_output=True, timeout=15,
+                               env=_helper_env()).returncode
     except (OSError, subprocess.SubprocessError):
         return False
     return ok and extra != 0
@@ -55754,8 +56561,10 @@ def _mesh_uid_session(sel: dict, name: str):
             problems: list = []
             if not _mesh_sudo_ok(problems):
                 raise ConfigError("; ".join(problems))
+            # #2950: a helper's environment; sudo resets it for the proxy user's side anyway (env_reset)
             child = subprocess.Popen([MESH_SUDO, "-n", MESH_UID_SUDO_CMD], stdin=theirs.fileno(),
-                                     stdout=theirs.fileno(), stderr=subprocess.DEVNULL, close_fds=True)
+                                     stdout=theirs.fileno(), stderr=subprocess.DEVNULL, close_fds=True,
+                                     env=_helper_env())
         theirs.close()
         ours.settimeout(30)
         # `client_version` (v0.3 §17.7): the proxy user's side passes it on as --mesh-client-version (additive;
@@ -66664,8 +67473,11 @@ def _mesh_add_parser(sub) -> None:
                                                      "group and mode 2750 (setgid), so the socket gets that group")
     g.add_argument("--log", required=True, help="the append-only log (JSON lines; keep it out of the cell's reach)")
     g.add_argument("--state", default=None, help="the helper's own record (default: next to the log)")
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 3bde721d
     g.add_argument("--notify-cmd", dest="notify_cmd", default=None,
-                   help="a command that gets each `ask` and lift request on stdin (mail, ntfy, …)")
+                   help="a command that gets each `ask` and lift request on stdin (mail, ntfy, …). It runs without "
+                        "a4sx's and other agents' variables and without any whose name looks like a secret (…_TOKEN, "
+                        "…_KEY): give it its token in its own config file")
     g.set_defaults(fn=cmd_mesh_guard_serve)
     q = ms.add_parser("members", help="list a mesh's members and how many sessions each runs")
     q.add_argument("mesh"); q.add_argument("--status", choices=("active", "suspended", "left", "removed"))
@@ -67772,7 +68584,7 @@ def _deploy_ps(script: str, data: dict, timeout: float = 120) -> dict:
     """Run one of the _DEPLOY_PS_* scripts with `data` as JSON in A4SX_PS_ARGS; its last stdout line is a JSON object.
     {"ok": False, "error": why} when PowerShell couldn't run it or said nothing usable."""
     import subprocess
-    env = dict(os.environ)
+    env = _helper_env(DEPLOY_PS_HELPER_ENV, win=True)   # #2950: never the session's own variables
     env[DEPLOY_PS_ENV] = json.dumps(data)
     try:
         p = subprocess.run(_deploy_ps_argv(script), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -73433,10 +74245,11 @@ def main() -> int:
     p.add_argument("--name", help="which named profile (default: your default profile)")
     p.add_argument("--effective", action="store_true", help="show profile merged with client defaults")
     p.add_argument("--exports", action="store_true", help="emit shell exports of the effective profile")
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 3547905f
     p.add_argument("--set", action="append",
                    help="set a field, e.g. --set model=... --set base_url=...; --set model=harness-default and "
                         "--set effort=harness-default let Claude Code pick (no --model unless this host sets "
-                        "AMDX_DEFAULT_MODEL, no effort), --set effort=low|medium|high|xhigh|max|auto sets the "
+                        "A4SX_DEFAULT_MODEL, no effort), --set effort=low|medium|high|xhigh|max|auto sets the "
                         "effort; --set local_login=true|false is kept on "
                         "this host only (never on the server): true runs Claude Code on its own sign-in with this "
                         "profile, false never falls back to it, empty removes it")
@@ -73456,7 +74269,8 @@ def main() -> int:
     p.set_defaults(fn=cmd_profile)
     p = sub.add_parser("launch", help="start a harness session from your launch profile", epilog=_docs_line("launch"))
     p.add_argument("--profile", help="use launch profile ID instead of your default")
-    p.add_argument("--model", help="launch with MODEL (e.g. claude-opus-4-8); default: profile, then $AMDX_DEFAULT_MODEL, else the harness decides")
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 3547905f
+    p.add_argument("--model", help="launch with MODEL (e.g. claude-opus-4-8); default: profile, then $A4SX_DEFAULT_MODEL, else the harness decides")
     # #2683: the agy sentences of this help: tester-approved (cell01) 12-04
     p.add_argument("--upstream", "--base-url", dest="upstream",
                    help="provider / reasoning-proxy base URL (disables the router). An agy cell takes its own Gemini "

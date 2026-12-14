@@ -1147,6 +1147,39 @@ def pf_win_utf8_stdio():
 # === PLATFORM END ===
 
 
+_WIN_FILETIME_UNIX_EPOCH_S = 11644473600
+_GROK_OPENED_AT_SKEW_S = 10.0
+_GROK_OPENED_AT_RX = re.compile(
+    r"\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})"
+    r"(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:[0-9]{2})\Z",
+    re.ASCII,
+)
+
+
+def _grok_opened_at_ts(val) -> float | None:
+    """Strict ISO-8601 UTC/offset parser for Grok's `opened_at` (0-9 fractional digits); None on any failure."""
+    if not isinstance(val, str) or len(val) > 64:
+        return None
+    m = _GROK_OPENED_AT_RX.match(val)
+    if not m:
+        return None
+    from datetime import datetime, timedelta, timezone
+    yr, mo, dy, hr, mn, sc, frac, tz_s = m.groups()
+    us = int(frac.ljust(6, "0")[:6]) if frac else 0
+    if tz_s == "Z":
+        tz = timezone.utc
+    else:
+        sign = 1 if tz_s[0] == "+" else -1
+        tzh, tzm = int(tz_s[1:3]), int(tz_s[4:6])
+        if tzh > 23 or tzm > 59:
+            return None
+        tz = timezone(timedelta(minutes=sign * (tzh * 60 + tzm)))
+    try:
+        return datetime(int(yr), int(mo), int(dy), int(hr), int(mn), int(sc), us, tzinfo=tz).timestamp()
+    except ValueError:
+        return None
+
+
 V = 1
 MAX_LINE = 1 << 20
 MAX_BODY = 256 * 1024
@@ -1174,6 +1207,9 @@ MAX_FLOWS_BYTES = 16 << 20
 LINK_LINGER_S = 10.0       # a link no live flow needs any more is closed after this long (flapping edits keep it)
 DEDUP_WINDOW_S = 3600
 DEDUP_FSYNC_EVERY, DEDUP_FSYNC_S = 64, 1.0   # crash loss window: at most this many / this long of accepted ids
+DEDUP_COMPACT_RETRY_S = 30.0   # dedup.log: after a compaction that failed (a rename refused), the next try waits this
+DEDUP_REPLACE_TRIES = 3        # a compaction's rename from add() (under the lock): tries, 10 ms then 20 ms apart
+DEDUP_LOG_GROWTH_X = 4         # while compaction fails: dedup.log stops growing at this many times its threshold
 SEQ_BLOCK = 1000
 RATE_DEFAULT = {"burst": 10, "per_min": 60, "total_burst": 20, "total_per_min": 120}   # per link below the total
 RATE_BOUNDS = {k: ((1, 1000) if k.endswith("burst") else (1, 60000)) for k in RATE_DEFAULT}   # upper = hard cap
@@ -1183,6 +1219,8 @@ ZYGOTE_BACKOFF_MAX_S = 30.0
 SUPERVISOR_SLOW_S = 5.0    # a mirror request holding the supervisor thread longer than this is logged
 SUPERVISOR_WAIT_S = 120.0  # a caller gives up waiting for the supervisor after this
 PROXY_LOG_MAX = 8 << 20    # proxy.log is rotated to proxy.log.1 at this size
+PROXY_LOG_RETRY_S = 30.0   # proxy.log: after a rotation that failed (a rename refused), the next try waits this
+PROXY_LOG_TRIES, PROXY_LOG_TRY_S = 40, 0.05   # proxy.log's rename: one try inline, the rest in the background
 LINK_BACKLOG = socket.SOMAXCONN if hasattr(socket, "SOMAXCONN") else 512
 MIRROR_BACKLOG = 64
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
@@ -1205,16 +1243,67 @@ NOTICE_REASONS = {"denied": "not allowed by the flow policy", "denied_sender_sid
                   "too_large": "it is too large for one mesh message (about 250 KB after encoding; text in some "
                                "scripts counts several times), so it can't go. Fix: split it into smaller messages",
                   "link_busy": "the connection to it is full right now (too much is still waiting to go out), so it "
-                               "wasn't sent. Fix: wait a minute, then send it again",
-                  # sender notices: a send this cell's proxy didn't take from Claude Code (never silent)
-                  "not_this_session": "a4sx couldn't confirm that it came from this cell's own Claude Code session "
-                                      "(the process that wrote it isn't the one the cell started), so it didn't send "
-                                      "it. Fix: quit Claude Code, start the cell again with `a4sx launch`, then send "
-                                      "it again",
-                  "unreadable": "this cell's a4sx couldn't read what Claude Code wrote (a message format it doesn't "
-                                "know, or text that contains the cross-session message tag itself), so it didn't "
-                                "send it. Fix: run `a4sx update` and restart the cell, then send it again without "
-                                "that tag in the text"}
+                               "wasn't sent. Fix: wait a minute, then send it again"}
+#: #2992: a send this cell's own proxy didn't take from its own harness (refuse_unsent, never silent), naming that
+#: harness: {harness} is OWN_HARNESS_NAMES' name for this cell's kind (own_notice_why). Never a peer's reason
+#: (OWN_SEND_REASONS, peer_reason): a peer can't make this cell blame its own harness.
+OWN_NOTICE_TEXTS = {
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    "not_this_session": "a4sx couldn't confirm that it came from this cell's own {harness} session (the process that "
+                        "wrote it isn't the one the cell started), so it didn't send it. Fix: quit {harness}, start "
+                        "the cell again with `a4sx launch`, then send it again",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    "unreadable": "this cell's a4sx couldn't read what {harness} wrote (a message format it doesn't know, or text that "
+                  "contains the cross-session message tag itself), so it didn't send it. Fix: run `a4sx update` and "
+                  "restart the cell, then send it again without that tag in the text"}
+#: #2992: the same, for a cell whose harness has no name here (OWN_HARNESS_NAMES): neutral
+OWN_NOTICE_TEXTS_NEUTRAL = {
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    "not_this_session": "a4sx couldn't confirm that it came from this cell's own agent session (the process that "
+                        "wrote it isn't the one the cell started), so it didn't send it. Fix: quit this cell's agent, "
+                        "start the cell again with `a4sx launch`, then send it again",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg ce4d00bd
+    "unreadable": "this cell's a4sx couldn't read what its agent wrote (a message format it doesn't know, or text that "
+                  "contains the cross-session message tag itself), so it didn't send it. Fix: run `a4sx update` and "
+                  "restart the cell, then send it again without that tag in the text"}
+#: #2992: the name a person reads for this cell's own harness, by the proxy's harness kind (conf["harness"]; none:
+#: Claude Code). The same names as amdx's tables (PERSON_HOLD_HARNESSES, HARNESS_INSTALL, _HARNESS_NAMES; a test
+#: keeps them equal). A browser cell runs no agent and an unknown kind has no name: the neutral text. "opencode" is
+#: kept for the kind's arrival (#2995 review N1): no launch passes it today and main_run refuses it, so it is unused
+OWN_HARNESS_NAMES = {"claude": "Claude Code", "claude-stream": "Claude Code", "grok": "Grok Build", "codex": "Codex",
+                     "agy": "agy", "opencode": "OpenCode"}
+#: #2992: reasons only this cell's own send path gives (refuse_unsent). A peer's nack or notice with one of them is
+#: UNACCEPTED_REASON (peer_reason, MeshMode.on_notice): no conforming proxy sends them, and they would blame this
+#: cell's own harness
+OWN_SEND_REASONS = frozenset(OWN_NOTICE_TEXTS)
+#: the Claude Code form, also what the generated Go table holds (the Go proxy runs Claude Code cells only)
+NOTICE_REASONS.update({k: v.format(harness="Claude Code") for k, v in OWN_NOTICE_TEXTS.items()})
+#: #2992 (cell01, a4sx msg ce4d00bd): what a sender is told when the receiver's nack gave one of this cell's
+#: OWN_SEND_REASONS (peer_reason): no proxy sends them, so neither "unknown" nor a gate refusal is true there. A mesh
+#: `notice` with such a code, or with any code this a4sx doesn't know, gets it too (MeshMode.on_notice, cell01 cbe5f2ac)
+UNACCEPTED_REASON = "unaccepted_reason"
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 8b156e71
+NOTICE_REASONS[UNACCEPTED_REASON] = "the receiver gave a reason this a4sx doesn't accept"
+
+
+def own_harness_name(conf):
+    """#2992: OWN_HARNESS_NAMES' name for the harness of the cell whose proxy has `conf`, or None (neutral)."""
+    kind = (conf or {}).get("harness") or "claude"
+    return OWN_HARNESS_NAMES.get(kind) if isinstance(kind, str) else None
+
+
+def own_notice_why(reason, conf):
+    """#2992: the text of an OWN_SEND_REASONS refusal, naming this cell's own harness (or neutral)."""
+    name = own_harness_name(conf)
+    return OWN_NOTICE_TEXTS[reason].format(harness=name) if name else OWN_NOTICE_TEXTS_NEUTRAL[reason]
+
+
+def peer_reason(reason, default):
+    """#2992: a refusal reason a PEER sent (nack, notice): a known one; one of this cell's own send path
+    (OWN_SEND_REASONS) is UNACCEPTED_REASON (it would blame this cell's own harness); anything else is `default`."""
+    if isinstance(reason, str) and reason in OWN_SEND_REASONS:
+        return UNACCEPTED_REASON
+    return reason if isinstance(reason, str) and reason in NOTICE_REASONS else default
 MIRROR_CONN_MAX = 16
 # #2130 Phase 1: delivery receipts (spec mesh-registry v0.9 §28). The receiving proxy answers a `msg` that asks for
 # one (`rcpt: true`, sent only to a peer whose announcement lists the `rcpt` capability) with `op: "rcpt"` on the link
@@ -1405,10 +1494,12 @@ def inbox_send(path, line, timeout=3.0):
 #: #2872 piece 2: a cell that runs with permission prompts skipped takes the mesh's routed messages by default now, so
 #: a hold there means asking was turned on for it (or a setting holds); the fix names the stored setting too.
 RCPT_TEXTS = {
-    # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 8acc24e2
+    # #2973 (widened, cell01 msg 04c561d1): a sender notice never names the receiver's harness: the sender can't
+    # know it (no hello, announcement or receipt carries it), so the hold texts name the cell ({p}) only
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 27a53731
     "held_mode_mismatch": "{p} received your message, but its agent has not seen it: {p} runs in a different "
                           "permission mode (it skips permission prompts) and asks before each message from the mesh, "
-                          "so its Claude Code holds them until its person approves them, and in an unattended or "
+                          "so {p} holds them until its person approves them, and in an unattended or "
                           "headless session the hold expires undelivered. Fix: ask {p}'s person to approve it, or to "
                           "let {p} take mesh messages without asking (`a4sx mesh cell auto-allow` for that cell, or "
                           "`--auto-allow-ipc-messages` at its start). Don't resend while it is held; you'll be told "
@@ -1420,8 +1511,8 @@ RCPT_TEXTS = {
                     "{p}'s person to approve it, or to let {p} take mesh messages without asking (`a4sx mesh cell "
                     "auto-allow` for that cell, or `--auto-allow-ipc-messages` at its start). Don't resend while it "
                     "is held; you'll be told if it is released or expires.",
-    # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 8acc24e2
-    "held": "{p} received your message, but its Claude Code holds it for its person's approval, so its agent has "
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 27a53731
+    "held": "{p} received your message but holds it for its person's approval, so its agent has "
             "not seen it yet. Fix: ask {p}'s person to approve it, or to let {p} take mesh messages without asking "
             "(`a4sx mesh cell auto-allow` for that cell, or `--auto-allow-ipc-messages` at its start). Don't resend "
             "while it is held; you'll be told if it is released or expires.",
@@ -1462,7 +1553,10 @@ RCPT_TEXTS = {
     "refused": "Not delivered: {p}'s session doesn't take messages from other sessions (the feature is off there, or "
                "a setting or policy there refuses them), so it did not reach {p}'s agent. Fix: ask {p}'s person "
                "to allow them, then send it again.",
-    "dropped": "Not delivered: {p}'s Claude Code dropped your message at its inbox ({why}), so it did not reach "
+    # #2973: never "Claude Code": the receiver may run any harness (Grok, Codex, agy, ...), and nothing the sender
+    # knows about the peer names it reliably, so the wording is neutral
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg b9fb8a0d
+    "dropped": "Not delivered: {p}'s agent session dropped your message at its inbox ({why}), so it did not reach "
                "{p}'s agent and won't. Wait a minute, then send it again once if it still matters.",
     "lost": "Not confirmed: the connection to {p} dropped before {p} confirmed your message, so it may not have "
             "arrived. If {p} confirms it once the connection is back, you'll get a correction; resend it once only if "
@@ -1482,8 +1576,14 @@ RCPT_TEXTS = {
     # sender notices: a final answer for a message this cell had already reported as "not confirmed"
     "late_refused": "Correction: your message to {p}, reported as not confirmed, was not delivered after all: {why}. "
                     "It did not reach {p}'s agent. Don't resend it unless that changes.",
-    "inbox_uncertain": "{p}'s a4sx handed your message to its Claude Code, which didn't confirm taking it, so it most "
-                       "likely arrived. Don't resend it; if it matters, ask {p} whether it got it.",
+    # #2973: a drop after "not confirmed" ({why}: Proxy.LATE_WHY["dropped"]); it may work later, so send it again
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg b9fb8a0d
+    "late_dropped": "Correction: your message to {p}, reported as not confirmed, was not delivered after all: {why}, "
+                    "so it did not reach {p}'s agent. Send it again once if it still matters.",
+    # #2973: a Grok, Codex or browser cell hands over "uncertain" too, so neutral as well
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg b9fb8a0d
+    "inbox_uncertain": "{p}'s a4sx handed your message to its agent session, which didn't confirm taking it, so it "
+                       "most likely arrived. Don't resend it; if it matters, ask {p} whether it got it.",
     "late_held": "Correction: your message to {p}, reported as not confirmed, did reach {p} after all; don't send it "
                  "again. {held}",
     "late_arrived": "Correction: your message to {p}, reported as not confirmed, did reach {p} after all. Don't send "
@@ -3244,6 +3344,9 @@ class Dedup:
         self.seen = collections.OrderedDict()   # msg_id -> accepted at (insertion order = time order)
         self.lines = self.unsynced = 0
         self.synced_at = time.monotonic()
+        self.compact_at = 0.0   # monotonic: no compaction before it (after one that failed)
+        self.compact_failing = False
+        self.unlogged = set()   # taken ids the growth cap kept out of dedup.log (no removal needed for them)
         try:
             with open(os.path.join(state, "dedup.json"), encoding="utf-8") as f:   # written by older versions
                 old = json.load(f)
@@ -3281,57 +3384,152 @@ class Dedup:
             if t > cutoff:
                 break
             self.seen.popitem(last=False)
+            self.unlogged.discard(k)
 
-    def _compact(self):
+    def _compact(self, soft=False):
+        """dedup.log rewritten with the live ids only. Our own append handle is closed BEFORE the rename (#2990: on
+        Windows a file open without FILE_SHARE_DELETE, as every Python open is, can't be replaced, so with it still
+        open the rename failed with PermissionError every time, and add() raised it into the frame: bad_frame).
+        At the start (not `soft`) pf_replace waits out another process's reader and a failure raises. From add()
+        (`soft`, under the lock every link's on_msg takes) the rename is tried DEDUP_REPLACE_TRIES times only (a
+        few tens of ms), and a compaction that still fails never fails the message: the log goes on being appended
+        to (up to DEDUP_LOG_GROWTH_X times the compaction's threshold, then the ids are kept in memory only) and the
+        next try waits DEDUP_COMPACT_RETRY_S."""
         tmp = f"{self.path}.{os.getpid()}.tmp"
-        with _open_private(tmp, "w") as f:
-            for k, t in self.seen.items():
-                f.write(json.dumps({"m": k, "t": t}) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.path)
-        if self.fh:
-            self.fh.close()
-        self.fh = _open_private(self.path, "a")
+        try:
+            with _open_private(tmp, "w") as f:
+                for k, t in self.seen.items():
+                    f.write(json.dumps({"m": k, "t": t}) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            self._drop_fh()
+            if soft:
+                self._replace_briefly(tmp)
+            else:
+                pf_replace(tmp, self.path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            if not soft:
+                raise
+            self._reopen()
+            self.compact_at = time.monotonic() + DEDUP_COMPACT_RETRY_S
+            self.compact_failing = True
+            return
+        self.compact_failing = False
+        self.unlogged.clear()   # every live id is in the rewritten log
+        if soft:
+            self._reopen()
+        else:
+            self.fh = _open_private(self.path, "a")
         self.lines, self.unsynced, self.synced_at = len(self.seen), 0, time.monotonic()
 
+    def _replace_briefly(self, tmp):
+        for i in range(DEDUP_REPLACE_TRIES):
+            try:
+                return os.replace(tmp, self.path)
+            except PermissionError:   # Windows: another process's reader without FILE_SHARE_DELETE, for a moment
+                if i == DEDUP_REPLACE_TRIES - 1:
+                    raise
+                time.sleep(0.01 * 2 ** i)
+
+    def _drop_fh(self):
+        fh, self.fh = self.fh, None
+        if fh is not None:
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+    def _reopen(self):
+        """The append handle again, or None (the ids stay in memory; the next append tries again)."""
+        try:
+            self.fh = _open_private(self.path, "a")
+        except OSError:
+            self.fh = None
+
     def _append(self, rec):
-        self.fh.write(json.dumps(rec) + "\n")
+        """One line to dedup.log, best effort: a write that fails (a full disk, a handle Windows took away) never
+        fails the caller; the id is in memory either way, and only a crash before the next good write forgets it.
+        A taken id the growth cap kept out is kept in `unlogged`; any other removal is ALWAYS written (#2996 review
+        S2: past the growth cap too), so an id taken, then not delivered, never comes back as taken after a restart.
+        True when the line was written."""
+        if (self.compact_failing and not rec.get("d")
+                and self.lines > DEDUP_LOG_GROWTH_X * (4 * len(self.seen) + 1024)):
+            return self._unlogged(rec)   # compaction keeps failing: dedup.log stops growing; ids kept in memory
+        # a failed write is NOT `unlogged`: part of it may still reach the file (the text buffer, flushed at the
+        # close), so its removal is written all the same (#2996 review); only the cap's skip is known to be absent
+        if self.fh is None:
+            self._reopen()
+            if self.fh is None:
+                return False
+        try:
+            self.fh.write(json.dumps(rec) + "\n")
+        except OSError:
+            self._drop_fh()
+            return False
         self.lines += 1
         self.unsynced += 1
         if self.unsynced >= DEDUP_FSYNC_EVERY:
             self._sync()
+        return True
+
+    def _unlogged(self, rec):
+        if not rec.get("d"):
+            self.unlogged.add(rec["m"])
+        return False
 
     def _sync(self):
-        if self.unsynced:
-            self.fh.flush()
-            os.fsync(self.fh.fileno())
-            self.unsynced = 0
+        if self.unsynced and self.fh is not None:
+            try:
+                self.fh.flush()
+                os.fsync(self.fh.fileno())
+            except OSError:
+                self._drop_fh()
+        self.unsynced = 0
         self.synced_at = time.monotonic()
 
     def add(self, mid):
-        """True if `mid` is new (and is now recorded), False for a duplicate."""
+        """True if `mid` is new (and is now recorded), False for a duplicate. It never raises with `mid` recorded:
+        a message that fails here is not taken for a duplicate when it comes again."""
         with self.lock:
             now = time.time()
             self._expire(now)
             if mid in self.seen:
                 return False
             self.seen[mid] = now
-            self._append({"m": mid, "t": now})
-            if self.lines > 4 * len(self.seen) + 1024:
-                self._compact()
+            try:
+                self._append({"m": mid, "t": now})
+                if self.lines > 4 * len(self.seen) + 1024 and time.monotonic() >= self.compact_at:
+                    self._compact(soft=True)
+            except BaseException:
+                self.seen.pop(mid, None)
+                if mid in self.unlogged:   # the cap kept its line out: nothing to take back
+                    self.unlogged.discard(mid)
+                else:   # its line may be in the log: a removal after it, so a restart doesn't take it either
+                    self._append({"m": mid, "d": 1})
+                raise
             return True
 
     def remove(self, mid):
         """Not delivered: a retry of this msg_id must not count as a duplicate."""
         with self.lock:
             if self.seen.pop(mid, None) is not None:
-                self._append({"m": mid, "d": 1})
+                if mid in self.unlogged:   # its line never went in: nothing to take back (the log stays bounded)
+                    self.unlogged.discard(mid)
+                else:
+                    self._append({"m": mid, "d": 1})
 
     def tick(self):
         with self.lock:
-            if self.unsynced:
-                self.fh.flush()
+            if self.unsynced and self.fh is not None:
+                try:
+                    self.fh.flush()
+                except OSError:
+                    self._drop_fh()
+                    return
                 if time.monotonic() - self.synced_at >= DEDUP_FSYNC_S:
                     self._sync()
 
@@ -3876,7 +4074,7 @@ PERSON_HOLD_NOTICE = ("A message from «{from}» waits for your person's approva
 PERSON_HOLD_REFUSED = {"rules": "refused_rules", "gone": "sender_gone"}   # G3: PersonHold._refused
 #: the cell's markers in a caller's environment: the launch's own (amdx MESH_SESSION_ENV), and Grok Build's GROK_AGENT,
 #: which Grok sets on every command its tools run, after its shell_environment_policy (xai-grok-tools util/env.rs
-#: apply_grok_agent_marker; a4sx's config.toml keeps A4SX_* out of those commands). #2714 review 1: so a Grok tool
+#: apply_grok_agent_marker; defense in depth alongside A4SX_HARNESS / A4SX_MESH_SESSION). #2714 review 1: so a Grok tool
 #: that leaves the tree (`setsid script -qfc … /dev/null`) is still the cell's unless it also clears GROK_AGENT, the
 #: same step a reduced Claude cell's agent needs for A4SX_*. A person's own shell has none of these (a shell a Grok
 #: tool started has GROK_AGENT, and is the agent's). Codex sets CODEX_THREAD_ID on every command it runs: a chat-only
@@ -8466,13 +8664,16 @@ class HcSession:
         `info["chat_text"]`). True when handed over (an uncertain hand-over counts: never twice, #2177)."""
         p = self.p
         harness = getattr(p, "harness", None)
-        if harness is None or not harness():
+        h = harness() if harness is not None else None
+        if not h:
             return False
         m = p.ensure_mirror(HC_CHAT_ADDR)   # the reply address (Claude Code) and the `list_peers` row (Grok/Codex)
         if not m:
             return False
         first, label = self.chat_first_line(it)
-        text = hc_neutral_lines(it["body"]["text"])   # S1: the text can't imitate the first line
+        kind = (h.get("harness") if isinstance(h, dict) else None) or (getattr(p, "conf", None) or {}).get("harness")
+        host = PEER_TEXT_HOSTS.get(kind, "markup") if kind and kind != "claude" else "plain"
+        text = hc_neutral_lines(it["body"]["text"], host)   # S1 + #2806: quote & escape markup on markup hosts
         info = {"chat_text": f"{first}\n\n{text}"}
         ok = p.deliver(label, m["sock"], "prompting", f"{first}\n{text}\n[a4sx msg {marker(it['msg_id'])}]",
                        f"chat-{it['msg_id']}", info=info)
@@ -9271,11 +9472,23 @@ class HumanCellClient(HcSession):
             self.execute(hid, "deliver")
 
 
+def _log_replace(src, dst):
+    """os.replace for proxy.log's rotation (#2997). A name of this module's own: a test stands Windows' rules in
+    here, never on `os` itself (that would change it for every thread of the process)."""
+    return os.replace(src, dst)
+
+
+_log_sleep = time.sleep        # proxy.log's rotation: this module's own names, for the same reason
+_log_clock = time.monotonic
+
+
 class Proxy:
     def __init__(self, conf):
         self.conf = conf
         self.lock = threading.RLock()
         self.log_lock, self.log_fh, self.log_size = threading.Lock(), None, 0
+        self.log_rotate_at = 0.0   # monotonic: no rotation before it (after one that failed, #2997)
+        self.log_rotor = None      # the background rotation (_rotate_log_later) while one runs
         self.rate = rate_conf(conf.get("rate"))
         self.inbound = Bucket(self.rate["total_burst"], self.rate["total_per_min"])   # all links to this harness
         self.agent = conf.get("agent")
@@ -9472,10 +9685,14 @@ class Proxy:
         line = json.dumps({"t": time.time(), "proxy": self.id, "ev": kind, **kw}) + "\n"
         with self.log_lock:
             if self.log_fh is None:
-                self._open_log()
+                try:
+                    self._open_log()
+                except OSError:   # #2997 review: never raised into the caller (often under self.lock); the next
+                    return        # event tries to open it again
             self.log_fh.write(line)
             self.log_size += len(line)
-            if self.log_size >= PROXY_LOG_MAX:
+            if (self.log_size >= PROXY_LOG_MAX and getattr(self, "log_rotor", None) is None
+                    and _log_clock() >= getattr(self, "log_rotate_at", 0.0)):
                 self._rotate_log()
 
     def _open_log(self):
@@ -9486,16 +9703,128 @@ class Proxy:
         self.log_size = os.fstat(fd).st_size
 
     def _rotate_log(self):
-        """proxy.log -> proxy.log.1 (one generation). Only the file this proxy has open is renamed: if the path
-        now names another file, that one is left alone and logging goes on in a fresh proxy.log."""
+        """proxy.log -> proxy.log.1 (one generation), log_lock held. #2997: our own append handle is closed BEFORE
+        the rename (Windows refuses to rename a file open without FILE_SHARE_DELETE, as every Python open is: with
+        it open the rename failed every time, silently, and proxy.log never rotated). event() runs under the
+        proxy's lock on delivery paths, so only ONE quick try is made here; when another process holds the file,
+        the rest (PROXY_LOG_TRIES tries, then the copy) runs in the background (_rotate_log_later)."""
+        if self._rotate_log_try():
+            return
+        self.log_rotor = threading.Thread(target=self._rotate_log_later, name="proxy-log-rotate", daemon=True)
+        self.log_rotor.start()
+
+    def _rotate_log_try(self):
+        """One rename, log_lock held: close, rename, reopen. True when done (renamed, or the path names another
+        file now: that one is left alone and logging goes on there), False when the rename was refused. No line
+        is written between the close and the reopen (each one waits on log_lock and goes to the reopened file).
+        Never raises: a reopen that fails is tried again by the next event()."""
         path = os.path.join(self.state, "proxy.log")
+        if self.log_fh is None:
+            try:
+                self._open_log()
+            except OSError:
+                return False
         try:
-            if os.stat(path).st_ino == os.fstat(self.log_fh.fileno()).st_ino:
-                os.replace(path, path + ".1")
+            ours = os.stat(path).st_ino == os.fstat(self.log_fh.fileno()).st_ino
+        except OSError:
+            ours = False
+        self.log_fh.close()   # line-buffered: every line written so far is in the file
+        self.log_fh = None
+        done = True
+        if ours:
+            try:
+                _log_replace(path, path + ".1")
+            except OSError:
+                done = False
+        try:
+            self._open_log()
         except OSError:
             pass
-        self.log_fh.close()
-        self._open_log()
+        return done
+
+    def _rotate_log_later(self):
+        """The background part of a refused rotation (#2997): the rename tried again (log_lock only for each try),
+        then the copy (_rotate_log_by_copy); if that fails too, logging goes on in the same file and the next
+        rotation waits PROXY_LOG_RETRY_S."""
+        try:
+            for _ in range(PROXY_LOG_TRIES - 1):
+                _log_sleep(PROXY_LOG_TRY_S)
+                with self.log_lock:
+                    if self._rotate_log_try():
+                        return
+            if not self._rotate_log_by_copy():
+                self.log_rotate_at = _log_clock() + PROXY_LOG_RETRY_S
+        except Exception:   # a rotation never ends the proxy, nor logging
+            self.log_rotate_at = _log_clock() + PROXY_LOG_RETRY_S
+        finally:
+            self.log_rotor = None
+
+    def _rotate_log_by_copy(self):
+        """The rotation when proxy.log itself can't be renamed (another process holds it open without
+        FILE_SHARE_DELETE on Windows). Outside log_lock: its bytes so far are copied to a temp file that replaces
+        proxy.log.1 (a reader never sees half a copy). Then, under log_lock (briefly): the lines written meanwhile
+        (after the bytes copied) are read, the file is emptied and they are written back, so each line is in
+        exactly one of the two files. False when a step failed before the file was emptied (then it is as it was).
+        proxy.log has no other writer by design (one proxy per state dir; the launcher only reads it)."""
+        path = os.path.join(self.state, "proxy.log")
+        tmp = f"{path}.1.{os.getpid()}.tmp"
+        n = 0
+        try:
+            src = os.open(path, os.O_RDONLY | PF_O_NOFOLLOW | PF_O_BINARY)
+            try:
+                ino = os.fstat(src).st_ino
+                with _open_private(tmp, "w") as dst:
+                    while True:
+                        b = os.read(src, 1 << 20)
+                        if not b:
+                            break
+                        dst.buffer.write(b)
+                        n += len(b)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+            finally:
+                os.close(src)
+            for i in range(PROXY_LOG_TRIES):
+                try:
+                    _log_replace(tmp, path + ".1")
+                    break
+                except OSError:
+                    if i == PROXY_LOG_TRIES - 1:
+                        raise
+                    _log_sleep(PROXY_LOG_TRY_S)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return False
+        with self.log_lock:
+            try:
+                fd = os.open(path, os.O_RDWR | PF_O_NOFOLLOW | PF_O_BINARY)
+            except OSError:
+                return False
+            try:
+                st = os.fstat(fd)
+                if st.st_ino != ino or st.st_size < n:   # not the file copied any more: left alone
+                    return st.st_ino != ino
+                os.lseek(fd, n, os.SEEK_SET)
+                rest = b""
+                while True:
+                    b = os.read(fd, 1 << 20)
+                    if not b:
+                        break
+                    rest += b
+                os.ftruncate(fd, 0)
+                os.lseek(fd, 0, os.SEEK_SET)
+                while rest:
+                    rest = rest[os.write(fd, rest):]
+                if self.log_fh is not None:
+                    self.log_size = os.fstat(fd).st_size
+            except OSError:
+                return False
+            finally:
+                os.close(fd)
+        return True
 
     # -- policy
     def tenant_deny(self, src_aid, dst_aid):
@@ -9776,8 +10105,9 @@ class Proxy:
 
     def _grok_record(self):
         """A Grok cell's harness, as a Claude-shaped record, from its GROK_HOME's active_sessions.json (a list of
-        {session_id, pid, pid_start, cwd, opened_at}; an ended TUI's entry is removed): the entry of the supervised pid
-        (the launch execs through Omarchy's mise shim, so it is the TUI itself), live by its start. None otherwise."""
+        {session_id, pid, cwd, opened_at} with optional `pid_start` — present on Linux, omitted by Grok 1.0.104 on
+        Windows; an ended TUI's entry is removed): the entry of the supervised pid (the launch execs through Omarchy's
+        mise shim, so it is the TUI itself), live by its start. None otherwise."""
         path = os.path.join(self.conf["grok_home"], "active_sessions.json")
         try:
             fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
@@ -9797,13 +10127,25 @@ class Proxy:
             return None
         want = int(self.harness_pid) if self.harness_pid else None
         for e in entries:
+            if not isinstance(e, dict):
+                continue
             try:
-                pid, start, sid = int(e["pid"]), int(e["pid_start"]), str(e["session_id"])
+                raw_pid = e["pid"]
+                if isinstance(raw_pid, bool):
+                    continue
+                pid, sid = int(raw_pid), str(e["session_id"])
+                raw_start = e.get("pid_start")
+                if raw_start is None:
+                    start = None
+                elif isinstance(raw_start, bool):
+                    continue
+                else:
+                    start = int(raw_start)
             except (KeyError, TypeError, ValueError):
                 continue
             if (want is not None and pid != want) or not re.fullmatch(r"[0-9a-fA-F-]{36}", sid):
                 continue
-            if not self._grok_live(pid, start):
+            if not self._grok_live(pid, start, opened_at=e.get("opened_at")):
                 continue
             try:   # the record carries the start as the proxy's own checks read it (_live)
                 own_start = proc_start(pid)
@@ -9865,14 +10207,36 @@ class Proxy:
                 "name": self.agent, "acpSock": sock, "status": "idle"}
 
     @staticmethod
-    def _grok_live(pid, start):
-        """Linux: /proc's start (field 22) is Grok's pid_start, so a reused pid isn't taken; elsewhere the pid runs."""
+    def _grok_live(pid, start, opened_at=None):
+        """Linux: /proc's start (field 22) is Grok's pid_start, so a reused pid isn't taken; Windows:
+        `pf_win_proc_start` (OpenProcess + GetExitCodeProcess + GetProcessTimes creation FILETIME, never
+        `os.kill(pid, 0)`, which sends CTRL_C_EVENT). Positive `start` must equal creation FILETIME; missing
+        (`None`, as Grok 1.0.104 on Windows omits `pid_start`) or `0` (`browser_host.own_pid_start`) rejects a
+        reused pid created after `opened_at` (+10s skew) when `opened_at` parses strictly, else alive-only.
+        macOS / other POSIX: os.kill(pid, 0)."""
         try:
+            if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+                return False
             if sys.platform.startswith("linux"):
+                if isinstance(start, bool) or not isinstance(start, int):
+                    return False
                 return int(proc_stat(pid)[19]) == start
+            if sys.platform == "win32":
+                if pid > 0xFFFFFFFF:
+                    return False
+                if start is not None and (isinstance(start, bool) or not isinstance(start, int) or start < 0):
+                    return False
+                created = int(pf_win_proc_start(pid))
+                if start is not None and start > 0:
+                    return created == start
+                ts = _grok_opened_at_ts(opened_at)
+                if ts is not None:
+                    created_unix = created / 10_000_000 - _WIN_FILETIME_UNIX_EPOCH_S
+                    return created_unix <= ts + _GROK_OPENED_AT_SKEW_S
+                return True
             os.kill(pid, 0)
             return True
-        except (OSError, ValueError, IndexError):
+        except (OSError, ValueError, IndexError, AttributeError):
             return False
 
     BROWSER_HOST_FILE = "browser-host.json"   # mesh M2 B2: what the browser cell's host writes in this runtime dir
@@ -10539,6 +10903,8 @@ class Proxy:
             self.swept.pop(msg_id, None)
             nid = self.native_out.get(msg_id)
         why = NOTICE_REASONS.get(reason, "unknown")   # never echo a remote proxy's text into a trusted-looking notice
+        if reason in OWN_SEND_REASONS:   # #2992: this cell's own send path: its own harness, by name (or neutral)
+            why = own_notice_why(reason, getattr(self, "conf", None))
         if fields:
             try:
                 why = why.format(**fields)
@@ -10722,7 +11088,9 @@ class Proxy:
                 return
             rows, self.deliveries_dirty, self.deliveries_at = list(self.deliveries), False, now
         doc = {"v": 1, "mesh_id": mesh.mesh_id, "instance_id": mesh.iid, "agent": self.agent,
-               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "rows": rows}
+               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "rows": rows,
+               # #2992: this cell's own harness kind, so a row about it can name it (amdx's _own_harness_name)
+               "harness": (getattr(self, "conf", None) or {}).get("harness") or "claude"}
         ta = self.tool_answers_summary() if hasattr(self, "tool_answers") else None
         if ta is not None:   # M2 B3: today's answers to own browser requests, not held (`a4sx cell diagnose`)
             doc["tool_answers"] = {"n": min(int(ta[0]), MESH_TOOL_ANSWERS_MAX), "day": ta[1]}
@@ -10890,7 +11258,9 @@ class Proxy:
     #: what a late final answer says (late_refused's {why}); fixed texts
     LATE_WHY = {"denied": "{p}'s person declined it", "expired": "it was held there and expired without approval",
                 "refused": "{p}'s session doesn't take messages from other sessions",
-                "dropped": "{p}'s Claude Code dropped it at its inbox"}
+                # #2973, as RCPT_TEXTS["late_dropped"]'s {why}:
+                # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg b9fb8a0d
+                "dropped": "{p}'s agent session dropped it at its inbox"}
 
     def late_final(self, link, mid, status=None, detail=None, reason=None, ready=False, paced=False):
         """Sender notices (item 3): a final answer (a receipt, or a refusal: `reason`) for a message this cell had
@@ -10943,7 +11313,7 @@ class Proxy:
             self.outcome("out", to, link.peer, mid, status, detail)
             why = (NOTICE_REASONS["expired"] if status == "expired" and detail == "ttl"
                    else self.LATE_WHY.get(status, "unknown").format(p=to))
-            text = RCPT_TEXTS["late_refused"].format(p=to, why=why)
+            text = RCPT_TEXTS["late_dropped" if status == "dropped" else "late_refused"].format(p=to, why=why)
             self.native_receipt(to, mid, "dropped" if detail == "ttl" else status, detail)
         else:
             return True
@@ -12408,8 +12778,11 @@ class Proxy:
                 hit = None
         if hit:
             self.drain_answer(mid, "refused")   # a refusal: the drain goes on (the sender is told); never a requeue
-            self.notify_sender(hit[0], code if code in NOTICE_REASONS else "gate_refused", mid)
-        elif not self.late_final(link, mid, reason=code if code in NOTICE_REASONS else "gate_refused"):
+            # #2992: never an own-send reason. MeshMode.on_notice, the one caller, already turns a peer's
+            # not_this_session / unreadable (and any code it doesn't know) into UNACCEPTED_REASON; peer_reason here
+            # maps the same if one ever arrived another way (defence in depth)
+            self.notify_sender(hit[0], peer_reason(code, "gate_refused"), mid)
+        elif not self.late_final(link, mid, reason=peer_reason(code, "gate_refused")):
             self.event("nack_ignored", peer=link.peer, msg_id=mid)
 
     def launcher_notices(self, fd):
@@ -12711,7 +13084,7 @@ class Proxy:
             return self.on_rcpt(link, fr)
         if op == "nack":
             mid, reason = fr.get("msg_id"), fr.get("reason")
-            reason = reason if isinstance(reason, str) and reason in NOTICE_REASONS else "unknown"
+            reason = peer_reason(reason, "unknown")   # #2992: a peer can't send this cell's own-send reasons
             # #2177 review B1: only an `offline` the receiver marks `not_ready` (refused before Claude Code got it) is
             # sent again; any other `offline` (an older receiver, an uncertain handover) is reported, never resent
             ready = reason == "offline" and fr.get("detail") == "not_ready"
@@ -12992,7 +13365,8 @@ class Proxy:
         def nack(reason, detail=None):
             # `detail: not_ready` (#2177): refused BEFORE the message was handed to Claude Code, so the sender may send
             # the same message again (it can't have arrived); a sender requeues an `offline` only with it
-            self.event("drop", reason=reason, msg_id=mid, peer=link.peer)
+            # #2989: with its detail (`not_ready`), which `a4sx cell diagnose` shows
+            self.event("drop", reason=reason, msg_id=mid, peer=link.peer, **({"detail": detail} if detail else {}))
             link.send({"v": V, "op": "nack", "reason": reason, "msg_id": mid, **({"detail": detail} if detail else {})})
             # a refusal here is a result of the pair too (`a4sx mesh deliveries`): the link's name, never the frame's
             known = (getattr(link, "entry", None) or {}).get("name")
@@ -13656,7 +14030,7 @@ class Proxy:
 
                         def spawn(theirs=theirs):
                             try:
-                                return subprocess.Popen(cmd, stdin=theirs, stdout=theirs,
+                                return subprocess.Popen(cmd, stdin=theirs, stdout=theirs, env=link_cmd_env(),
                                                         preexec_fn=None if pf_win() or pf_mac() else _pdeathsig)
                             finally:   # closed here, not by the caller: the caller may have given up already
                                 theirs.close()
@@ -16941,6 +17315,11 @@ GROK_ECHO_N = 1000         # an echo is ours when its text starts with the first
 GROK_STOP_REASONS = ("end_turn", "cancelled", "refusal", "max_tokens", "max_turn_requests")
 _GROK_SLOTS = threading.BoundedSemaphore(GROK_BRIDGES_MAX)
 _GROK_LIVE = set()   # the live bridges (a shutdown, and tests, can end them all)
+#: #2996 review S1 (Windows): writes into a bridge's stdin still stuck after their bridge was closed (a process of
+#: the child's holds the pipe). Each holds a daemon thread of its own, never the caller's; at GROK_BRIDGES_MAX of
+#: them no new bridge starts ("busy"), so they can't pile up without bound.
+_GROK_STUCK = [0]
+_GROK_STUCK_LOCK = threading.Lock()
 
 
 class GrokRefused(Exception):
@@ -17234,6 +17613,63 @@ def sender_class_name(s, n=64):
     return name_clean(s, n)
 
 
+#: #2950: a --config link's command (`cmd`, `link_cmd`: ssh to the peer host) is the person's own command, like
+#: --notify-cmd: it gets the proxy's environment less a4sx's own and other agents' variables and anything that looks
+#: like a secret, the same rule as amdx._notify_cmd_env (pinned by a test). SSH_AUTH_SOCK stays: a link's ssh signs
+#: in with a key the person's ssh-agent holds, that is the point. So do KRB5CCNAME, XAUTHORITY, WAYLAND_DISPLAY, SHELL,
+#: AWS_PROFILE, KUBECONFIG, DOCKER_HOST… (GSSAPI, an askpass, a ProxyCommand, a `kubectl exec` link).
+LINK_CMD_ENV_DROP = ("A4SX_", "AGENT_MDX_", "POLARIS_", "AMDX_", "ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_", "GROK_",
+                     "XAI_")
+LINK_CMD_ENV_DROP_NAMES = ("EMIT_TOKEN_FILE", "CLAUDECODE", "IS_SANDBOX", "GIT_CONFIG_COUNT",
+                           "GIT_CONFIG_PARAMETERS")
+#: git's environment config, all of it (amdx.NOTIFY_CMD_ENV_DROP_GIT_CONFIG: a value may hold an auth header)
+LINK_CMD_ENV_DROP_GIT_CONFIG = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+#: kept whatever their name looks like: the ssh-agent socket, and OpenSSH's security-key middleware (an `sk-` key's
+#: provider library and helper; the SK part would drop them)
+LINK_CMD_ENV_KEEP = ("SSH_AUTH_SOCK", "SSH_SK_PROVIDER", "SSH_SK_HELPER")
+#: the proxy settings (any case) keep their value even with credentials in it (http://u:pw@proxy): the link's command
+#: needs them to connect, as a system helper does (amdx._helper_env); --notify-cmd still drops such a value
+LINK_CMD_ENV_PROXY = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")
+#: amdx's SECRET_NAME_* and SECRET_VALUE_URL_RE, token for token (amdx can't be imported here; a test pins the copy)
+LINK_SECRET_NAME_WORDS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "APIKEY", "BEARER",
+                          "COOKIE", "WEBHOOK")
+LINK_SECRET_NAME_PARTS = ("KEY", "PASS", "PW", "PAT", "AUTH", "DSN", "SK", "JWT", "OTP", "TOTP", "HMAC", "SALT",
+                          "PRIVATE", "SIGNING", "CREDS", "AUTHORIZATION")
+LINK_SECRET_NAME_SUFFIXES = ("KEY", "PASS", "AUTH")
+LINK_SECRET_NAME_SUFFIX_KEEP = ("ASKPASS",)
+LINK_SECRET_NAMES = ("BW_SESSION", "BW_CLIENTSECRET")
+LINK_SECRET_NAME_PREFIXES = ("OP_SESSION_",)
+LINK_SECRET_NAME_PWD_KEEP = ("PWD", "OLDPWD")
+LINK_SECRET_VALUE_URL_RE = re.compile(r"(?i)[a-z][a-z0-9+.-]*://[^/?#@\s:]*:[^/?#@\s]*@|\bhttps?://[^/?#@\s]+@")
+
+
+def link_secret_shaped_name(k):
+    """amdx._secret_shaped_name: a name whose parts (split at `_`, any case) hold a secret word, are or end in a secret
+    part, or a password manager's session name."""
+    u = k.upper()
+    parts = [p for p in re.split(r"[^A-Z0-9]+", u) if p]
+    return (any(w in p for p in parts for w in LINK_SECRET_NAME_WORDS)
+            or any(p in LINK_SECRET_NAME_PARTS for p in parts)
+            or any(p.endswith(LINK_SECRET_NAME_SUFFIXES) and p not in LINK_SECRET_NAME_SUFFIX_KEEP for p in parts)
+            or ("PWD" in parts and u not in LINK_SECRET_NAME_PWD_KEEP)
+            or u in LINK_SECRET_NAMES or u.startswith(LINK_SECRET_NAME_PREFIXES))
+
+
+def link_cmd_env(base=None):
+    """The environment of a link's command (#2950): `base` (default os.environ) without LINK_CMD_ENV_DROP (any case),
+    LINK_CMD_ENV_DROP_NAMES, git's environment config (LINK_CMD_ENV_DROP_GIT_CONFIG), a secret-shaped name or a value
+    holding a URL with a secret userinfo (not for LINK_CMD_ENV_PROXY); LINK_CMD_ENV_KEEP always."""
+    env = {}
+    for k, v in (os.environ if base is None else base).items():
+        u = k.upper()
+        secret_url = u not in LINK_CMD_ENV_PROXY and LINK_SECRET_VALUE_URL_RE.search(v or "")
+        if u in LINK_CMD_ENV_KEEP or not (u.startswith(LINK_CMD_ENV_DROP + LINK_CMD_ENV_DROP_GIT_CONFIG)
+                                          or u in LINK_CMD_ENV_DROP_NAMES
+                                          or link_secret_shaped_name(k) or secret_url):
+            env[k] = v
+    return env
+
+
 def grok_bridge_env(home, auth=None, base=None):
     """The bridge's environment: the person's (PATH, HOME, locale…), the cell's GROK_HOME and sign-in path, Claude
     Code's import off, and none of a4sx's or other tools' variables (the same cleaning as the cell's Grok, #2517)."""
@@ -17301,18 +17737,43 @@ def grok_had_turn(home, session_id):
 
 
 class _GrokBridge:
-    """One `grok agent --leader stdio` child: requests out, lines in (a reader thread), never an answer to the agent."""
+    """One `grok agent --leader stdio` child: requests out, lines in (a reader thread), never an answer to the agent.
+    #2990: it holds one of the GROK_BRIDGES_MAX slots from before its child starts until close(), the ONE place the
+    slot is given back (once, whatever the path: the turn's end, an error, the child's death, a shutdown, the cap).
+    The cap is a watchdog of its own (`dog`, a timer, not the turn's loop): at GROK_TURN_MAX_S after the start it ends
+    our own child, by the handle we started (never by a name or a pattern), and frees the slot, also while another
+    thread is stuck writing to the child or waiting on it. A process the child started may still hold its stdin (the
+    leader `--leader stdio` spawns, a Windows launcher shim): killing our child then breaks no pipe, so the slot is
+    freed BEFORE anything that could wait on a writer, and the forced close never touches stdin. On POSIX the prompt
+    is written without blocking (send: a non-blocking pipe, polled), so its writer is let go at the close too; on
+    Windows the write is a thread of its own (_send_win): the caller is let go at the close, and the write stays stuck
+    (a daemon thread, counted in _GROK_STUCK) until that process ends, its slot freed all the same."""
 
     def __init__(self, exe, home, auth=None):
-        self.p = subprocess.Popen([exe, "agent", "--leader", "stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, env=grok_bridge_env(home, auth), start_new_session=True)
+        self.p = self.dog = None
         self.lines = queue.Queue()
         self.next_id = 1
-        _GROK_LIVE.add(self)
+        self._mu = threading.Lock()
+        self._closed = self._slot = False
+        with _GROK_STUCK_LOCK:
+            stuck = _GROK_STUCK[0]
+        if stuck >= GROK_BRIDGES_MAX or not _GROK_SLOTS.acquire(blocking=False):
+            raise GrokRefused("busy")   # before anything starts: nothing was sent
+        self._slot = True
         try:
+            self.p = subprocess.Popen([exe, "agent", "--leader", "stdio"], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      env=grok_bridge_env(home, auth), start_new_session=True)
+            if not pf_win():   # send() polls the pipe, so no writer waits on a reader that isn't ours for good
+                os.set_blocking(self.p.stdin.fileno(), False)
+            _GROK_LIVE.add(self)
+            self.deadline = time.monotonic() + GROK_TURN_MAX_S
+            self.dog = threading.Timer(GROK_TURN_MAX_S, self.close, kwargs={"force": True})
+            self.dog.daemon = True
+            self.dog.start()
             threading.Thread(target=self._read, daemon=True).start()
-        except Exception:   # no reader: the child is never left behind
-            self.close()
+        except BaseException:   # no child, no watchdog or no reader: nothing is left behind, the slot goes back
+            self.close(force=True)
             raise
 
     def _read(self):
@@ -17333,9 +17794,53 @@ class _GrokBridge:
     def send(self, method, params):
         i = self.next_id
         self.next_id += 1
-        self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n").encode())
-        self.p.stdin.flush()
+        data = (json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n").encode()
+        if self._closed:   # nothing is written into a closed bridge (nor a second write left stuck in it)
+            raise BrokenPipeError(errno.EPIPE, "the bridge was closed")
+        if pf_win():
+            self._send_win(data)
+            return i
+        fd, view = self.p.stdin.fileno(), memoryview(data)   # the raw pipe (non-blocking): never the buffered one
+        while view:
+            if self._closed:   # the watchdog or a shutdown ended the bridge while the child's pipe was full
+                raise BrokenPipeError(errno.EPIPE, "the bridge was closed")
+            try:
+                view = view[os.write(fd, view):]
+            except BlockingIOError:
+                select.select([], [fd], [], 0.2)
         return i
+
+    def _send_win(self, data):
+        """Windows: no non-blocking anonymous pipe, so the write is a thread's of its own and the caller (on_msg's,
+        a link's frame thread) only waits for it while the bridge lives. Closed meanwhile (the watchdog): the caller
+        gets BrokenPipeError at once, and a write still stuck then counts in _GROK_STUCK until it ends."""
+        done, err, stuck = threading.Event(), [], [False]   # `stuck`: this write's own (one count per write)
+
+        def run():
+            try:
+                self.p.stdin.write(data)
+                self.p.stdin.flush()
+            except BaseException as e:   # noqa: BLE001 — handed to the caller
+                err.append(e)
+            finally:
+                with self._mu:
+                    done.set()
+                    if stuck[0]:
+                        stuck[0] = False
+                        with _GROK_STUCK_LOCK:
+                            _GROK_STUCK[0] -= 1
+        threading.Thread(target=run, daemon=True).start()
+        while not done.wait(0.2):
+            if self._closed:
+                with self._mu:
+                    if done.is_set():
+                        break
+                    stuck[0] = True
+                    with _GROK_STUCK_LOCK:
+                        _GROK_STUCK[0] += 1
+                raise BrokenPipeError(errno.EPIPE, "the bridge was closed")
+        if err:
+            raise err[0]
 
     def wait(self, want_id, deadline, seen=None):
         """The answer to request `want_id` ({"result"} or {"error"}), {"seen": m} when `seen(m)` says a notification is
@@ -17358,23 +17863,64 @@ class _GrokBridge:
             if m.get("id") == want_id and ("result" in m or "error" in m):
                 return m
 
-    def close(self):
-        _GROK_LIVE.discard(self)
+    def _reaped(self, timeout):
+        try:
+            self.p.wait(timeout)
+            return True
+        except subprocess.TimeoutExpired:
+            return False
+
+    def _end(self, hard):
+        """Our own child, by what we started: its process group (start_new_session) on POSIX, the process handle
+        (TerminateProcess) on Windows, where neither os.killpg nor SIGKILL exists (#2990: that AttributeError left
+        every Windows slot taken)."""
+        try:
+            if pf_win():
+                if hard:
+                    self.p.kill()
+                else:
+                    self.p.terminate()
+            else:
+                os.killpg(self.p.pid, signal.SIGKILL if hard else signal.SIGTERM)
+        except OSError:   # gone already, or not ours to signal any more
+            pass
+
+    def close(self, force=False):
+        """End the bridge and give its slot back; safe to call again, from any thread. `force` (the watchdog, a
+        failed start): no polite close of its stdin first, which could wait on a writer stuck in a full pipe."""
+        with self._mu:
+            first, self._closed = not self._closed, True
+        try:
+            if self.dog is not None and self.dog is not threading.current_thread():
+                self.dog.cancel()
+            _GROK_LIVE.discard(self)
+            if self.p is None:
+                return
+            # stdin is closed by the first close only, and only a polite one: after a forced close a Windows write may
+            # still be stuck holding the BufferedWriter's lock, which close() waits on (#2996 review B1); on POSIX
+            # send() never uses that buffer, so a later polite close may close it
+            if not force and (first or not pf_win()):
+                self._close_stdin()
+            if not first or (not force and self._reaped(3)):
+                return
+            for hard in (False, True):
+                self._end(hard)
+                if self._reaped(3):
+                    return
+        finally:
+            self._free()
+
+    def _close_stdin(self):
         try:
             self.p.stdin.close()
-        except OSError:
+        except (OSError, ValueError):
             pass
-        for sig, wait in ((None, 3), (signal.SIGTERM, 3), (signal.SIGKILL, 3)):
-            if sig is not None:
-                try:
-                    os.killpg(self.p.pid, sig)
-                except (ProcessLookupError, PermissionError):
-                    pass
-            try:
-                self.p.wait(wait)
-                return
-            except subprocess.TimeoutExpired:
-                continue
+
+    def _free(self):
+        with self._mu:
+            had, self._slot = self._slot, False
+        if had:
+            _GROK_SLOTS.release()
 
 
 GROK_LEADER_SOCK = "leader.sock"   # Grok Build's leader socket in GROK_HOME (seen listening there: Omarchy VM, 11-28)
@@ -17414,14 +17960,13 @@ def grok_inject(exe, home, session_id, cwd, text, auth=None, accept_s=None):
     took it: "queued" (its queue names our prompt), "echoed" (the session shows our text) or "answered:<reason>" (its
     turn already ended; a fixed word). Raises GrokRefused before the prompt is written (nothing sent: safe to try
     again), GrokUncertain after it (it may be there: never sent twice), or OSError (nothing sent). The bridge stays,
-    reading and answering nothing, until the prompt's turn ends (at most GROK_TURN_MAX_S): closing it at once could end
-    the prompt with it. At most GROK_BRIDGES_MAX bridges live at a time."""
+    reading and answering nothing, until the prompt's turn ends (at most GROK_TURN_MAX_S after the bridge started, its
+    watchdog): closing it at once could end the prompt with it. At most GROK_BRIDGES_MAX bridges live at a time (the
+    bridge holds its slot: GrokRefused("busy") when none is free)."""
     accept_s = GROK_ACCEPT_S if accept_s is None else accept_s
     why = grok_leader_why(home)   # before anything starts: nothing was sent, so a refusal is safe to retry later
     if why is not None:
         raise GrokRefused(why)
-    if not _GROK_SLOTS.acquire(blocking=False):
-        raise GrokRefused("busy")
     b = None
     keep = False
     try:
@@ -17472,10 +18017,9 @@ def grok_inject(exe, home, session_id, cwd, text, auth=None, accept_s=None):
 
         def until_done():
             try:
-                b.wait(pid, time.monotonic() + GROK_TURN_MAX_S)
+                b.wait(pid, b.deadline)
             finally:
                 b.close()
-                _GROK_SLOTS.release()
         t = threading.Thread(target=until_done, daemon=True)
         t.start()
         keep = True
@@ -17483,10 +18027,8 @@ def grok_inject(exe, home, session_id, cwd, text, auth=None, accept_s=None):
             raise GrokUncertain("not_confirmed")
         return how
     finally:
-        if not keep:
-            if b is not None:
-                b.close()
-            _GROK_SLOTS.release()
+        if not keep and b is not None:
+            b.close()
 
 
 # --- Codex cells (#2463 Track 2, experimental) -------------------------------------------------------------------
@@ -23135,9 +23677,15 @@ class MeshMode:
     def on_notice(self, link, fr):
         code, mid = fr.get("code"), fr.get("msg_id")
         if code not in MESH_CLOSE_CODES:
-            code = "gate_refused"
-        if code == "gate_refused" and fr.get("reason") in MESH_GRANT_REASONS:
+            # #2992 (cell01, a4sx msg cbe5f2ac): a code this a4sx doesn't know, an own-send reason (not_this_session,
+            # unreadable) among them, is not a gate's refusal: the sender is told so (UNACCEPTED_REASON). Only proxies
+            # send notices, and only with `gate_refused`: a link's nack (MeshLink.send, the via link's send) and the
+            # receiver's own gate (MeshMode.deliver_in); the relay closes with via-close, never a notice
+            code = UNACCEPTED_REASON
+        elif code == "gate_refused" and fr.get("reason") in MESH_GRANT_REASONS:
             code = fr["reason"]          # v0.7 §26.6: the sender's harness is told why (a fixed text per reason)
+        elif code == "gate_refused" and fr.get("reason") in OWN_SEND_REASONS:
+            code = UNACCEPTED_REASON     # #2992: a gate never refuses with this cell's own-send reasons
         self.host.mesh_notice(link, code, mid if isinstance(mid, str) else None)
 
     def on_token(self, link, token, link_token):
