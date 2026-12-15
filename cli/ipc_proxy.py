@@ -53,7 +53,7 @@ every link and message passes the gate (fresh revocation lists, same mesh, local
 mesh session names its mesh aid: an island `*` never matches one. Mesh senders are shown as "(mesh peer on
 another host)" or "(mesh peer on this host)".
 """
-import argparse, base64, calendar, collections, errno, hashlib, heapq, json, os, queue, re, secrets, select, signal
+import argparse, base64, calendar, collections, contextlib, errno, hashlib, heapq, json, os, queue, re, secrets, select, signal
 import ipaddress, random, socket, ssl, stat, struct, subprocess, sys, threading, time, unicodedata, uuid
 try:
     import fcntl
@@ -1243,7 +1243,15 @@ NOTICE_REASONS = {"denied": "not allowed by the flow policy", "denied_sender_sid
                   "too_large": "it is too large for one mesh message (about 250 KB after encoding; text in some "
                                "scripts counts several times), so it can't go. Fix: split it into smaller messages",
                   "link_busy": "the connection to it is full right now (too much is still waiting to go out), so it "
-                               "wasn't sent. Fix: wait a minute, then send it again"}
+                               "wasn't sent. Fix: wait a minute, then send it again",
+                  "mesh_stopped": "this cell's own mesh mode has stopped, so the cause is here and not the "
+                                  "other cell. Fix: run `a4sx cell diagnose` for the reason, then start this cell again",
+                  "clock_skew": "this host's clock is too far off the registry's clock, so this cell can't sign in "
+                                "to the registry; the cause is here and not the other cell. Fix: set the system "
+                                "clock (NTP), then send it again",
+                  "mesh_auth_failed": "this cell's own sign-in to the registry is failing, so the cause is here and "
+                                      "not the other cell. Fix: run `a4sx cell diagnose` before you sign out or "
+                                      "change mesh rules"}
 #: #2992: a send this cell's own proxy didn't take from its own harness (refuse_unsent, never silent), naming that
 #: harness: {harness} is OWN_HARNESS_NAMES' name for this cell's kind (own_notice_why). Never a peer's reason
 #: (OWN_SEND_REASONS, peer_reason): a peer can't make this cell blame its own harness.
@@ -1275,7 +1283,7 @@ OWN_HARNESS_NAMES = {"claude": "Claude Code", "claude-stream": "Claude Code", "g
 #: #2992: reasons only this cell's own send path gives (refuse_unsent). A peer's nack or notice with one of them is
 #: UNACCEPTED_REASON (peer_reason, MeshMode.on_notice): no conforming proxy sends them, and they would blame this
 #: cell's own harness
-OWN_SEND_REASONS = frozenset(OWN_NOTICE_TEXTS)
+OWN_SEND_REASONS = frozenset(OWN_NOTICE_TEXTS) | frozenset(("mesh_stopped", "clock_skew", "mesh_auth_failed"))
 #: the Claude Code form, also what the generated Go table holds (the Go proxy runs Claude Code cells only)
 NOTICE_REASONS.update({k: v.format(harness="Claude Code") for k, v in OWN_NOTICE_TEXTS.items()})
 #: #2992 (cell01, a4sx msg ce4d00bd): what a sender is told when the receiver's nack gave one of this cell's
@@ -1294,6 +1302,8 @@ def own_harness_name(conf):
 
 def own_notice_why(reason, conf):
     """#2992: the text of an OWN_SEND_REASONS refusal, naming this cell's own harness (or neutral)."""
+    if reason not in OWN_NOTICE_TEXTS:
+        return NOTICE_REASONS[reason]
     name = own_harness_name(conf)
     return OWN_NOTICE_TEXTS[reason].format(harness=name) if name else OWN_NOTICE_TEXTS_NEUTRAL[reason]
 
@@ -1617,6 +1627,14 @@ DELIVERY_TEXTS = {
     "queue_expired": "not delivered: «{p}» didn't come back within {m}'s delivery time limit ({ttl}), so your queued "
                      "message was dropped. Fix: send it again when «{p}» is back (`a4sx mesh peers {mc}` shows who is "
                      "online).",
+    "queued_auth_failed": "queued: this cell's own sign-in to the registry is failing, so it can't reach «{p}» right "
+                          "now; the cause is here, not «{p}». a4sx keeps your message and delivers it if the sign-in "
+                          "recovers before {until} UTC ({m}'s delivery time limit). Run `a4sx cell diagnose` before "
+                          "you sign out or change mesh rules.",
+    "queue_expired_auth_failed": "not delivered: this cell's own sign-in to the registry kept failing until {m}'s "
+                                 "delivery time limit ({ttl}) ran out, so your queued message to «{p}» was dropped; "
+                                 "the cause is here, not «{p}». Fix: run `a4sx cell diagnose` before you sign out or "
+                                 "change mesh rules, then send it again.",
     "queue_full": "not queued: {n} messages for «{p}» are already waiting (the most {m} keeps per cell), so this one "
                   "was dropped. Fix: wait until «{p}» is back, or fold what you want to say into one message.",
     "queue_full_total": "not queued: this cell's a4sx already keeps as much for offline cells as it can hold, so this "
@@ -12097,10 +12115,16 @@ class Proxy:
         if not link or not link.alive or not rt["slots"]:
             if from_queue:
                 return "requeue"
+            mesh = getattr(self, "mesh", None)
+            fault = mesh.local_fault() if mesh is not None and hasattr(mesh, "local_fault") else None
+            if fault in ("mesh_stopped", "clock_skew"):
+                self.event("nack_local", reason=fault, name=target, msg_id=msg_id)
+                return self.notify_sender(target, fault, msg_id, at_send=not from_queue)
             if self.queue_offline(target, aid, body, msg_id):
                 return None
-            self.event("nack_local", reason="offline", name=target, msg_id=msg_id)
-            return self.notify_sender(target, "offline", msg_id, at_send=not from_queue)
+            reason = fault or "offline"
+            self.event("nack_local", reason=reason, name=target, msg_id=msg_id)
+            return self.notify_sender(target, reason, msg_id, at_send=not from_queue)
         if getattr(link, "mesh_link", False):   # §8.5 outbound: the gate before anything leaves
             code = self.mesh.gate(link) if self.mesh else "leaving"
             if code is not None:
@@ -12346,7 +12370,8 @@ class Proxy:
         self.outcome("out", target, None, msg_id, "queued")
         fmt = "%H:%M" if time.gmtime(exp / 1000)[:3] == time.gmtime()[:3] else "%Y-%m-%d %H:%M"
         until = time.strftime(fmt, time.gmtime(exp / 1000))
-        key = text or ("queued_behind" if behind else "queued")
+        local_fault = mesh.local_fault() if hasattr(mesh, "local_fault") else None
+        key = text or ("queued_behind" if behind else ("queued_auth_failed" if local_fault == "mesh_auth_failed" else "queued"))
         why = None
         if item.get("telling"):
             # #2562 review N1, #2578 B1/S1: a wake that already came back without waking the cell (refused, or no wake
@@ -12357,7 +12382,7 @@ class Proxy:
                     item["wake"] = False
             if o is not None:
                 wake = ("failed", None, o[1]) if o[0] == "failed" else None
-        if wake is not None and not text and not behind:
+        if wake is not None and not text and not behind and local_fault != "mesh_auth_failed":
             key = "waking" if wake[0] == "waking" else "wake_failed"
             why = MESH_WAKE_WHY.get(wake[2]) if wake[0] == "failed" else None
         if not quiet:   # #2434: a resend after a duplicate-link close is the proxy's own business: nothing to say
@@ -12600,7 +12625,12 @@ class Proxy:
                            f"lost-{item['mid']}")
             return
         self.outcome("out", name, None, item["mid"], "expired", "queue_ttl")
-        key = "wake_expired" if item.get("wake") else "queue_expired"
+        mesh = getattr(self, "mesh", None)
+        local_fault = mesh.local_fault() if mesh is not None and hasattr(mesh, "local_fault") else None
+        if local_fault == "mesh_auth_failed":
+            key = "queue_expired_auth_failed"
+        else:
+            key = "wake_expired" if item.get("wake") else "queue_expired"
         self._tell(name, item["mid"], self.delivery_text(key, name, item["ttl"]), native="dropped")
 
     def queue_tick(self):
@@ -14899,6 +14929,18 @@ MESH_TEXT_RELAY_CAP_WHY = {"relay_link_limit": "all relay links your plan allows
 MESH_RELAY_NOW_CODES = ("relay_peer_quota", "relay_link_limit", "relay_mesh_link_limit", "limit_check_unavailable")
 MESH_RELAY_NOW_KEEP_S = 180.0
 MESH_TEXT_RELAY_REFUSED = "the a4sx relay refused a connection: {text}"
+MESH_CLOCK_SKEW_NOTICE_S = 60
+MESH_CLOCK_SKEW_MAX_S = 3600
+MESH_TEXT_CLOCK_SKEW = (
+    "this host's clock is {skew_s} s {dir} the registry's clock. a4sx corrects for that for now, so this "
+    "cell stays on the mesh. Set the system clock (NTP) to fix it; signing out and in again does not help.")
+MESH_TEXT_CLOCK_SKEW_UNBOUNDED = (
+    "this host's clock is {skew_s} s {dir} the registry's clock, which is more than a4sx corrects for, so "
+    "this cell can't reach the mesh. Set the system clock (NTP) and the cell reconnects on its own; "
+    "signing out and in again does not help.")
+MESH_TEXT_AUTH_FAILED = (
+    "this cell's own sign-in to the registry is failing ({code}), so it can't open new links to other "
+    "cells until that recovers. Run `a4sx cell diagnose` before you sign out or change mesh rules.")
 MESH_RELAY_TEXT_MAX = 400            # the registry's refusal text we keep (its longest relay text is under 300)
 # spec mesh-registry v0.5 §24: the a4sx relay (a stdlib RFC 6455 client; the pinned §8.2 TLS runs inside the stream)
 MESH_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -16178,11 +16220,29 @@ class MeshDialBudget:
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 
 
-def mesh_pop_header(ident, instance_id, method, path_and_query, body=b""):
+def mesh_http_date(val):
+    """Parse an HTTP Date header (RFC 7231) to UTC epoch seconds, or None."""
+    if not isinstance(val, str) or not val.strip():
+        return None
+    try:
+        import datetime as _dt
+        from email.utils import parsedate_to_datetime
+        dt = parsedate_to_datetime(val.strip())
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_dt.timezone.utc)
+        return dt.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def mesh_pop_header(ident, instance_id, method, path_and_query, body=b"", *, ts=None, clock_offset_s=0):
     """`A4sx-Mesh-PoP: v1.<instance_id>.<ts>.<nonce>.<sig>` (§4.3), signed by the instance key."""
-    ts, nonce = int(time.time()), mesh_b64u(secrets.token_bytes(16))
-    sig = ident.sign(mesh_pop_input(method, path_and_query, ts, nonce, body))
-    return f"v1.{instance_id}.{ts}.{nonce}.{mesh_b64u(sig)}"
+    now_ts = int(time.time()) + int(clock_offset_s) if ts is None else int(ts)
+    nonce = mesh_b64u(secrets.token_bytes(16))
+    sig = ident.sign(mesh_pop_input(method, path_and_query, now_ts, nonce, body))
+    return f"v1.{instance_id}.{now_ts}.{nonce}.{mesh_b64u(sig)}"
 
 
 # v0.3 §17.7 (G6): the self-reported `os` and `client_version` a registration may carry. Never gates anything.
@@ -16681,7 +16741,8 @@ class MeshRegistry:
         self.origin = f"{u.scheme}://{u.netloc.lower()}"
         self.issuer = (issuer or self.origin).rstrip("/")
         self.ctx = ssl.create_default_context() if u.scheme == "https" else None
-        self._tl = threading.local()   # the Retry-After of this thread's last answer (take_retry_after)
+        self.clock_offset_s = 0        # bounded server-Date PoP offset set by MeshMode on 401 pop_invalid
+        self._tl = threading.local()   # per-thread Retry-After / cut / Date of the last answer
 
     def take_cut(self):
         """True when this thread's last request was cut at its deadline, could not arm its timer, or failed without one
@@ -16701,6 +16762,14 @@ class MeshRegistry:
             tl.ra = None
         return v
 
+    def take_server_date(self):
+        """The HTTP Date header (UTC epoch seconds, or None) of this thread's last answer, once."""
+        tl = getattr(self, "_tl", None)
+        v = getattr(tl, "server_date", None) if tl is not None else None
+        if tl is not None:
+            tl.server_date = None
+        return v
+
     def request(self, method, path, body=None, bearer=None, pop=None, timeout=30.0, headers=None, deadline=None):
         """(HTTP status, JSON answer or None). `pop` = (identity, instance id) adds the §4.3 header; `headers`
         adds others (the link tokens of a federated peer listing). Network errors answer status 0. `timeout` holds
@@ -16713,7 +16782,7 @@ class MeshRegistry:
         timeouts only. Name resolution is not under it."""
         import http.client
         tl = self.__dict__.setdefault("_tl", threading.local())
-        tl.ra, tl.cut = None, False
+        tl.ra, tl.cut, tl.server_date = None, False, None
         no_deadline = False
         data = b"" if body is None else json.dumps(body, separators=(",", ":")).encode()
         extra = dict(headers or {})
@@ -16724,7 +16793,9 @@ class MeshRegistry:
             headers["Authorization"] = "Bearer " + bearer
         try:
             if pop is not None:
-                headers["A4sx-Mesh-PoP"] = mesh_pop_header(pop[0], pop[1], method, path, data)
+                headers["A4sx-Mesh-PoP"] = mesh_pop_header(
+                    pop[0], pop[1], method, path, data,
+                    clock_offset_s=getattr(self, "clock_offset_s", 0))
             if self.scheme == "https":
                 conn = http.client.HTTPSConnection(self.host, self.port, timeout=timeout, context=self.ctx)
             else:
@@ -16774,6 +16845,7 @@ class MeshRegistry:
                 hold()
                 raw = r.read(MESH_RESP_MAX + 1)
                 status, ctype = r.status, (r.getheader("Content-Type") or "")
+                tl.server_date = mesh_http_date(r.getheader("Date"))
                 if status in (429, 502, 503, 504):
                     tl.ra = mesh_retry_after(r.getheader("Retry-After"))
             finally:
@@ -18782,6 +18854,7 @@ def mesh_ws_connect(reg, path, headers, timeout, port=None):
         msg = err.get("message") if isinstance(err, dict) and isinstance(err.get("message"), str) else ""
         e = MeshError(code, mesh_printable(msg)[:MESH_RELAY_TEXT_MAX] or code)
         e.status = status
+        e.server_date = mesh_http_date(hdrs.get("date"))
         det = err.get("details") if isinstance(err, dict) else None
         e.details = dict(det) if isinstance(det, dict) else {}
         e.retry_after, e.envelope = None, mesh_error_code(r) is not None
@@ -20002,6 +20075,12 @@ class MeshMode:
         self.list_at = None                      # wall time the own list was last accepted (the diagnose's "since")
         self.remint_asked = float("-inf")        # a 401 member_token_invalid's re-mint, at most once per remint_gap
         self.remint_gap = 10.0                   # ... which doubles while fresh tokens are refused (up to 300 s)
+        self.clock_offset_s = 0                  # bounded PoP timestamp offset derived from registry Date header
+        self.clock_skew_s = None                 # signed server_date - local_time (s) when skew > 60 s
+        self._last_clock_notice = None           # (kind, offset_s) already announced (N1/N2 dedupe)
+        self._peer_view_lock = threading.Lock()  # serialize atomic peers.json writes across threads
+        self.auth_error = None                   # persistent local mesh auth failure code (None when healthy)
+        self.auth_error_count = 0
         self.next_credcheck = 0.0
         self.notices = {}
         self.listen_sock = self.island_sock = None
@@ -20179,73 +20258,205 @@ class MeshMode:
         for fn in loops:
             threading.Thread(target=fn, daemon=True).start()
 
+    def _handle_pop_clock_skew(self, server_date):
+        """Compare the TLS-authenticated registry Date header against local wall clock on 401 pop_invalid.
+        Returns True when the PoP clock offset was updated so the caller may retry once."""
+        if not isinstance(server_date, (int, float)):
+            return False
+        offset = int(round(server_date - time.time()))
+        prev = getattr(self, "clock_offset_s", 0)
+        if abs(offset) <= MESH_CLOCK_SKEW_NOTICE_S:
+            if prev != 0 or getattr(self, "clock_skew_s", None) is not None:
+                self.clock_offset_s = 0
+                self.clock_skew_s = None
+                self._last_clock_notice = None
+                if hasattr(self.reg, "clock_offset_s"):
+                    self.reg.clock_offset_s = 0
+                self.event("mesh_clock_skew", code="cleared", offset_s=0)
+                try:
+                    self.write_peer_view()
+                except Exception:
+                    pass
+                return prev != 0
+            return False
+        direction = "behind" if offset > 0 else "ahead of"
+        self.clock_skew_s = offset
+        if abs(offset) <= MESH_CLOCK_SKEW_MAX_S:
+            self.clock_offset_s = offset
+            if hasattr(self.reg, "clock_offset_s"):
+                self.reg.clock_offset_s = offset
+            self.event("mesh_clock_skew", code="behind" if offset > 0 else "ahead", offset_s=offset)
+            prev_notice = getattr(self, "_last_clock_notice", None)
+            if prev_notice is None or prev_notice[0] != "bounded" or abs(offset - prev_notice[1]) > 30:
+                self._last_clock_notice = ("bounded", offset)
+                text = MESH_TEXT_CLOCK_SKEW.format(skew_s=abs(offset), dir=direction)
+                self.say(text)
+                self.host.mesh_local_notice("mesh-clock-skew", text)
+            try:
+                self.write_peer_view()
+            except Exception:
+                pass
+            return abs(offset - prev) > 30
+        self.clock_offset_s = 0
+        if hasattr(self.reg, "clock_offset_s"):
+            self.reg.clock_offset_s = 0
+        self.auth_error = "clock_skew"
+        self.event("mesh_clock_skew", code="unbounded", offset_s=offset)
+        prev_notice = getattr(self, "_last_clock_notice", None)
+        if prev_notice is None or prev_notice[0] != "unbounded" or abs(offset - prev_notice[1]) > 30:
+            self._last_clock_notice = ("unbounded", offset)
+            text = MESH_TEXT_CLOCK_SKEW_UNBOUNDED.format(skew_s=abs(offset), dir=direction)
+            self.say(text)
+            self.host.mesh_local_notice("mesh-clock-skew", text)
+        try:
+            self.write_peer_view()
+        except Exception:
+            pass
+        return False
+
+    def _note_auth_error(self, code, *, persistent=False):
+        """Record a local registry auth failure so peer views, diagnose, and sends surface it instead of
+        blaming remote peers with generic "no link" / "offline"."""
+        self.auth_error_count = getattr(self, "auth_error_count", 0) + 1
+        if not persistent and self.auth_error_count < 2:
+            return
+        changed = getattr(self, "auth_error", None) != code
+        self.auth_error = code
+        if changed and code != "clock_skew":
+            text = MESH_TEXT_AUTH_FAILED.format(code=code)
+            self.say(text)
+            self.host.mesh_local_notice("mesh-auth-failed", text)
+        if changed:
+            try:
+                self.write_peer_view()
+            except Exception:
+                pass
+
+    def _clear_auth_error(self):
+        had = getattr(self, "auth_error", None) is not None
+        self.auth_error = None
+        self.auth_error_count = 0
+        if getattr(self, "clock_offset_s", 0) == 0 and getattr(self, "clock_skew_s", None) is not None:
+            self.clock_skew_s = None
+            self._last_clock_notice = None
+            had = True
+        if had:
+            try:
+                self.write_peer_view()
+            except Exception:
+                pass
+
+    def local_fault(self):
+        """Local cell failure reason for outbound sends when no peer link exists, or None."""
+        if getattr(self, "stopped", False):
+            return "mesh_stopped"
+        err = getattr(self, "auth_error", None)
+        if err == "clock_skew":
+            return "clock_skew"
+        if err:
+            return "mesh_auth_failed"
+        return None
+
     def _call(self, method, path, body=None, auth="mt", timeout=30.0, headers=None, deadline=None):
         """A registry call: `auth` "key" = the mesh:join key; "key+pop" adds the PoP; "mt" = member token +
         PoP. Raises MeshError(code) for every non-2xx answer (status 0 = unreachable)."""
-        if auth == "mt":
-            bearer, pop = self.token, (self.ident, self.iid)
-        else:
-            bearer, pop = self._key, ((self.ident, self.iid) if auth == "key+pop" else None)
-        kw = {"headers": headers} if headers else {}
-        if deadline is not None:   # the whole request cut at this many seconds (MeshRegistry.request)
-            kw["deadline"] = deadline
-        resumes = self.resumes   # a cell_paused answer counts only if no resume came while it was on its way
-        warm = getattr(self, "warm", None)
-        if warm is not None and not warm.admit():   # the registry is starting up: nothing goes out until it may
-            raise mesh_warming_refusal(warm)
-        try:
-            st, r = self.reg.request(method, path, body=body, bearer=bearer, pop=pop, timeout=timeout, **kw)
-        except BaseException:
-            if warm is not None:
+        for attempt in range(2):
+            if auth == "mt":
+                bearer, pop = self.token, (self.ident, self.iid)
+            else:
+                bearer, pop = self._key, ((self.ident, self.iid) if auth == "key+pop" else None)
+            kw = {"headers": headers} if headers else {}
+            if deadline is not None:   # the whole request cut at this many seconds (MeshRegistry.request)
+                kw["deadline"] = deadline
+            resumes = self.resumes   # a cell_paused answer counts only if no resume came while it was on its way
+            warm = getattr(self, "warm", None)
+            if warm is not None and not warm.admit():   # the registry is starting up: nothing goes out until it may
+                raise mesh_warming_refusal(warm)
+            try:
+                st, r = self.reg.request(method, path, body=body, bearer=bearer, pop=pop, timeout=timeout, **kw)
+            except BaseException:
+                if warm is not None:
+                    warm.done()
+                raise
+            take = getattr(self.reg, "take_retry_after", None)
+            ra = take() if take is not None else None
+            take_cut = getattr(self.reg, "take_cut", None)
+            cut = take_cut() if take_cut is not None else False
+            take_date = getattr(self.reg, "take_server_date", None)
+            server_date = take_date() if take_date is not None else None
+            if warm is not None and cut and st == 0:
+                # cut at its own deadline (the wait=0 revocations fetch): slow, not gone; its retry paces it, and two
+                # in a row must not close the warming gate for every registry call (#2842 review n2)
                 warm.done()
-            raise
-        take = getattr(self.reg, "take_retry_after", None)
-        ra = take() if take is not None else None
-        take_cut = getattr(self.reg, "take_cut", None)
-        cut = take_cut() if take_cut is not None else False
-        if warm is not None and cut and st == 0:
-            # cut at its own deadline (the wait=0 revocations fetch): slow, not gone; its retry paces it, and two
-            # in a row must not close the warming gate for every registry call (#2842 review n2)
-            warm.done()
-            e = MeshError("unreachable", "cut at its deadline")
-            e.status, e.details, e.retry_after, e.cut = 0, {}, None, True
+                e = MeshError("unreachable", "cut at its deadline")
+                e.status, e.details, e.retry_after, e.cut = 0, {}, None, True
+                raise e
+            if warm is not None:
+                if ra is None and st == 503:   # the registry's own details.retry_after_s, without the header
+                    err0 = r.get("error") if isinstance(r, dict) else None
+                    det0 = err0.get("details") if isinstance(err0, dict) else None
+                    ra = mesh_retry_after(det0.get("retry_after_s")) if isinstance(det0, dict) else None
+                if warm.note(st, mesh_error_code(r), ra, envelope=mesh_error_code(r) is not None):
+                    self.event("registry_warming", status=st, wait_s=round(warm.last_wait or 0, 1),
+                               **({"retry_after": int(ra)} if ra is not None else {}))
+            if 200 <= st < 300:
+                if auth in ("mt", "key+pop", "key"):
+                    self._clear_auth_error()
+                if auth == "mt" and self.remint_gap != 10.0:   # a member token was taken again: the backoff starts over
+                    with self.lock:
+                        self.remint_gap = 10.0
+                return st, r
+            code = mesh_error_code(r) or ("unreachable" if st == 0 else f"http_{st}")
+            if st == 401 and code == "pop_invalid" and pop is not None and attempt == 0:
+                if self._handle_pop_clock_skew(server_date):
+                    continue
+            msg = ""
+            err = r.get("error") if isinstance(r, dict) else None
+            if isinstance(err, dict) and isinstance(err.get("message"), str):
+                msg = mesh_printable(err["message"])[:200]
+            e = MeshError(code, msg or code)
+            e.status, e.retry_after = st, ra   # ra: the Retry-After header (seconds, clamped), None without one
+            det = err.get("details") if isinstance(err, dict) else None
+            e.details = dict(det) if isinstance(det, dict) else {}
+            if ra is not None and st in (502, 503, 504) and "retry_after_s" not in e.details:
+                e.details["retry_after_s"] = int(-(-ra // 1))   # the header's wait, where the callers read it (a 429 as sent)
+            if code == "cell_paused":
+                # v0.12 §35.4 (#2631): any registry call (a mint, a poll, a publish, link tokens, the relay, a wake): off
+                # the mesh with the server's text, said once; no retry loop, the quiet poll asks until the resume
+                self._enter_paused(msg, resumes)
+            elif code == "pop_invalid" and pop is not None:
+                skew = getattr(self, "clock_skew_s", None)
+                offset_now = getattr(self, "clock_offset_s", 0)
+                residual = (round(server_date - (time.time() + offset_now)) if server_date is not None else None)
+                # Only blame clock_skew when the clock is STILL uncorrected (> notice threshold): if a bounded
+                # clock_offset_s already aligns with server_date, this pop_invalid has another cause.
+                uncorrected_skew = (
+                    skew is not None and abs(skew) > MESH_CLOCK_SKEW_NOTICE_S
+                    and (offset_now == 0 or (residual is not None and abs(residual) > MESH_CLOCK_SKEW_NOTICE_S))
+                )
+                if uncorrected_skew:
+                    e.clock_skew_s = skew
+                    self._note_auth_error("clock_skew", persistent=True)
+                else:
+                    self._note_auth_error("pop_invalid", persistent=True)
+            elif code in ("member_token_invalid", "member_revoked") and auth == "mt":
+                # 11-28: the registry says so after a start (an old token in flight, or one it can't verify now). The
+                # token sent is still ours: a new one at the next tick, at most once per 10 s. Replaced meanwhile: the
+                # caller may retry at once (e.replaced). §35.3: `member_revoked` (a token minted before a pause, or a
+                # removal): the new mint says which (it works after a resume; cell_paused or instance_revoked otherwise)
+                e.replaced = bearer is not self.token
+                self._ask_remint(code, e.replaced)
+                if not e.replaced:
+                    self._note_auth_error(code, persistent=False)
+            elif auth in ("key", "key+pop") and (
+                    st == 401 or code in ("instance_revoked", "member_revoked", "join_key_revoked",
+                                          "key_revoked", "mesh_member_revoked", "instance_not_found")):
+                self._note_auth_error(code, persistent=True)
+            elif auth == "mt" and code == "instance_revoked":
+                self._note_auth_error(code, persistent=True)
+            elif auth == "mt" and st == 401:
+                self._note_auth_error(code, persistent=False)
             raise e
-        if warm is not None:
-            if ra is None and st == 503:   # the registry's own details.retry_after_s, without the header
-                err0 = r.get("error") if isinstance(r, dict) else None
-                det0 = err0.get("details") if isinstance(err0, dict) else None
-                ra = mesh_retry_after(det0.get("retry_after_s")) if isinstance(det0, dict) else None
-            if warm.note(st, mesh_error_code(r), ra, envelope=mesh_error_code(r) is not None):
-                self.event("registry_warming", status=st, wait_s=round(warm.last_wait or 0, 1),
-                           **({"retry_after": int(ra)} if ra is not None else {}))
-        if 200 <= st < 300:
-            if auth == "mt" and self.remint_gap != 10.0:   # a member token was taken again: the backoff starts over
-                with self.lock:
-                    self.remint_gap = 10.0
-            return st, r
-        code = mesh_error_code(r) or ("unreachable" if st == 0 else f"http_{st}")
-        msg = ""
-        err = r.get("error") if isinstance(r, dict) else None
-        if isinstance(err, dict) and isinstance(err.get("message"), str):
-            msg = mesh_printable(err["message"])[:200]
-        e = MeshError(code, msg or code)
-        e.status, e.retry_after = st, ra   # ra: the Retry-After header (seconds, clamped), None without one
-        det = err.get("details") if isinstance(err, dict) else None
-        e.details = dict(det) if isinstance(det, dict) else {}
-        if ra is not None and st in (502, 503, 504) and "retry_after_s" not in e.details:
-            e.details["retry_after_s"] = int(-(-ra // 1))   # the header's wait, where the callers read it (a 429 as sent)
-        if code == "cell_paused":
-            # v0.12 §35.4 (#2631): any registry call (a mint, a poll, a publish, link tokens, the relay, a wake): off
-            # the mesh with the server's text, said once; no retry loop, the quiet poll asks until the resume
-            self._enter_paused(msg, resumes)
-        elif code in ("member_token_invalid", "member_revoked") and auth == "mt":
-            # 11-28: the registry says so after a start (an old token in flight, or one it can't verify now). The
-            # token sent is still ours: a new one at the next tick, at most once per 10 s. Replaced meanwhile: the
-            # caller may retry at once (e.replaced). §35.3: `member_revoked` (a token minted before a pause, or a
-            # removal): the new mint says which (it works after a resume; cell_paused or instance_revoked otherwise)
-            e.replaced = bearer is not self.token
-            self._ask_remint(code, e.replaced)
-        raise e
 
     def _ask_remint(self, why, replaced=False):
         """A fresh member token at the next control tick, at most once per remint_gap (10 s, doubling while fresh
@@ -21892,13 +22103,15 @@ class MeshMode:
                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "peers": rows[:1000], "publish": status,
                "traffic": traffic, **lst, **(grants or {})}
         path = os.path.join(self.ident.dir, "peers.json")
-        tmp = f"{path}.{os.getpid()}.tmp"
+        vlock = getattr(self, "_peer_view_lock", None)
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
-            with _open_private(tmp, "w") as f:
-                json.dump(doc, f)
-            os.replace(tmp, path)
-            self.peer_view, self.peer_view_at, self.peer_view_status = rows, now, status
-            self.peer_view_traffic, self.peer_view_grants, self.peer_view_list = traffic, grants, lst
+            with (vlock if vlock is not None else contextlib.nullcontext()):
+                with _open_private(tmp, "w") as f:
+                    json.dump(doc, f)
+                os.replace(tmp, path)
+                self.peer_view, self.peer_view_at, self.peer_view_status = rows, now, status
+                self.peer_view_traffic, self.peer_view_grants, self.peer_view_list = traffic, grants, lst
         except OSError:
             try:
                 os.unlink(tmp)
@@ -21928,6 +22141,10 @@ class MeshMode:
             out["reason"] = pe["reason"]
         if self.stopped and getattr(self, "stopped_code", None):   # #2309 F3: running, but off the mesh (and why)
             out["mesh_stopped"] = self.stopped_code
+        if getattr(self, "auth_error", None):
+            out["auth_error"] = self.auth_error
+        if getattr(self, "clock_skew_s", None) is not None:
+            out["clock_skew_s"] = int(self.clock_skew_s)
         rr = self.relay_refused
         if self._relay_refused_live(rr):
             out["relay"] = {"code": rr["code"], "text": rr["text"]}   # #1893 nit 6: the relay's refusal, still true
@@ -24238,28 +24455,39 @@ class MeshMode:
         if self.token is None:
             raise MeshError("token_expired")
         path = f"/meshes/{self.mesh_id}/relay?{query}"
-        hdr = {"Authorization": "Bearer " + self.token,
-               "A4sx-Mesh-PoP": mesh_pop_header(self.ident, self.iid, "GET", path, b"")}
         warm = getattr(self, "warm", None)
-        if gated and warm is not None and not warm.admit():   # the registry is starting up: no dial until it may
-            raise mesh_warming_refusal(warm)
-        resumes = self.resumes
-        try:
-            sock, rest = mesh_ws_connect(self.reg, path, hdr, self.timing["relay_dial_s"], claim["port"])
-        except MeshError as e:
-            if warm is not None and warm.note(getattr(e, "status", 0) or 0, e.code, getattr(e, "retry_after", None),
-                                              envelope=getattr(e, "envelope", False)):
-                self.event("registry_warming", status=e.status, wait_s=round(warm.last_wait or 0, 1), via="relay")
-            if e.code == "cell_paused":   # §35.4: the relay's refusal pauses like any registry call's (_call)
-                self._enter_paused(str(e), resumes)
-            raise
-        except BaseException:
+        for attempt in range(2):
+            hdr = {"Authorization": "Bearer " + self.token,
+                   "A4sx-Mesh-PoP": mesh_pop_header(self.ident, self.iid, "GET", path, b"",
+                                                    clock_offset_s=getattr(self, "clock_offset_s", 0))}
+            if gated and warm is not None and not warm.admit():   # the registry is starting up: no dial until it may
+                raise mesh_warming_refusal(warm)
+            resumes = self.resumes
+            try:
+                sock, rest = mesh_ws_connect(self.reg, path, hdr, self.timing["relay_dial_s"], claim["port"])
+            except MeshError as e:
+                if warm is not None and warm.note(getattr(e, "status", 0) or 0, e.code, getattr(e, "retry_after", None),
+                                                  envelope=getattr(e, "envelope", False)):
+                    self.event("registry_warming", status=e.status, wait_s=round(warm.last_wait or 0, 1), via="relay")
+                if e.code == "cell_paused":   # §35.4: the relay's refusal pauses like any registry call's (_call)
+                    self._enter_paused(str(e), resumes)
+                elif getattr(e, "status", 0) == 401 and e.code == "pop_invalid":
+                    if attempt == 0 and self._handle_pop_clock_skew(getattr(e, "server_date", None)):
+                        continue
+                    skew = getattr(self, "clock_skew_s", None)
+                    if skew is not None and abs(skew) > MESH_CLOCK_SKEW_NOTICE_S:
+                        self._note_auth_error("clock_skew", persistent=True)
+                    else:
+                        self._note_auth_error("pop_invalid", persistent=True)
+                raise
+            except BaseException:
+                if warm is not None:
+                    warm.done()
+                raise
             if warm is not None:
-                warm.done()
-            raise
-        if warm is not None:
-            warm.ok()
-        return MeshRelayConn(self, sock, rest, local=local, on_text=on_text, on_close=on_close).start()
+                warm.ok()
+            self._clear_auth_error()
+            return MeshRelayConn(self, sock, rest, local=local, on_text=on_text, on_close=on_close).start()
 
     def _relay_loop(self):
         """Keep one listen connection while our own list offers the relay (§24.5), reconnecting with backoff (1 s,
