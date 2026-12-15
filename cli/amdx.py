@@ -1144,7 +1144,7 @@ def pf_win_utf8_stdio():
 # === PLATFORM END ===
 
 
-__version__ = "0.59.157"   # CLI version — bump on every change to this file
+__version__ = "0.59.158"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,
@@ -38192,7 +38192,7 @@ def _update_notice_tick(notices, tick=None):
 # `python3 tools/stamp_ipc_proxy_sha.py`. The sibling sits next to this file's realpath (or, when that dir
 # is not writable, in the user cache as ipc_proxy-<sha>.py) and is fetched on first use, so a CLI that was
 # updated by an older `update` (which replaced amdx.py only) still works.
-IPC_PROXY_SHA = "f63af801fc38d1d112ebc4fd9939ff43c3904bfe374e012068321aeccbd1dda8"
+IPC_PROXY_SHA = "2ccdac81c68999d400ee97a663b0d7f35036783e9591a301cf5ebe1422325835"
 IPC_PROXY_FILE = "ipc_proxy.py"
 IPC_PROXY_PATH = f"/cli/{IPC_PROXY_FILE}"
 #: The pin line. `update` reads the NEW build's pin with it, and tools/stamp_ipc_proxy_sha.py writes it.
@@ -44198,35 +44198,46 @@ MESH_TEXT_PEERS_COVERED = {"open": "the mesh is Open, so these cells may already
                            "own": "the mesh allows your own cells, so yours may already message each other: no rule "
                                   "needed"}
 MESH_TEXT_PEERS_ALLOW = "to let your agent message one of them, allow it: `{prog} mesh allow <your agent> {who}@{mesh}`"
+MESH_TEXT_PEERS_LOGIN_GRANTS = "this mesh uses access rules; sign in with `{prog} login` to see who is online and what the mesh allows"
+MESH_TEXT_PEERS_LOGIN = "sign in with `{prog} login` to see who is online and what the mesh allows"
 MESH_TEXT_PEERS_ALLOW_OUTSIDE = " (in a normal terminal, outside any cell)"
 
 
 def _mesh_view_policy(mesh_id: str) -> str | None:
-    """The traffic policy every fresh peer view of `mesh_id` on this host says its proxy enforces (`open`/`own`), when
-    they all agree and none runs under access rules (there the rules decide, §26.6); else None. A hint, like the
-    views: it only decides whether `mesh peers` suggests a `mesh allow`."""
+    """The traffic policy fresh peer views of `mesh_id` on this host report: `"grants"` when any view runs under
+    access rules (local `mesh allow` is inactive there, §26.6), `"open"`/`"own"`/`"closed"` when all views agree,
+    `"local_flows"` when views disagree and at least one uses local flows, else None (policy unknown)."""
     pols = set()
     for _ag, doc, _at in _mesh_peer_view_docs(mesh_id):
         if doc.get("policy_mode") == "grants":
-            return None
+            return "grants"
         pols.add(doc.get("traffic"))
-    return pols.pop() if len(pols) == 1 and next(iter(pols)) in MESH_TEXT_PEERS_COVERED else None
+    if len(pols) == 1:
+        p = next(iter(pols))
+        if p in ("open", "own", "closed"):
+            return p
+        return None
+    if "closed" in pols or "own" in pols:
+        return "local_flows"
+    return None
 
 
 def _mesh_peers_allow_hint(ref, mesh_id: str, rows: list[dict]) -> str:
-    """The end of `mesh peers`' signed-out source line (#1999 item 5): no `mesh allow` suggestion when the mesh's
-    policy already lets every listed pair talk (Open; Own cells and only your own sessions listed). Else the allow
-    command, with the mesh as it was given. It names `<cell>` only when every session it could be about is vouched for
-    by the registry (read in full); a session known only from this host's peer records must be named by its id, as
-    `mesh allow` refuses a name it can't vouch for (#1702 B2), so then it says `<ins_ id>` (#2006 review M1)."""
+    """The end of `mesh peers`' signed-out source line: suggest `a4sx login` when the mesh uses access rules or
+    its policy is unknown from cached peer records; suggest `mesh allow` only when local flows govern access (or
+    the rows are registry-vouched via a pinned key and not in grants mode)."""
     pol = _mesh_view_policy(mesh_id)
+    outside = MESH_TEXT_PEERS_ALLOW_OUTSIDE if _mesh_in_harness() else ""
+    if pol == "grants":
+        return MESH_TEXT_PEERS_LOGIN_GRANTS.format(prog=PROG) + outside
     if pol == "open" or (pol == "own" and rows and all(r.get("mine") is True for r in rows)):
         return MESH_TEXT_PEERS_COVERED[pol]
     need = [r for r in rows if not (pol == "own" and r.get("mine") is True)]
     vouched = bool(need) and all(r.get("source") == "registry" and not r.get("partial") for r in need)
+    if pol not in ("closed", "own", "local_flows") and not vouched:
+        return MESH_TEXT_PEERS_LOGIN.format(prog=PROG) + outside
     shown = ref if isinstance(ref, str) and (MESH_ID_RE.fullmatch(ref) or MESH_REG_NAME_RE.fullmatch(ref)) else mesh_id
-    return (MESH_TEXT_PEERS_ALLOW.format(prog=PROG, who="<cell>" if vouched else "<ins_ id>", mesh=shown)
-            + (MESH_TEXT_PEERS_ALLOW_OUTSIDE if _mesh_in_harness() else ""))
+    return MESH_TEXT_PEERS_ALLOW.format(prog=PROG, who="<cell>" if vouched else "<ins_ id>", mesh=shown) + outside
 
 
 def cmd_mesh_peers(a) -> int:
@@ -44290,6 +44301,9 @@ MESH_DELIVERY_SHOW_WHY = {
     ("tool", "own_browser"): "an answer to this cell's own browser request: given to its tool, not held",
     ("tool", "rcpt_unsent"): ("an answer to this cell's own browser request: given to its tool, not held (the browser "
                               "cell wasn't told)"),
+    ("refused", "mesh_stopped"): "not sent: this cell's own mesh mode has stopped",
+    ("refused", "clock_skew"): "not sent: this host's clock is too far off the registry's clock",
+    ("refused", "mesh_auth_failed"): "not sent: this cell's own sign-in to the registry is failing",
 }
 #: #2992: rows about this cell's OWN harness: {harness} is its name (_own_harness_name, from the kind the cell's proxy
 #: writes into deliveries.json), else the neutral form. Read through _mesh_delivery_label only
@@ -44514,7 +44528,7 @@ CELL_DIAG_ERROR_EVENTS = frozenset((
     "mesh_link_refused", "mesh_handshake_refused", "mesh_fail_closed", "mesh_client_update_required", "mesh_stopped",
     "mesh_peers_unavailable", "mint_failed", "publish_failed", "registry_error", "sync_error", "link_send_failed",
     "mirror_error", "mirror_lost", "mirror_deliver_unavailable", "harness_ambiguous", "harness_no_key",
-    "rcpt_untracked", "revocations_failed", "notice_dropped"))
+    "rcpt_untracked", "revocations_failed", "notice_dropped", "mesh_clock_skew"))
 #: the only fields of a proxy.log event a report shows, and the shape each value must have (anything else is left out)
 _CELL_DIAG_CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_:.-]{0,79}")
 _CELL_DIAG_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
@@ -44717,6 +44731,8 @@ def _cell_diag_publish(p) -> dict | None:
             continue
         if isinstance(v, bool) or (isinstance(v, int) and 0 <= v < 1 << 40):
             out[k] = v
+        elif k == "clock_skew_s" and isinstance(v, int) and not isinstance(v, bool) and -(1 << 30) <= v <= (1 << 30):
+            out[k] = v
         elif isinstance(v, str) and _cell_diag_value("code", v) is not None:
             out[k] = v
         elif isinstance(v, list):
@@ -44901,6 +44917,11 @@ CELL_TEXT_DIAG_FIX = {
                 "`{prog} mesh policy {mesh} --explain {cell} {peer}`; a change needs the mesh's owner or an admin."),
     "off_mesh": ("Your person: quit this cell and start it again in a terminal: `{prog} launch --cell {cell}`. Its "
                  "start lists the new sign-in or key; accept it, and the cell is back on the mesh."),
+    "clock_skew": ("Your person: set this host's system clock (NTP); the cell then reconnects on its own. "
+                   "Signing out and in again (`{prog} logout`, `{prog} login`) does not fix a clock problem."),
+    "auth_error": ("Your person: this cell's own sign-in to the registry is failing ({code}), so it can't open "
+                   "new links; the other cell is not the cause. Check the system clock (NTP) and the cell's "
+                   "proxy.stderr.log before you sign out or change mesh rules."),
     "update": ("Your person: the mesh needs a newer a4sx. In a normal terminal: `{prog} update`, then restart the "
                "cell."),
     "no_link": ("«{peer}» has no link to this cell now: it is offline or still connecting, and messages to it are "
@@ -45138,6 +45159,9 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
         # 12-03: the proxy's own registry state; never next to "off the mesh" (its mesh mode ended), "starting up" only
         # while its last answer was a warming one and recent (not a network gone since, not a cell asleep)
         stopped = isinstance(pub.get("mesh_stopped"), str)
+        skew = pub.get("clock_skew_s")
+        skew_bad = isinstance(skew, int) and not isinstance(skew, bool) and abs(skew) > 60
+        auth_err = pub.get("auth_error") if isinstance(pub.get("auth_error"), str) else None
         rat = m.get("registry_at")
         warming = (not stopped and m.get("registry") == "warming" and isinstance(rat, int)
                    and -60 <= time.time() - rat <= CELL_DIAG_WARMING_FRESH_S)
@@ -45157,13 +45181,21 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
         elif m.get("list_fresh") is False:   # started while the registry was away: no list at all yet
             out.append("  " + CELL_TEXT_DIAG_NO_LIST)
         elif m.get("list_fresh") is True and not (   # #2537 review S1: "flow" only when nothing else holds them
-                isinstance((m.get("publish") or {}).get("mesh_stopped"), str) or m.get("rules") == "unavailable"
+                stopped or auth_err or m.get("rules") == "unavailable"
                 or m.get("mesh_status") not in (None, "active")
                 or (m.get("policy_mode") != "grants" and m.get("traffic") == "closed")):
             out.append("  " + CELL_TEXT_DIAG_FLOWING)
         if stopped:   # #2309 F3: the proxy runs on, its mesh mode ended
             out.append(f"  state: {_cell_off_mesh_text(pub['mesh_stopped'])}")
             fixes.append(CELL_TEXT_DIAG_FIX["off_mesh"].format(**fx))
+        if skew_bad:
+            direction = "behind" if skew > 0 else "ahead of"
+            out.append(f"  clock: this host's clock is {abs(skew)} s {direction} the registry's; set the system clock (NTP)")
+            fixes.append(CELL_TEXT_DIAG_FIX["clock_skew"].format(**fx))
+        if auth_err and not stopped:
+            out.append(f"  registry sign-in: failing ({_mesh_show(auth_err, 40)})")
+            if auth_err != "clock_skew":
+                fixes.append(CELL_TEXT_DIAG_FIX["auth_error"].format(code=_mesh_show(auth_err, 40), **fx))
         if pub.get("published") is False and not said_state:   # said once: the line above already says why
             out.append(f"  not registered: {_mesh_show(pub.get('error') or 'unknown', 40)}")
         if m.get("rules") == "unavailable":
@@ -45181,12 +45213,19 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
                    + (f"; {m.get('other_sessions')} other sessions in the mesh" if not peer else "") + "):")
         for p in peers:
             seen_peer = True
-            link = p.get("link") or "no link"
-            out.append(f"    {_cell_peer_label(p)}: {_mesh_show(link, 20)}"   # #2226: with its short id
+            if p.get("link"):
+                link_text = _mesh_show(p["link"], 20)
+            elif stopped:
+                link_text = f"no link (this cell is off the mesh: {_mesh_show(pub['mesh_stopped'], 40)})"
+            elif auth_err:
+                link_text = f"no link (this cell's own registry sign-in is failing: {_mesh_show(auth_err, 40)})"
+            else:
+                link_text = "no link"
+            out.append(f"    {_cell_peer_label(p)}: {link_text}"   # #2226: with its short id
                        + (" (LAN)" if p.get("lan") else ""))
             if p.get("link") and (kl := _cell_diag_kex_line(p)) is not None:
                 out.append(f"      {kl}")
-            if peer and not p.get("link"):
+            if peer and not p.get("link") and not stopped and not auth_err:
                 fixes.append(CELL_TEXT_DIAG_FIX["no_link"].format(**fx))
         # #2309 I2 (cell01): one line per message, its latest state ("sent, waiting…" then "in its inbox" was two)
         latest: dict = {}
@@ -46170,6 +46209,15 @@ def _mesh_publish_problems(mesh_id: str) -> list[dict]:
         st = doc.get("publish")
         if not isinstance(st, dict):
             continue
+        ms = st.get("mesh_stopped")
+        if isinstance(ms, str) and ms:
+            out.append({"agent": ag, "kind": "mesh_stopped", "code": _mesh_clean(ms, 48)})
+        sk = st.get("clock_skew_s")
+        if isinstance(sk, int) and not isinstance(sk, bool) and abs(sk) > 60:
+            out.append({"agent": ag, "kind": "clock_skew", "skew_s": sk})
+        ae = st.get("auth_error")
+        if isinstance(ae, str) and ae and not ms and ae != "clock_skew":
+            out.append({"agent": ag, "kind": "auth_error", "code": _mesh_clean(ae, 48)})
         rr = st.get("relay")
         if isinstance(rr, dict) and isinstance(rr.get("code"), str) and isinstance(rr.get("text"), str):
             out.append({"agent": ag, "kind": "relay", "code": _mesh_clean(rr["code"], 48),
@@ -46195,6 +46243,19 @@ def _mesh_publish_problems(mesh_id: str) -> list[dict]:
 def _mesh_print_publish_problems(mesh_id: str) -> None:
     for p in _mesh_publish_problems(mesh_id):
         who = f"your session {_mesh_clean(p['agent'], 48)} on this host"
+        if p["kind"] == "mesh_stopped":
+            print(f"  ! {who}: {_cell_off_mesh_text(p['code'])}")
+            continue
+        if p["kind"] == "clock_skew":
+            sk = p["skew_s"]
+            direction = "behind" if sk > 0 else "ahead of"
+            print(f"  ! {who}: this host's clock is {abs(sk)} s {direction} the registry's; set the system clock (NTP). "
+                  f"Signing out and in again does not help")
+            continue
+        if p["kind"] == "auth_error":
+            print(f"  ! {who}: its sign-in to the registry is failing ({p['code']}); run `{PROG} cell diagnose "
+                  f"--cell {_mesh_clean(p['agent'], 48)}` before you sign out or change mesh rules")
+            continue
         if p["kind"] == "cell_first":
             print(f"  ! {who} is not in the mesh: this host's key can't add sessions any more. "
                   + MESH_TEXT_CELL_FIRST.format(prog=PROG))
