@@ -1144,7 +1144,7 @@ def pf_win_utf8_stdio():
 # === PLATFORM END ===
 
 
-__version__ = "0.59.156"   # CLI version — bump on every change to this file
+__version__ = "0.59.157"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,
@@ -73504,9 +73504,11 @@ def _deploy_watch_proxy(d: str, cell: dict, proc) -> dict:
     """After the first mint, a runner thread keeps reading the proxy's log (a4sx msg c1… decisions, cell01 2142829a):
     a `mesh_stopped` means the cell can't receive or answer any more, so it is never left up silently: one log line,
     state retry ("unverified:<code>", the backoff counted), and the run ends (the driver asked to exit, its running
-    turn given its usual grace; then the proxy is stopped), never a hold. {stopped, event, done}."""
+    turn given its usual grace; then the proxy is stopped), never a hold. {stopped, event, done, lock}.
+    #2935: a decision is made under `lock`, its `final` set BEFORE `stopped`, and none once the run set `done` (under
+    the same lock): the run that sees `stopped` always finds `final`, and a run that ended first never misses one."""
     import threading
-    w = {"stopped": False, "event": threading.Event(), "done": False}
+    w = {"stopped": False, "event": threading.Event(), "done": False, "lock": threading.Lock()}
     log = os.path.join(_ipc_state_dir(cell.get("name") or ""), "proxy.log")
     pos = getattr(proc, "a4sx_log_pos", None)
     if not isinstance(pos, int):
@@ -73554,10 +73556,13 @@ def _deploy_watch_proxy(d: str, cell: dict, proc) -> dict:
                     ev = {"ev": "mint_failed", "code": ev["code"]}   # the registry's own "no": held, as a mint_failed
                 if isinstance(ev, dict) and ev.get("ev") == "mint_failed" and ev.get("code") in DEPLOY_REFUSED_GROUPS \
                         and not w["done"]:   # a refresh mint the registry itself refused for good: held, not retried
-                    w["stopped"] = True
-                    _deploy_log(d, DEPLOY_LOG_REFUSED.format(code=ev["code"]))
-                    # the hold is written only once the proxy is ended (cell01 e46803fc): _deploy_run_loop's finally
-                    w["final"] = ("stopped", "refused:" + ev["code"], None)
+                    with w["lock"]:
+                        if w["done"]:
+                            return
+                        _deploy_log(d, DEPLOY_LOG_REFUSED.format(code=ev["code"]))
+                        # the hold is written only once the proxy is ended (cell01 e46803fc): _deploy_run_loop's finally
+                        w["final"] = ("stopped", "refused:" + ev["code"], None)
+                        w["stopped"] = True
                     _deploy_control_send(d, DEPLOY_EXIT_METHOD, {"code": DEPLOY_EXIT_RESTART})
                     w["event"].set()
                     return
@@ -73566,27 +73571,29 @@ def _deploy_watch_proxy(d: str, cell: dict, proc) -> dict:
                         r"[a-z_]{1,48}", ev.get("code")) else "unknown"
                     if code == "stopped":   # the reason is the mint's own (never the word "stopped")
                         code = last_mint[0] or "unknown"
-                    w["stopped"] = True
-                    _deploy_log(d, f"the cell's ipc-proxy stopped its mesh mode ({code}): this run ends, and the "
-                                   "cell tries again later")
-                    if code == "credential_store":   # 230d016f: its own sentence, in cell.log and status; a retry
-                        what = _deploy_new_credential_what(_deploy_found_names(log))
-                        nxt = _deploy_retry_bump(d)["next_try"]
-                        text = (DEPLOY_TEXT_NEW_CREDENTIAL.format(name=cell.get("name") or "", what=what,
-                                                                  time=cstream_local_time(nxt, time.time()))
-                                if nxt > time.time() else
-                                DEPLOY_TEXT_NEW_CREDENTIAL_NEXT.format(name=cell.get("name") or "", what=what))
-                        _deploy_log(d, text)
-                        w["final"] = ("retry", "new_credential", text)
-                        w["final_what"] = what
-                        _deploy_control_send(d, DEPLOY_EXIT_METHOD, {"code": DEPLOY_EXIT_RESTART})
-                        w["event"].set()
-                        return
-                    known = code in DEPLOY_TEXT_RETRY_WHY_CODE_PENDING   # credential_store: its own why; the rest: the
-                    #                                                     running cell lost the mesh (its own frame)
-                    nxt = _deploy_retry_bump(d)["next_try"]
-                    det = ("code:" if known else "lost:") + code
-                    w["final"] = ("retry", det, _deploy_retry_text_at(cell, det, cstream_local_time(nxt, time.time())))
+                    with w["lock"]:
+                        if w["done"]:
+                            return
+                        _deploy_log(d, f"the cell's ipc-proxy stopped its mesh mode ({code}): this run ends, and the "
+                                       "cell tries again later")
+                        if code == "credential_store":   # 230d016f: its own sentence, in cell.log and status; a retry
+                            what = _deploy_new_credential_what(_deploy_found_names(log))
+                            nxt = _deploy_retry_bump(d)["next_try"]
+                            text = (DEPLOY_TEXT_NEW_CREDENTIAL.format(name=cell.get("name") or "", what=what,
+                                                                      time=cstream_local_time(nxt, time.time()))
+                                    if nxt > time.time() else
+                                    DEPLOY_TEXT_NEW_CREDENTIAL_NEXT.format(name=cell.get("name") or "", what=what))
+                            _deploy_log(d, text)
+                            w["final"] = ("retry", "new_credential", text)
+                            w["final_what"] = what
+                        else:
+                            # credential_store: its own why; the rest: the running cell lost the mesh (its frame)
+                            known = code in DEPLOY_TEXT_RETRY_WHY_CODE_PENDING
+                            nxt = _deploy_retry_bump(d)["next_try"]
+                            det = ("code:" if known else "lost:") + code
+                            w["final"] = ("retry", det, _deploy_retry_text_at(cell, det,
+                                                                              cstream_local_time(nxt, time.time())))
+                        w["stopped"] = True
                     _deploy_control_send(d, DEPLOY_EXIT_METHOD, {"code": DEPLOY_EXIT_RESTART})
                     w["event"].set()
                     return
@@ -73609,6 +73616,8 @@ def _deploy_run_loop(a, d: str, cell: dict) -> tuple[int, bool]:
         drv = _deploy_driver()
         if drv is not None:   # step (b): the stream driver runs the cell; its end ends this run
             rc = _deploy_run_driver(d, cell, drv, endpoint)
+            with watch["lock"]:   # review #2940 nit 1: a watcher decision under way is in `stopped` before it's read
+                watch["done"] = True
             if watch["stopped"] and rc == DEPLOY_EXIT_RESTART:   # ended for the watcher: no relaunch, the backoff
                 rc = 0
             return rc, False
@@ -73622,7 +73631,8 @@ def _deploy_run_loop(a, d: str, cell: dict) -> tuple[int, bool]:
         return 0, False
     finally:
         watch["event"].set()
-        watch["done"] = True
+        with watch["lock"]:   # #2935: a watcher decision in progress finishes first (its final with it), or none comes
+            watch["done"] = True
         if not watch["stopped"] and time.monotonic() - t0 >= DEPLOY_RETRY_GOOD_S:   # up long enough: a good run
             _deploy_retry_reset(d)
         ended = _deploy_stop_proxy(proc)
