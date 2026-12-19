@@ -1,0 +1,123 @@
+# Verify-only CI workflow for signed CLI release and binaries manifests.
+#
+# Keyless and read-only by design — NO signing, NO branch pushes, NO artifacts,
+# and NO write permissions anywhere in this workflow:
+#   - Triggers on push to main touching cli/** and manual workflow_dispatch.
+#   - Copies tools/cli_release_ci.py from main into $RUNNER_TEMP before checking
+#     out any target commit so verification logic never comes from the target tree.
+#   - Verifies:
+#       1. Target commit matches ^[0-9a-f]{40}$ and is an ancestor of origin/main.
+#       2. TRUSTED_RELEASE_KEYS in cli/amdx.py is extracted via full-module AST
+#          (without executing target code), refuses any mutation, and matches
+#          the prior signed release ancestor P (most recent strict ancestor that
+#          changed cli/a4sx-cli-release.json.sig across all parents, falling back
+#          to <commit>^1 when none exists) AND — on push — github.event.before
+#          when non-zero, so neither a single sync, a two-commit dispatch, a
+#          reversed merge order, nor a [skip ci] split can authorize its own key change.
+#       3. IPC_PROXY_SHA matches cli/ipc_proxy.py and cli/a4sx-cli-release.json
+#          matches cli/amdx.py + cli/ipc_proxy.py byte-for-byte (keeping issued_at).
+#       4. cli/a4sx-cli-release.json.sig passes both direct RS256 verification
+#          against the prior commit's TRUSTED_RELEASE_KEYS and cli/amdx.py release_check.
+#       5. When cli/a4sx-cli-binaries.json(.sig) is present, verifies its
+#          release_manifest_sha256 binding, direct RS256 signature, and CLI check.
+#
+# Residual risk: a commit that both adds a key and re-signs a4sx-cli-release.json.sig,
+# pushed with [skip ci], becomes the new reference point P for later pushes and
+# dispatches. That requires write access to main (in practice, a maintainer merging
+# a pull request whose head commit carries [skip ci], or an administrator bypass);
+# this check guards against mistakes and compromised syncs rather than a malicious
+# repository administrator.
+name: cli-release-manifests
+
+on:
+  push:
+    branches: [main]
+    paths: ["cli/**"]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Optional 40-hex commit SHA on origin/main (default: HEAD)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-release-manifests-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-manifests:
+    name: Verify signed CLI release manifests (keyless, read-only)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository (read-only, no credentials persisted)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Stage trusted verifier script from main into RUNNER_TEMP
+        run: |
+          set -euo pipefail
+          cp tools/cli_release_ci.py "$RUNNER_TEMP/cli_release_ci.py"
+
+      - name: Validate target commit on origin/main and checkout
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          commit_arg="${INPUT_COMMIT:-HEAD}"
+          if [ -n "$INPUT_COMMIT" ] && ! printf '%s' "$INPUT_COMMIT" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "commit input must be a 40-character lowercase hex SHA" >&2
+            exit 1
+          fi
+          keys_base_args=()
+          if [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            if ! printf '%s' "$BEFORE_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "github.event.before is not a 40-character lowercase hex SHA" >&2
+              exit 1
+            fi
+            keys_base_args=(--keys-base-ref "$BEFORE_SHA")
+          fi
+          python3 -I "$RUNNER_TEMP/cli_release_ci.py" validate-commit \
+            --repo "$PWD" \
+            --base-ref origin/main \
+            --commit "$commit_arg" \
+            "${keys_base_args[@]}" \
+            --github-output "$GITHUB_OUTPUT"
+          if [ -n "$INPUT_COMMIT" ]; then
+            git checkout --detach "$INPUT_COMMIT"
+          fi
+
+      - name: Verify signed CLI release and binaries manifests
+        env:
+          TARGET_SHA: ${{ steps.target.outputs.commit }}
+          BEFORE_KEY_BASE: ${{ steps.target.outputs.before_sha }}
+        run: |
+          set -euo pipefail
+          extra_args=()
+          if [ -n "$BEFORE_KEY_BASE" ]; then
+            extra_args=(--keys-base-ref "$BEFORE_KEY_BASE")
+          fi
+          python3 -I "$RUNNER_TEMP/cli_release_ci.py" verify-commit \
+            --repo "$PWD" \
+            --base-ref origin/main \
+            --commit "$TARGET_SHA" \
+            "${extra_args[@]}" \
+            --summary-out "$RUNNER_TEMP/verify-summary.md"
+          cat "$RUNNER_TEMP/verify-summary.md" >> "$GITHUB_STEP_SUMMARY"

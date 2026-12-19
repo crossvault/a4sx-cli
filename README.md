@@ -33,6 +33,12 @@ release you installed (`a4sx --version`).
 - A security problem: don't open an issue; see `SECURITY.md`.
 - Pull requests from outside aren't taken yet. Open an issue and describe the change instead.
 
+## Release verification
+
+Signing-key changes. The release check reads the trusted signing keys from main as it was before the push. A sync that changes the trusted keys therefore always fails the check, by design. A maintainer confirms such a sync by hand, after the release signer has checked that the new key's fingerprint matches the key pinned by the CLI release that introduces it. Until then, treat that release as unverified.
+
+Maintainers merge a sync only when its release check is green. The one exception is a signing-key change, which a maintainer confirms by hand as described above. The check is deliberately not a required status check, so an outage of the CI service can't block a sync.
+
 ## Licence
 
 Apache License 2.0, see `LICENSE` and `NOTICE`. The licence covers the code. It gives no right to use the name
