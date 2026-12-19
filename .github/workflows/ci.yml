@@ -92,6 +92,19 @@ jobs:
           cwd=$(mktemp -d) home=$(mktemp -d)
           (cd "$cwd" && HOME="$home" python -I "$GITHUB_WORKSPACE/cli/amdx.py" --version)
           (cd "$cwd" && HOME="$home" python -I "$GITHUB_WORKSPACE/cli/amdx.py" --help >/dev/null)
+  release-ci-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: release manifest verifier unit and workflow lint tests
+        run: python -I tests/test_cli_release_ci.py -v
   secret-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 10
