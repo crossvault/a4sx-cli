@@ -4,3 +4,11 @@
 title = "a4sx CLI"
 [extend]
 useDefault = true
+
+[[allowlists]]
+description = "generic-api-key fires on the rule's own trigger words in a function call (the label PRIVATE KEY and a constant name), not a secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^cli/ipc_proxy\.py$''']
+regexTarget = "line"
+regexes = ['''^\s*return _pem\("PRIVATE KEY", MESH_ED25519_PKCS8_PREFIX \+ seed\)\s*$''']

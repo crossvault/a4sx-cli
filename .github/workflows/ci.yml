@@ -44,8 +44,12 @@ jobs:
           # an import of a module of this project that is not published here, static or dynamic.
           import ast, pathlib, sys
           ok = set(sys.stdlib_module_names) | {"ipc_proxy", "cryptography"}
+          # imports that resolve only inside the built binary, which bundles the file (reviewed)
+          binary_ok = {"browser_host"}
           # the dynamic loads amdx.py does on purpose, by the module name each gives the loaded file (reviewed)
-          dynamic_ok = {"a4sx_browser_host", "a4sx_ipc_proxy_cstream"}
+          dynamic_ok = {"a4sx_browser_host", "a4sx_ipc_proxy_cstream", "ipc_proxy"}
+          # the exec() of compiled source amdx.py does on purpose, by (source variable, compile file name) (reviewed)
+          exec_ok = {("src", "<string>"), ("SU_START_ENTRY_PY", "a4sx-start-entry")}
           dynamic = {"__import__", "import_module", "spec_from_file_location", "run_path", "run_module"}
           bad = []
           for name in ("cli/amdx.py", "cli/ipc_proxy.py"):
@@ -63,6 +67,12 @@ jobs:
                       f = node.func
                       fn = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
                       if isinstance(f, ast.Name) and fn in {"exec", "eval"}:
+                          c = node.args[0] if node.args else None
+                          if (fn == "exec" and isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+                                  and c.func.id == "compile" and len(c.args) == 3
+                                  and isinstance(c.args[0], ast.Name) and isinstance(c.args[1], ast.Constant)
+                                  and (c.args[0].id, c.args[1].value) in exec_ok):
+                              continue
                           bad.append(f"{name}:{node.lineno}: {fn}() of a string")
                       elif fn in dynamic:
                           a = node.args[0] if node.args else None
@@ -70,7 +80,7 @@ jobs:
                           if lit not in dynamic_ok:
                               bad.append(f"{name}:{node.lineno}: dynamic import {fn}({lit!r}) is not on the reviewed list")
                   for m in mods:
-                      if m not in ok:
+                      if m not in ok and m not in binary_ok:
                           bad.append(f"{name}:{node.lineno}: {m} (not the standard library, a published file or a declared dependency)")
           if bad:
               print("the client files do not stand alone:\n" + "\n".join(bad))
