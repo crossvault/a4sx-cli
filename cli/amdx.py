@@ -246,13 +246,14 @@ def pf_mkdir_private(path):
     _pf_win_create_dir(path)
 
 
-def pf_create_private(path):
+def pf_create_private(path, share=False):
     """Create `path` exclusively for writing and return its fd (FileExistsError if it exists). POSIX: O_EXCL,
     O_NOFOLLOW, mode 0600. Windows: CreateFileW(CREATE_NEW) with the private DACL in its security
-    descriptor: no byte of it ever exists under a wider ACL."""
+    descriptor: no byte of it ever exists under a wider ACL. `share`: allow concurrent openers on Windows
+    (FILE_SHARE_READ | FILE_SHARE_WRITE), needed for lock files."""
     if not pf_win():
         return _pf_os.open(path, _pf_os.O_WRONLY | _pf_os.O_CREAT | _pf_os.O_EXCL | PF_O_NOFOLLOW, 0o600)
-    return _pf_win_create_file(path)
+    return _pf_win_create_file(path, share=True) if share else _pf_win_create_file(path)
 
 
 def pf_write_private(path, data):
@@ -939,13 +940,14 @@ def _pf_win_create_dir(path):
     _pf_win_with_sa(_pf_win_private_sddl(True), mk)
 
 
-def _pf_win_create_file(path):
+def _pf_win_create_file(path, share=False):
     import msvcrt
     W = _pf_w32()
+    share_mode = (0x1 | 0x2) if share else 0   # #3354: FILE_SHARE_READ | FILE_SHARE_WRITE for lock files
 
     def mk(sa):
-        # GENERIC_WRITE, no sharing, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT
-        h = W["k32"].CreateFileW(str(path), 0x40000000, 0, sa, 1, 0x80 | 0x200000, None)
+        # GENERIC_WRITE, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT
+        h = W["k32"].CreateFileW(str(path), 0x40000000, share_mode, sa, 1, 0x80 | 0x200000, None)
         if h is None or h == W["w"].HANDLE(-1).value:
             code = W["ctypes"].get_last_error()
             if code in (80, 183):                                          # ERROR_FILE_EXISTS / ALREADY_EXISTS
@@ -1195,7 +1197,7 @@ PF_CA_SET = pf_frozen_linux_ca()
 # === PLATFORM END ===
 
 
-__version__ = "0.59.193"   # CLI version — bump on every change to this file
+__version__ = "0.59.194"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,
@@ -7073,12 +7075,12 @@ CONFIG_TEXT_NOT_FILE = ("{path} isn't a regular file (a folder, a FIFO or a devi
                         "config init` writes a new one)").replace("{prog}", PROG)
 
 
-def _read_regular_text(path: str, limit: int = 16 << 20) -> str:
-    """#2178: the text of `path` (a link is followed), only when it is a regular file, opened with O_NONBLOCK so a
-    FIFO planted there never hangs the read. Raises FileNotFoundError, OSError (EINVAL: not a regular file) or
-    UnicodeDecodeError."""
-    with os.fdopen(pf_open_regular(path, follow=True), "rb") as f:
-        return f.read(limit).decode("utf-8")
+def _read_regular_text(path: str, limit: int = 16 << 20, encoding: str = "utf-8", follow: bool = True) -> str:
+    """#2178: the text of `path` (a link is followed when `follow` is True), only when it is a regular file, opened
+    with O_NONBLOCK so a FIFO planted there never hangs the read. Raises FileNotFoundError, OSError (EINVAL: not a
+    regular file) or UnicodeDecodeError."""
+    with os.fdopen(pf_open_regular(path, follow=follow), "rb") as f:
+        return f.read(limit).decode(encoding)
 
 
 def _not_regular(e: OSError) -> bool:
@@ -7814,26 +7816,29 @@ def _load_session_missing() -> str:
 
 
 def _save_lib(d: dict) -> None:
-    _a4sx_makedirs(CFG_DIR)
-    open(LIB_FILE, "w", encoding="utf-8").write(json.dumps(d, indent=2))
+    _a4sx_makedirs(os.path.dirname(LIB_FILE) or CFG_DIR)
+    pf_write_private(LIB_FILE, json.dumps(d, indent=2).encode("utf-8"))
 
 
 LIB_TEXT_NOT_FILE = ("{path} isn't a regular file (a folder, a FIFO or a device), so the server your sign-in "
                      "saved there wasn't read and {base} is used. To use your saved server again: move it aside "
                      "(`mv -- {qpath} {qpath}.bad`) and sign in again with `" + PROG + " login`.")
+# tester-approved (cell01, 2026-12-19), cell01's wording — cell01 texts-M2-3
+LIB_TEXT_BROKEN = ("{path} can't be used as your saved server setting (it must be a JSON object with the server "
+                   "address as text in \"base\"). Nothing was sent. To fix it, {fix}.")
 _LIB_NOT_FILE_SAID: list = []
 
 
 def _load_lib() -> dict:
-    try:   # #2178: a regular file only (a FIFO planted there: the default base, with a note)
-        d = json.loads(_read_regular_text(LIB_FILE, 1 << 20))
-        d["base"] = _norm_base(d.get("base") or DEFAULT_BASE, LIB_FILE,
-                               BASE_TEXT_SAVED_FIX_LOGIN.format(prog=PROG, default=DEFAULT_BASE))
-        return d
+    fix = BASE_TEXT_SAVED_FIX_LOGIN.format(prog=PROG, default=DEFAULT_BASE)
+    try:   # #2178 / #3354: a regular file only (bounded read, O_NONBLOCK so a FIFO never hangs)
+        raw = _read_regular_text(LIB_FILE, 1 << 20, encoding="utf-8-sig")
     except FileNotFoundError:
         # No stored config is fine when the token comes from the env (the agent already authed).
         # The library lives on the apex; default the base, override via A4SX_BASE / AGENT_MDX_BASE.
         return {"base": _norm_base(_env("BASE") or DEFAULT_BASE)}
+    except UnicodeDecodeError:
+        sys.exit(f"{PROG}: " + LIB_TEXT_BROKEN.format(path=_tilde(LIB_FILE), fix=fix))
     except OSError as e:   # #2178: not a regular file (a FIFO planted there): as if there were none, said once
         if not _not_regular(e):
             raise
@@ -7843,6 +7848,17 @@ def _load_lib() -> dict:
                                                                base=_norm_base(_env("BASE") or DEFAULT_BASE)),
                   file=sys.stderr)
         return {"base": _norm_base(_env("BASE") or DEFAULT_BASE)}
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        sys.exit(f"{PROG}: " + LIB_TEXT_BROKEN.format(path=_tilde(LIB_FILE), fix=fix))
+    if not isinstance(d, dict):
+        sys.exit(f"{PROG}: " + LIB_TEXT_BROKEN.format(path=_tilde(LIB_FILE), fix=fix))
+    base = d.get("base")
+    if base is not None and not isinstance(base, str):
+        sys.exit(f"{PROG}: " + LIB_TEXT_BROKEN.format(path=_tilde(LIB_FILE), fix=fix))
+    d["base"] = _norm_base(base or DEFAULT_BASE, LIB_FILE, fix)
+    return d
 
 
 # --- rename migration (RENAME-PLAN 2.4) ---------------------------------------------------------
@@ -7891,9 +7907,10 @@ def _copy_entry(src: str, dst: str) -> None:
 
 
 def _write_marker(d: str, old: str) -> None:
-    with open(os.path.join(d, MIGRATION_MARKER), "w", encoding="utf-8") as f:
-        f.write(f"copied from {old} on {time.strftime('%Y-%m-%d %H:%M:%S')} by {CLI_NAME} {__version__}\n")
-    os.chmod(os.path.join(d, MIGRATION_MARKER), 0o600)
+    pf_write_private(
+        os.path.join(d, MIGRATION_MARKER),
+        f"copied from {old} on {time.strftime('%Y-%m-%d %H:%M:%S')} by {CLI_NAME} {__version__}\n".encode("utf-8"),
+    )
 
 
 def _migrate_config(new: str | None = None, old: str | None = None) -> str:
@@ -7946,10 +7963,9 @@ def _rewrite_legacy_base(lib_file: str | None = None) -> bool:
     trailing slash) becomes PUBLIC_DOMAIN, once, in the file. Any other value — a tenant host under
     the old apex, a port, localhost, a self-hosted collector — is left alone. True if rewritten."""
     lib_file = lib_file or LIB_FILE
-    try:
-        with open(lib_file, encoding="utf-8") as f:
-            d = json.load(f)
-    except (OSError, ValueError):
+    try:   # #3354: bounded regular-file read (never hangs on a FIFO; strips BOM)
+        d = json.loads(_read_regular_text(lib_file, 1 << 20, encoding="utf-8-sig", follow=False))
+    except (OSError, ValueError, UnicodeDecodeError):
         return False
     raw = d.get("base") if isinstance(d, dict) else None
     if not isinstance(raw, str):
@@ -7959,11 +7975,7 @@ def _rewrite_legacy_base(lib_file: str | None = None) -> bool:
     if v.rstrip("/").lower() != LEGACY_PUBLIC_DOMAIN:
         return False
     d["base"] = PUBLIC_DOMAIN
-    tmp = lib_file + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(json.dumps(d, indent=2))
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, lib_file)
+    pf_write_private(lib_file, json.dumps(d, indent=2).encode("utf-8"))
     return True
 
 
@@ -8338,13 +8350,22 @@ def _session_hint(st, code: str) -> str:
     return ""
 
 
+def _scrub_poll_token(obj):
+    if isinstance(obj, dict):
+        return {k: _scrub_poll_token(v) for k, v in obj.items() if k != "poll_token"}
+    if isinstance(obj, list):
+        return [_scrub_poll_token(v) for v in obj]
+    return obj
+
+
 def _die(st, resp, what):
     if st not in (200, 201, 202):
         code, msg = _server_error(resp)
         if code or msg:
             detail = f"{code}: {msg}" if code and msg else (code or msg)
             sys.exit(f"{what} failed: HTTP {st} {detail}{_session_hint(st, code)}")
-        sys.exit(f"{what} failed: HTTP {st} {json.dumps(resp)[:300]}{_session_hint(st, code)}")
+        safe = _scrub_poll_token(resp)
+        sys.exit(f"{what} failed: HTTP {st} {json.dumps(safe)[:300]}{_session_hint(st, code)}")
 
 
 b64 = lambda s: base64.b64encode(s.encode()).decode()
@@ -8540,33 +8561,14 @@ def _login_mesh_stop_warning(asked: list | None = None) -> None:
     print(f"{PROG}: note: " + _login_stops_line(names), file=sys.stderr)
 
 
-def cmd_login(a) -> int:
-    base = _login_base(a)
-    print(f"signing in to {_scheme_for(base)}://{base}", flush=True)
-    asked = _login_ask_cells(a)   # #2309 F3: cells running here would leave the mesh: ask before anything is stored
-    # Persist an EXISTING session token (e.g. one the agent already got during an upload device-login)
-    # without a second browser round-trip. Verify it's live, then store it where the CLI/launcher look.
-    if getattr(a, "token", None):
-        session = a.token.strip()
-        st, _me = _http("GET", base, "/accounts/me", token=session)
-        if st != 200:
-            sys.exit(f"that token isn't a valid session (HTTP {st}) — do a fresh `{PROG} login`")
-        had = _login_signin_stored()
-        _save_session(session)
-        if not had:
-            _login_mesh_stop_warning(asked)   # #2309 F3
-        _save_lib({"base": base})
-        print(f"saved. your personal library is ready on {base} — no browser needed.")
-        return 0
-    # No provider by default → the browser shows a chooser (Google/GitHub/…) so we never force the
-    # wrong method. `--provider X` pins one and skips the chooser.
-    body = {"provider": a.provider} if getattr(a, "provider", None) else {}
-    st, r = _login_start(base, body)
-    _die(st, r, "login start")
+def _login_browser_and_poll(a, base: str, body: dict, r: dict):
+    """cmd_login's browser step and its wait for the approval: (session, hint)."""
     no_browser = _no_browser_reason(force=getattr(a, "no_browser", False))
     if no_browser is None:
         try:
-            if not _browser_url_ok(r["login_url"]) or not _browser_open(r["login_url"]):
+            if not _browser_url_ok(r["login_url"]) or not _browser_open(
+                r["login_url"], have_poll_token=bool(_login_poll_token(r))
+            ):
                 no_browser = "the browser could not be opened"
         except Exception:
             no_browser = "the browser could not be opened"
@@ -8579,10 +8581,11 @@ def cmd_login(a) -> int:
     try:
         while True:
             code = r["code"]
+            poll_token = _login_poll_token(r)
             deadline = time.time() + r.get("expires_in", 600)
             expired = False
             while time.time() < deadline:
-                st, pr = _http("GET", base, f"/auth/cli/poll?code={code}")
+                st, pr = _login_poll(base, code, poll_token)
                 if st == 200 and pr.get("session"):
                     session = pr["session"]
                     # #921: this sign-in created a NEW account — the server's generic hint (it names
@@ -8605,7 +8608,10 @@ def cmd_login(a) -> int:
             if restarts >= _LOGIN_MAX_RESTARTS:
                 sys.exit(f"login timed out — nobody approved it; run `{PROG} login` again when you're ready")
             restarts += 1
-            st, r2 = _login_start(base, {**body, "replaces": code})
+            restart_body = {**body, "replaces": code}
+            if poll_token:
+                restart_body["replaces_poll_token"] = poll_token
+            st, r2 = _login_start(base, restart_body)
             _die(st, r2, "login restart")
             r = r2
             print(f"\nthe sign-in {'expired' if expired else 'timed out'} — started a fresh one "
@@ -8614,6 +8620,39 @@ def cmd_login(a) -> int:
             last_note = time.time()
     except KeyboardInterrupt:
         sys.exit("\nlogin cancelled")
+    return session, hint
+
+
+def cmd_login(a) -> int:
+    base = _login_base(a)
+    print(f"signing in to {_scheme_for(base)}://{base}", flush=True)
+    asked = _login_ask_cells(a)   # #2309 F3: cells running here would leave the mesh: ask before anything is stored
+    # Persist an EXISTING session token (e.g. one the agent already got during an upload device-login)
+    # without a second browser round-trip. Verify it's live, then store it where the CLI/launcher look.
+    if getattr(a, "token", None):
+        session = a.token.strip()
+        st, _me = _http("GET", base, "/accounts/me", token=session)
+        if st != 200:
+            sys.exit(f"that token isn't a valid session (HTTP {st}) — do a fresh `{PROG} login`")
+        had = _login_signin_stored()
+        _save_session(session)
+        if not had:
+            _login_mesh_stop_warning(asked)   # #2309 F3
+        _save_lib({"base": base})
+        print(f"saved. your personal library is ready on {base} — no browser needed.")
+        return 0
+    # No provider by default → the browser shows a chooser (Google/GitHub/…) so we never force the
+    # wrong method. `--provider X` pins one and skips the chooser.
+    body = {"provider": a.provider} if getattr(a, "provider", None) else {}
+    _login_redirect_sweep()   # #3353: a killed run's redirect pages
+    st, r = _login_start(base, body)
+    _die(st, r, "login start")
+    restore = _login_signals_raise()
+    try:
+        session, hint = _login_browser_and_poll(a, base, body, r)
+    finally:
+        _login_redirect_cleanup()   # #3353: the redirect page goes when the sign-in ends, however it ends
+        restore()
     had = _login_signin_stored()   # a sign-in already stored: those cells left the mesh with it already
     _save_session(session)
     if not had:
@@ -8780,40 +8819,460 @@ def _browser_url_ok(url) -> bool:
     return isinstance(url, str) and url.startswith(("https://", "http://"))
 
 
-def _browser_open(url: str) -> bool:
-    """Open `url` in the person's browser; True when it started. On a Linux desktop xdg-open runs detached, in its
-    own session, with its stdin, stdout and stderr on /dev/null: webbrowser's xdg-open inherits ours, and on
-    Ubuntu 26.04 the browser's snap, AppArmor and DRM warnings then land in the terminal and read like a failed
-    sign-in. Everywhere else (macOS, Windows, WSL, $BROWSER) Python's webbrowser, as before."""
+#: #3353: the sign-in link carries the pairing code, so it never goes on a command line (other local accounts can read
+#: those): the browser gets a private redirect file in a dir of this name, made fresh for each open
+LOGIN_REDIRECT_PREFIX = "a4sx-login-"
+LOGIN_REDIRECT_NAME_RE = re.compile(r"a4sx-login-[0-9a-f]{16}")
+LOGIN_REDIRECT_FILE = "login.html"
+#: the redirect page, byte for byte the Go client's (#3370); {url} is html.escape(url, quote=True)
+# tester-approved (cell01, 2026-12-19), verbatim — cell01 texts-3353-1, a4sx msg 1dc4e3bc
+LOGIN_REDIRECT_HTML = (
+    '<!DOCTYPE html>\n'
+    '<html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">\n'
+    '<meta http-equiv="refresh" content="0; url={url}">\n'
+    '<title>a4sx sign-in</title></head>\n'
+    '<body><a href="{url}">Continue to the a4sx sign-in</a></body></html>\n'
+)
+#: Windows only, when the default browser doesn't resolve (cell01 e131e19b): an Internet Shortcut, byte for byte the
+#: Go client's (#3370); ASCII, CRLF; {url} is the sign-in link (an http(s) ASCII link without CR, LF or NUL, else
+#: refused). Unlike everywhere else, this hands the link to the browser on ITS command line (Windows passes a .url's
+#: URL verbatim). Acceptable on Windows only, and only for a sign-in that got a poll_token (cell01 04684764): another
+#: standard (non-admin) user can't read a foreign process's command line (agy on Win11: CIM/WMI give null,
+#: NtQueryInformationProcess ACCESS_DENIED) nor the private dir, an administrator can read the private page anyway,
+#: and command-line logging (event 4688, Sysmon, an EDR) may keep the link, but with a poll_token a logged link can't
+#: collect the session on its own. Without one (an older server) the .url is never written.
+LOGIN_REDIRECT_URL_FILE = "a4sx-login.url"
+LOGIN_REDIRECT_URL_SHORTCUT = "[InternetShortcut]\r\nURL={url}\r\n"
+_LOGIN_REDIRECT_DIRS: list = []   # the redirect dirs this run made, removed when its sign-in ends
+#: a redirect dir older than this is a killed run's: a sign-in lives at most (1 + _LOGIN_MAX_RESTARTS) pairings of
+#: ~10 min (about 1 h); a younger dir may be another sign-in's, still in use
+LOGIN_REDIRECT_STALE_S = 2 * 60 * 60
+
+
+def _login_redirect_parent() -> str:
+    """Where the redirect dirs go: the person's home (POSIX; a snap browser reads non-hidden files there, not another
+    app's /tmp or a hidden dir), their own %TEMP% on Windows."""
+    if pf_win():
+        import tempfile
+        return os.path.realpath(tempfile.gettempdir())   # resolved (no 8.3 short names): _login_redirect_page_ok
+    return os.path.realpath(os.path.expanduser("~"))
+
+
+def _login_redirect_write(d: str, url: str) -> str:
+    """Write the redirect page of `url` into the dir `d`: created exclusively and private (pf_create_private: 0600,
+    O_EXCL, never through a link; on Windows only you and SYSTEM): LOGIN_REDIRECT_HTML, the URL HTML-escaped in a
+    meta refresh and a plain link. No script. Returns its path."""
+    import html
+    path = os.path.join(d, LOGIN_REDIRECT_FILE)
+    fd = pf_create_private(path)
+    with os.fdopen(fd, "wb") as f:
+        f.write(LOGIN_REDIRECT_HTML.replace("{url}", html.escape(url, quote=True)).encode("utf-8"))
+    return path
+
+
+def _login_redirect_file(url: str) -> str | None:
+    """A fresh private dir (0700; on Windows private from the moment it exists) holding the redirect page of `url`;
+    its path, None when it can't be made. The dir is kept in _LOGIN_REDIRECT_DIRS for _login_redirect_cleanup."""
+    import secrets
+    parent = _login_redirect_parent()
+    for _ in range(5):
+        d = os.path.join(parent, LOGIN_REDIRECT_PREFIX + secrets.token_hex(8))
+        try:
+            pf_mkdir_private(d)
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+        _LOGIN_REDIRECT_DIRS.append(d)
+        try:
+            return _login_redirect_write(d, url)
+        except OSError:
+            _login_redirect_remove(d)
+            return None
+    return None
+
+
+def _login_redirect_remove(d: str) -> None:
+    """Remove a redirect dir: its page (and Windows' .url), then the dir itself (only when that leaves it empty).
+    Never recursive."""
+    for name in (LOGIN_REDIRECT_FILE, LOGIN_REDIRECT_URL_FILE):
+        try:
+            os.unlink(os.path.join(d, name))
+        except OSError:
+            pass
+    try:
+        os.rmdir(d)
+    except OSError:
+        pass
+    if d in _LOGIN_REDIRECT_DIRS:
+        _LOGIN_REDIRECT_DIRS.remove(d)
+
+
+#: a page opened outside a sign-in (a mesh confirm link) goes when this run ends, but only once at least this long has
+#: passed since it was handed on (a browser that is still starting must be able to read it); a younger one stays for
+#: the next sign-in's sweep, never a wait at exit (review #3379 S1: clutter in the person's own 0700 dir, not exposure)
+LOGIN_REDIRECT_GRACE_S = 10
+_LOGIN_REDIRECT_LATER: list = []   # [when the last such page was handed on]
+
+
+def _login_redirect_cleanup_later() -> None:
+    """A link opened outside a sign-in (no flow whose end removes its page): the page goes when this run ends if
+    LOGIN_REDIRECT_GRACE_S has passed since it was handed on, else the sweep takes it later. Never a wait. No signal
+    handlers here (review #3379 N8): they would stay for the whole run, and a page that a SIGTERM/SIGHUP leaves
+    behind is only clutter in the person's own 0700 dir, which the next sign-in's sweep takes."""
+    if _LOGIN_REDIRECT_LATER:
+        _LOGIN_REDIRECT_LATER[0] = time.time()
+        return
+    import atexit
+    _LOGIN_REDIRECT_LATER[:] = [time.time()]
+    atexit.register(_login_redirect_at_exit)
+
+
+def _login_redirect_at_exit() -> None:
+    try:
+        if _LOGIN_REDIRECT_LATER and time.time() - _LOGIN_REDIRECT_LATER[0] >= LOGIN_REDIRECT_GRACE_S:
+            _login_redirect_cleanup()
+        else:
+            _LOGIN_REDIRECT_DIRS.clear()           # a browser may still read it: left for the sweep, no wait
+    finally:
+        _LOGIN_REDIRECT_LATER.clear()
+
+
+def _login_redirect_cleanup() -> None:
+    """The sign-in ended (approved, failed, cancelled or timed out): this run's redirect pages go."""
+    for d in list(_LOGIN_REDIRECT_DIRS):
+        _login_redirect_remove(d)
+
+
+def _login_signals_raise():
+    """Until the returned function is called, SIGTERM and SIGHUP end this run through SystemExit, so a sign-in's
+    `finally` still removes its redirect page. Only signals left at their default (a nohup'ed SIGHUP stays ignored),
+    and only on the main thread (the only one that may set handlers)."""
+    import signal
+    import threading
+    old = {}
+    if threading.current_thread() is threading.main_thread():
+        def stop(signum, _frame):
+            raise SystemExit(128 + signum)
+        for name in ("SIGTERM", "SIGHUP"):
+            sig = getattr(signal, name, None)
+            try:
+                if sig is not None and signal.getsignal(sig) == signal.SIG_DFL:
+                    old[sig] = signal.signal(sig, stop)
+            except (OSError, ValueError):
+                pass
+
+    def restore():
+        for sig, h in old.items():
+            try:
+                signal.signal(sig, h)
+            except (OSError, ValueError):
+                pass
+    return restore
+
+
+def _login_redirect_ours(path: str, st) -> bool:
+    """`path` (lstat'ed as `st`) is a real dir of ours: not a link or a junction, owned by our uid (Windows: our
+    SID)."""
+    import stat as _st
+    if (not _st.S_ISDIR(st.st_mode) or os.path.islink(path) or getattr(st, "st_file_attributes", 0) & 0x400
+            or getattr(os.path, "isjunction", lambda p: False)(path)):   # 0x400: a reparse point (a junction < 3.12)
+        return False
+    if not pf_win():
+        return st.st_uid == os.getuid()
+    acl = _pf_win_read_acl(path)
+    return acl is not None and acl[0] == pf_uid()
+
+
+def _login_redirect_sweep() -> None:
+    """At the start of a sign-in: the redirect dirs a killed run left behind, older than LOGIN_REDIRECT_STALE_S (a
+    younger one may be another sign-in's, still in use). Only real dirs of ours with exactly our name shape; never a
+    link, never anything else."""
+    parent = _login_redirect_parent()
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return
+    for name in names:
+        if not LOGIN_REDIRECT_NAME_RE.fullmatch(name):
+            continue
+        d = os.path.join(parent, name)
+        try:
+            st = os.lstat(d)
+            if not _login_redirect_ours(d, st) or time.time() - st.st_mtime < LOGIN_REDIRECT_STALE_S:
+                continue
+        except OSError:
+            continue
+        _login_redirect_remove(d)
+
+
+def _browser_wsl() -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        return "microsoft" in open("/proc/sys/kernel/osrelease", encoding="utf-8").read().lower()
+    except OSError:
+        return False
+
+
+def _browser_osascript(url: str) -> bool:
+    """macOS: `open location` through osascript, the script on its stdin (as Python's webbrowser.MacOSXOSAScript
+    does), so the link is on no command line. Unlike webbrowser.open, no fallback chain (lynx, w3m, an X browser):
+    those would get the link in argv (review #3379 B1). True when osascript said it worked, or took so long that it
+    may have (a timeout: never a second open of the page on top)."""
+    import subprocess
+    script = 'open location "%s"' % url.replace("\\", "%5C").replace('"', "%22")
+    try:
+        return subprocess.run(["/usr/bin/osascript"], input=script, capture_output=True, text=True, timeout=15,
+                              env=_helper_env()).returncode == 0
+    except subprocess.TimeoutExpired:
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _browser_spawn_detached(argv: list) -> bool:
+    """Start `argv` detached, in its own session, with stdin, stdout and stderr on /dev/null (POSIX)."""
+    import subprocess
+    import threading
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
+                             env=_notify_cmd_env())
+    except OSError:
+        return False
+    threading.Thread(target=p.wait, name="a4sx-xdg-open-reap", daemon=True).start()   # no zombie left behind
+    return True
+
+
+def _login_redirect_page_ok(path, name: str = LOGIN_REDIRECT_FILE) -> bool:
+    """`path` is, right now, the redirect page of a dir this run made: absolute, resolved, `name` (login.html, or
+    Windows' a4sx-login.url) in an `a4sx-login-<16 hex>` dir of _LOGIN_REDIRECT_DIRS, and a real regular file (not a
+    link or a reparse point)."""
+    import stat as _st
+    if not isinstance(path, str) or not os.path.isabs(path) or os.path.realpath(path) != path:
+        return False
+    d = os.path.dirname(path)
+    if (os.path.basename(path) != name or d not in _LOGIN_REDIRECT_DIRS
+            or not LOGIN_REDIRECT_NAME_RE.fullmatch(os.path.basename(d))):
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return _st.S_ISREG(st.st_mode) and not getattr(st, "st_file_attributes", 0) & 0x400   # REPARSE_POINT
+
+
+#: never a browser: a default "browser" command naming one of these is refused (the .url fallback instead)
+_WIN_BROWSER_REFUSED_EXES = frozenset({"rundll32.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "wscript.exe",
+                                       "cscript.exe", "mshta.exe", "explorer.exe", "conhost.exe", "wsl.exe",
+                                       "bash.exe"})
+_WIN_HTTPS_USERCHOICE = r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"
+#: newer Windows 11 builds keep the choice here (its ProgId value, or in a ProgId subkey); read first
+_WIN_HTTPS_USERCHOICE_LATEST = _WIN_HTTPS_USERCHOICE + "Latest"
+
+
+def _win_default_browser_command():
+    """The person's default https browser's open command (HKCU UserChoiceLatest's ProgId, else UserChoice's, then
+    that ProgId's shell\\open\\command in HKCR), None when there is none (DDE only, no choice, any error). A future
+    route: AssocQueryStringW(ASSOCSTR_COMMAND) for "https", which also knows the policy-set defaults."""
+    try:
+        import winreg
+    except ImportError:
+        return None
+    progid = None
+    for key, sub in ((_WIN_HTTPS_USERCHOICE_LATEST, ""), (_WIN_HTTPS_USERCHOICE_LATEST, "\\ProgId"),
+                     (_WIN_HTTPS_USERCHOICE, "")):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key + sub) as k:
+                progid = winreg.QueryValueEx(k, "ProgId")[0]
+            break
+        except OSError:
+            continue
+    try:
+        if not isinstance(progid, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", progid):
+            return None
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, progid + r"\shell\open\command") as k:
+            cmd = winreg.QueryValueEx(k, "")[0]
+    except OSError:
+        return None
+    return cmd if isinstance(cmd, str) else None
+
+
+def _win_regular_file(path: str) -> bool:
+    import stat as _st
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return _st.S_ISREG(st.st_mode) and not getattr(st, "st_file_attributes", 0) & 0x400   # REPARSE_POINT
+
+
+_WIN_SINGLE_ARGUMENT = "--single-argument"
+
+
+def _win_browser_cmdline(command, page: str):
+    """(exe, command line) that opens `page` in the browser of `command` (an open-command template), the line being
+    the template itself (stripped of leading and trailing ASCII spaces and tabs; anything else must be ASCII-printable)
+    with its one `%1` replaced by the page's path,
+    never the link. One rule set with the Go client (#3370, tests/fixtures/win_browser_cmdlines.json):
+    - `%1` is a token of its own, bare or as exactly `"%1"`; inside a token (`--url=%1`, `/x:%1`, `"--u=%1"`) it is
+      refused;
+    - `"%1"`: the path goes in as it is; bare: quoted only when it holds a space;
+    - except right after `--single-argument` (case-sensitive, the token immediately before a bare `%1` that ends the
+      line): the path goes in raw, even with a space (Chromium takes the rest of the line verbatim, quotes included:
+      base/command_line.cc; agy's Win11 check). `--single-argument` any other way (another case, not right before
+      `%1`, anything after `%1`, `"%1"`) is refused;
+    - quotes are balanced and only at token boundaries (none glued to a token).
+    Started as a raw command line (CreateProcess with this exe). Refused too (None): an exe that isn't a drive-absolute
+    (no UNC) existing .exe, a non-browser exe (_WIN_BROWSER_REFUSED_EXES), a `%` in the exe, no `%1` or more than
+    one, any other `%` (`%2`, `%*`, `%L`, an environment variable), a control character, a non-ASCII space, a `\\"`,
+    or a page path holding a `"`. Minimal parsing on purpose: only the exe token and the `%1` are looked at."""
+    import ntpath
+    if not isinstance(command, str) or not isinstance(page, str):
+        return None
+    command = command.strip(" \t")                   # only ASCII space and tab around it
+    if (any(not " " <= c <= "~" for c in command)    # ASCII-printable only (B1c): no CR, LF, U+00A0, U+200B, …
+            or re.search(r"[\x00-\x1f\x7f-\x9f]", page) or '"' in page or '\\"' in command or command.count('"') % 2):
+        return None
+    for m in re.finditer(r'"[^"]*"', command):         # a quoted token: a space (or the line's end) on both sides
+        if (m.start() and command[m.start() - 1] != " ") or (m.end() < len(command) and command[m.end()] != " "):
+            return None
+    if command.startswith('"'):
+        end = command.find('"', 1)
+        exe, rest = command[1:end], command[end + 1:]
+    else:
+        exe, _, rest = command.partition(" ")
+        rest = " " + rest if rest else ""
+    if (not re.match(r"[A-Za-z]:\\", exe) or not ntpath.isabs(exe) or not exe.lower().endswith(".exe") or "%" in exe
+            or ntpath.basename(exe).lower() in _WIN_BROWSER_REFUSED_EXES):
+        return None
+    if rest.count("%1") != 1 or rest.count("%") != 1:
+        return None
+    at = rest.index("%1")
+    before, after = rest[:at], rest[at + 2:]
+    if before.endswith(' "') and after[:1] == '"' and after[1:2] in ("", " "):
+        quoted = True
+    elif before.endswith(" ") and after[:1] in ("", " "):
+        quoted = False
+    else:
+        return None                                    # `%1` inside a token
+    if _WIN_SINGLE_ARGUMENT[2:] in rest.lower():
+        if quoted or after or rest.lower().count(_WIN_SINGLE_ARGUMENT[2:]) != 1 \
+                or not before.endswith(" " + _WIN_SINGLE_ARGUMENT + " "):
+            return None
+        arg = page
+    elif quoted or " " not in page:
+        arg = page
+    else:
+        arg = '"' + page + '"'
+    if not _win_regular_file(exe):
+        return None
+    return exe, command[:len(command) - len(rest)] + before + arg + after
+
+
+def _login_redirect_url_write(d: str, url: str):
+    """Windows: the Internet Shortcut of `url` (LOGIN_REDIRECT_URL_SHORTCUT) next to the page, private like it; None
+    for a link that isn't http(s) ASCII without CR, LF or NUL (it could add lines to the shortcut)."""
+    if not _browser_url_ok(url) or not url.isascii() or re.search(r"[\r\n\x00]", url):
+        return None
+    path = os.path.join(d, LOGIN_REDIRECT_URL_FILE)
+    try:
+        fd = pf_create_private(path)
+        with os.fdopen(fd, "wb") as f:
+            f.write(LOGIN_REDIRECT_URL_SHORTCUT.replace("{url}", url).encode("ascii"))
+    except OSError:
+        return None
+    return path
+
+
+def _win_open_path(path: str) -> bool:
+    """explorer.exe <path>, out of any job (review #3309 S-new-2: the Store re-exec's); os.startfile (ShellExecute,
+    the path as one parameter) when explorer.exe can't be started or the path holds a comma (explorer splits there)."""
+    exe = os.path.join(os.environ.get("SystemRoot") or "C:\\Windows", "explorer.exe")
+    if "," not in path and os.path.isfile(exe):
+        import subprocess
+        try:
+            _pf_win_popen_breakaway([exe, path], PF_WIN_CREATE_NO_WINDOW, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+            return True
+        except OSError:
+            pass
+    try:
+        os.startfile(path)
+        return True
+    except (OSError, AttributeError):
+        return False
+
+
+def _browser_open_win(path: str, url: str, have_poll_token: bool = False) -> bool:
+    """Windows (cell01 5ef85ffe / e131e19b): 1. the person's default https browser started directly with the redirect
+    page's path for its `%1` (_win_browser_cmdline), out of any job (the Store re-exec's), so the browser outlives this
+    command; 2. when that doesn't resolve or start: with a poll_token (`have_poll_token`, cell01 04684764) the
+    Internet Shortcut (LOGIN_REDIRECT_URL_SHORTCUT) through explorer.exe, without one (an older server) explorer.exe
+    with the page's path (_win_open_path); 3. the pairing is printed in every case (cmd_login), which also covers an
+    "Open with" dialog we can't see. Each file is checked just before it is handed on (_login_redirect_page_ok)."""
+    if not _login_redirect_page_ok(path):
+        return False
+    resolved = _win_browser_cmdline(_win_default_browser_command(), path)
+    if resolved:
+        import subprocess
+        try:
+            _pf_win_popen_breakaway(resolved[1], PF_WIN_CREATE_NO_WINDOW, executable=resolved[0],
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    close_fds=True)
+            return True
+        except OSError:
+            pass
+    if not have_poll_token:   # cell01 04684764: an older server (no poll_token): the page's path, never the .url
+        return _login_redirect_page_ok(path) and _win_open_path(path)
+    shortcut = _login_redirect_url_write(os.path.dirname(path), url)
+    if shortcut is None or not _login_redirect_page_ok(shortcut, LOGIN_REDIRECT_URL_FILE):
+        return False
+    return _win_open_path(shortcut)
+
+
+def _browser_open(url: str, have_poll_token: bool = False) -> bool:
+    """Open `url` in the person's browser; True when it started. #3353: the URL never goes on any command line. macOS
+    hands it to osascript on stdin (_browser_osascript; when that fails, `open` gets the redirect page). Everywhere
+    else the browser gets the path of a private redirect page (_login_redirect_file), which carries no code: on a
+    Linux desktop xdg-open runs detached, in its own
+    session, with its stdin, stdout and stderr on /dev/null (webbrowser's xdg-open inherits ours, and on Ubuntu 26.04
+    the browser's snap, AppArmor and DRM warnings then land in the terminal and read like a failed sign-in); WSL takes
+    wslview (or explorer.exe); Windows the default browser (_browser_open_win); a person's $BROWSER and the rest
+    Python's webbrowser."""
     if not _browser_url_ok(url):
+        return False
+    mac = pf_mac() and not os.environ.get("BROWSER")
+    if mac and _browser_osascript(url):
+        return True
+    path = _login_redirect_file(url)
+    if path is None:
+        return False
+    if mac:   # osascript failed: the page's path, never another opener with the link (review #3379 B1)
+        return _browser_spawn_detached(["/usr/bin/open", path])
+    if pf_win():
+        return _browser_open_win(path, url, have_poll_token)
+    if _browser_wsl() and not os.environ.get("BROWSER"):
+        import shutil
+        exe = shutil.which("wslview")
+        if exe:
+            return _browser_spawn_detached([exe, path])
+        exe, wslpath = shutil.which("explorer.exe"), shutil.which("wslpath")
+        if exe and wslpath:
+            import subprocess
+            try:
+                win = subprocess.run([wslpath, "-w", path], capture_output=True, text=True, timeout=10,
+                                     check=True, env=_helper_env()).stdout.strip()
+            except Exception:
+                return False
+            return bool(win) and _browser_spawn_detached([exe, win])
         return False
     exe = _xdg_open_path()
     if exe:
-        import subprocess
-        import threading
-        try:
-            p = subprocess.Popen([exe, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
-                                 env=_notify_cmd_env())
-        except OSError:
-            return False
-        threading.Thread(target=p.wait, name="a4sx-xdg-open-reap", daemon=True).start()   # no zombie left behind
-        return True
-    if pf_win():   # review #3309 S-new-2: out of any job (the Store re-exec's), so the browser outlives this command
-        exe = os.path.join(os.environ.get("SystemRoot") or "C:\\Windows", "System32", "rundll32.exe")
-        # review #3309 NIT-B: rundll32 re-parses its command line: a URL with whitespace, `"` or a control character
-        # never goes that way (the old webbrowser path takes it)
-        if os.path.isfile(exe) and not re.search(r'[\s"\x00-\x1f\x7f]', url):
-            import subprocess
-            try:   # the default browser, as the shell's open verb picks it (url.dll's FileProtocolHandler)
-                _pf_win_popen_breakaway([exe, "url.dll,FileProtocolHandler", url], PF_WIN_CREATE_NO_WINDOW,
-                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL, close_fds=True)
-                return True
-            except OSError:
-                pass
+        return _browser_spawn_detached([exe, path])
     import webbrowser
-    return bool(webbrowser.open(url))
+    return bool(webbrowser.open(path))
 
 
 def _pf_win_popen_breakaway(argv: list, flags: int, **kw):
@@ -8838,7 +9297,8 @@ def _qr_lines(text: str) -> list[str]:
     if not exe:
         return []
     try:
-        out = subprocess.run([exe, "-t", "UTF8", "-m", "1", text], capture_output=True, text=True,
+        # #3353: the text on stdin, never on the command line (it can be the whole sign-in link)
+        out = subprocess.run([exe, "-t", "UTF8", "-m", "1"], input=text, capture_output=True, text=True,
                              timeout=5, check=True, env=_helper_env()).stdout
     except Exception:
         return []
@@ -8868,11 +9328,31 @@ def _show_pairing(r: dict, no_browser: str | None, restarted: bool = False) -> N
               flush=True)
 
 
+_CLI_POLL_TOKEN_HEADER = "X-CLI-Poll-Token"
+
+
+def _login_poll_token(r) -> str:
+    """Non-empty poll_token from a /auth/cli/start reply, or '' for an older server."""
+    tok = r.get("poll_token") if isinstance(r, dict) else None
+    return tok if isinstance(tok, str) and tok.strip() else ""
+
+
+def _login_poll(base: str, code: str, poll_token: str, path: str = "/auth/cli/poll", quote_code: bool = False):
+    """Poll /auth/cli/poll: POST with X-CLI-Poll-Token when the server issued one, else legacy GET."""
+    if poll_token:
+        return _http("POST", base, path, body={"code": code}, headers={_CLI_POLL_TOKEN_HEADER: poll_token})
+    # TODO(RELEASE_FLOOR): once legacy GET /auth/cli/poll retires, a start reply missing poll_token
+    # becomes an error instead of falling back to GET.
+    q = _mesh_q(code) if quote_code else code
+    return _http("GET", base, f"{path}?code={q}")
+
+
 def _login_start(base: str, body: dict):
     """POST /auth/cli/start, riding out a deploy (503 warming) or a rate limit (429) — the server says
     how long to wait (Retry-After / details.retry_after_s); we wait at most 30 s per try, 3 tries."""
+    payload = {**(body or {}), "poll_token": True}
     for attempt in range(4):
-        st, r = _http("POST", base, "/auth/cli/start", body=body)
+        st, r = _http("POST", base, "/auth/cli/start", body=payload)
         if st not in (429, 503) or attempt == 3:
             return st, r
         err = (r or {}).get("error") if isinstance(r, dict) else None
@@ -12000,6 +12480,8 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
             host_ok = (self.headers.get("host") or "") in (f"127.0.0.1:{port}", f"localhost:{port}")
             if not host_ok:
                 return self._err(421, "wrong Host")
+            if self.headers.get("origin") is not None:
+                return self._err(403, "origin forbidden")
             if path == "/_a4sx/health":
                 return self._local(200, b'{"ok":true}')
             if self.command == "HEAD" and path == "/api/hello":
@@ -12394,7 +12876,7 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
                     self._gm_slot = False
                     gm_slots.release()
 
-        do_POST = do_GET = do_HEAD = do_PUT = do_DELETE = do_PATCH = _safe
+        do_POST = do_GET = do_HEAD = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _safe
 
     class S(http.server.ThreadingHTTPServer):
         daemon_threads = True
@@ -15765,11 +16247,90 @@ def _cca_send_checks(to, text) -> tuple[str | None, str | None]:
     return None, to
 
 
+_CCA_LAUNCH_OWN_SOCK: dict = {}
+
+
+def _cca_launch_own_socket(hrun: str) -> str:
+    """Cached own mirror-reply socket for a launched cell's `a4sx_mesh send_message`."""
+    sock = _CCA_LAUNCH_OWN_SOCK.get(hrun)
+    if sock and (pf_win() or os.path.exists(sock)):
+        return sock
+    sock = _grok_mesh_own_socket(hrun)
+    _CCA_LAUNCH_OWN_SOCK[hrun] = sock
+    return sock
+
+
+def _cca_launch_ctx() -> dict | None:
+    """When running inside an `a4sx launch` Claude Code cell (not `cell attach`), return its overlay, agent name,
+    runtime dir (verified by IPC_HRUN_MARKER), and redacted diagnose snapshot (if written); else None."""
+    if not (_cell_diag_in_cell() and os.environ.get("A4SX_HARNESS") == "1"):
+        return None
+    ov, name = _cell_diag_overlay_name()
+    if ov is None or name is None or not os.path.isfile(os.path.join(ov, IPC_OVERLAY_MARKER)):
+        return None
+    hrun = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if not (hrun and os.path.isdir(hrun) and os.path.isfile(os.path.join(hrun, IPC_HRUN_MARKER))):
+        hrun = None
+    doc, _, _ = _cell_diag_snapshot()
+    return {"overlay": ov, "name": name, "run": hrun, "doc": doc}
+
+
+def _cca_launch_tool(name: str, args: dict, ctx: dict) -> tuple[str, bool]:
+    """One `a4sx_mesh` tool call inside an `a4sx launch` Claude Code cell (no `cell attach` binding)."""
+    ov, agent, hrun, doc = ctx["overlay"], ctx["name"], ctx["run"], ctx["doc"]
+    lm = (doc.get("launch") if isinstance(doc, dict) else None) or {}
+    meshes = [m for m in ((doc.get("meshes") if isinstance(doc, dict) else None) or []) if isinstance(m, dict)]
+    mid = lm.get("mesh_id")
+    m = next((x for x in meshes if mid and x.get("mesh_id") == mid), meshes[0] if meshes else {})
+    cell = _mesh_clean(lm.get("cell") or agent, 64)
+    mesh = _mesh_clean(lm.get("mesh_name") or mid or m.get("mesh_id") or "", 64)
+    proxy_down = isinstance(lm.get("proxy_exit"), int) or hrun is None
+    mesh_off = doc.get("mesh_off") if isinstance(doc, dict) and isinstance(doc.get("mesh_off"), dict) else None
+    why = (_mesh_clean(mesh_off.get("reason") or "", 200) if mesh_off else "") or None
+    registered = m.get("registered") if isinstance(m.get("registered"), bool) else None
+    if name == "send_message":
+        bad, to = _cca_send_checks(args.get("to"), args.get("text"))
+        if bad is not None:
+            return bad, True
+        if proxy_down:
+            return CCA_TEXT_M_STATUS_DOWN.format(cell=cell, mesh=mesh), True
+        try:
+            sock = _cca_launch_own_socket(hrun)
+        except OSError as e:
+            return GROK_MESH_TEXT_FAILED.format(why=e.__class__.__name__), True
+        text = _grok_mesh_send(ov, hrun, agent, to, args["text"], sock, notices=_grok_mesh_notices_dir())
+        return text, not text.startswith("sent to")
+    if name == "read_message":
+        if proxy_down:
+            return CCA_TEXT_M_STATUS_DOWN.format(cell=cell, mesh=mesh), True
+        return CCA_TEXT_READ_GONE, True
+    if proxy_down:
+        return CCA_TEXT_M_STATUS_DOWN.format(cell=cell, mesh=mesh), name != "status"
+    peers = sorted(_mesh_clean(n, 64) for n in _grok_mesh_peers(ov, hrun) if isinstance(n, str))
+    if name == "status":
+        if why:
+            return CCA_TEXT_ZERO_OFF.format(why=why), True
+        if registered is False:
+            return CCA_TEXT_ZERO_UNREGISTERED.format(mesh=mesh), False
+        return CCA_TEXT_M_STATUS_BOUND.format(cell=cell, mesh=mesh, n=len(peers)), False
+    if peers:
+        return "\n".join(peers), False
+    if why:
+        return CCA_TEXT_ZERO_OFF.format(why=why), False
+    if registered is False:
+        return CCA_TEXT_ZERO_UNREGISTERED.format(mesh=mesh), False
+    return GROK_MESH_TEXT_NONE, False
+
+
 def _cca_tool(name: str, args: dict) -> tuple[str, bool]:
     """One a4sx_mesh tool call, resolved afresh (host, binding, proxy state): (text, isError)."""
     prog = _cca_prog()
     host = _cca_host()
     b = _cca_binding(host) if host is not None else None
+    if b is None:
+        launch = _cca_launch_ctx()
+        if launch is not None:
+            return _cca_launch_tool(name, args, launch)
     if name == "send_message":
         bad, to = _cca_send_checks(args.get("to"), args.get("text"))
         if bad is not None:
@@ -29951,7 +30512,9 @@ def _win_pick_python(run=None) -> str | None:
             r = run(argv)
         except (OSError, subprocess.SubprocessError, ValueError):
             continue
-        lines = (r.stdout or "").split()
+        # agy review (#3404): one value per line; never split on blanks ("C:\\Program Files\\Python312\\python.exe",
+        # a user profile with a space)
+        lines = [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
         if r.returncode != 0 or len(lines) < 2 or _win_py_is_store(lines[0]):
             continue
         try:
@@ -29992,8 +30555,8 @@ def _win_sh_launcher(py: str, script: str) -> bytes:
 def _win_sh_launchers_ensure(bindir: str | None = None) -> list:
     """#2309: for each a4sx.cmd / amdx.cmd of the installer's form, write the sh launcher next to it when it is
     missing or names another Python or file (an older installer wrote none). The paths written."""
-    if not pf_win():
-        return []
+    if not pf_win() or _pf_win_store_family():   # agy review (#3404): never from the Store build: its writes under
+        return []                                  # AppData land in its package folder, where Git Bash never looks
     bindir = bindir or _env("BIN_DIR") or os.path.join(_win_local(), "Programs", CLI_NAME)   # review: old names too
     import ntpath
     if not ntpath.isabs(bindir):   # #2357 review: a relative folder would resolve against a cell's project folder
@@ -30031,6 +30594,10 @@ def _win_launcher_fix(run=None) -> str | None:
     Store one is replaced by _win_pick_python's. The line to print, else None."""
     if not pf_win():
         return None
+    # #3340 batch (owner's Windows PC, cell01 a7713748): on the Store build itself (main's re-exec found no other
+    # Python) a rewrite would land in its package folder, where cmd.exe never looks, and the Store Python would then
+    # read back its own fixed copy and never try again: nothing is written, the person is told to install one
+    store_self = bool(_pf_win_store_family())
     bindir = os.environ.get(ENV_PREFIX + "BIN_DIR") or os.path.join(_win_local(), "Programs", CLI_NAME)
     cmds = [os.path.join(bindir, f"{n}.cmd") for n in dict.fromkeys((CLI_NAME, "amdx"))]
     found = []
@@ -30043,9 +30610,9 @@ def _win_launcher_fix(run=None) -> str | None:
         m = re.match(r'^@"([^"]+)"\s+"([^"]+)"\s+%\*$', line)
         if m and _win_py_is_store(m.group(1)):
             found.append((c, m.group(2)))
-    if not found:
+    if not found and not store_self:
         return None
-    py = _win_pick_python(run)
+    py = None if store_self else _win_pick_python(run)
     if not py:
         return (f"{PROG}: your {CLI_NAME} command runs the Microsoft Store build of Python, which Claude Code can't "
                 "work with. Install another one (winget install Python.Python.3.12), open a new terminal, and run "
@@ -31117,11 +31684,18 @@ def _claude_host_arch() -> str | None:
     return {"amd64": "x64", "x86_64": "x64", "x64": "x64", "arm64": "arm64", "aarch64": "arm64"}.get(m)
 
 
+def _claude_test_isolated() -> bool:
+    """True under pytest Claude isolation (PYTEST_CLAUDE_ISOLATED=1 or A4SX_TEST_NO_ANCESTOR_CLAUDE=1):
+    never walk up to a host ancestor `claude` or scan fixed host installer directories."""
+    return (os.environ.get("PYTEST_CLAUDE_ISOLATED") == "1"
+            or os.environ.get("A4SX_TEST_NO_ANCESTOR_CLAUDE") == "1")
+
+
 def _claude_path_dirs() -> list[str]:
     """The PATH directories `claude` is looked up in: absolute entries only (never the current directory, an empty
     entry or a relative one, which Windows and an empty PATH entry would otherwise search). On macOS/Linux
     ~/.local/bin comes first, as in the PATH a launch gives the harness (so its native install beats an npm one)."""
-    dirs = [] if pf_win() else [os.path.expanduser("~/.local/bin")]
+    dirs = [] if (pf_win() or _claude_test_isolated()) else [os.path.expanduser("~/.local/bin")]
     dirs += os.environ.get("PATH", "").split(os.pathsep)
     out: list[str] = []
     for d in dirs:
@@ -31161,7 +31735,7 @@ def _claude_on_path() -> str | None:
     # folder there, and an extension update removes that folder): its newest installed copy, looked up again at every
     # start (a host started from VS Code's terminal and one from a plain terminal then run the same claude)
     newest = next((x for x in _claude_vscode_paths(os.environ.get("USERPROFILE") or os.path.expanduser("~"))
-                   if _claude_runnable(x)), None) if pf_win() else None
+                   if _claude_runnable(x)), None) if (pf_win() and not _claude_test_isolated()) else None
     return newest or ext
 
 
@@ -31285,9 +31859,10 @@ def _claude_resolve(cfg: dict | None) -> tuple[str | None, str | None]:
     hit = _claude_on_path()
     if hit:
         return hit, None
-    for p in _claude_known_paths():
-        if _claude_runnable(p):
-            return p, None
+    if not _claude_test_isolated():
+        for p in _claude_known_paths():
+            if _claude_runnable(p):
+                return p, None
     return None, _harness_missing_text("claude-code")
 
 
@@ -34100,6 +34675,56 @@ def _vscode_profile_globs() -> list[str]:
             for root in _vscode_user_data_roots() for depth in (1, 2)]
 
 
+def _go_install_protected_paths() -> tuple[list[str], list[str]]:
+    """M8 twin: the Go CLI/ipc-proxy install dirs, bin links, and Go plugin dirs that a launched cell must not edit
+    or replace (write-deny only: binaries hold no secrets and sandboxed cells still run `a4sx cell diagnose`)."""
+    dirs: list[str] = []
+    files: list[str] = []
+
+    def _add_dir(p: str | None) -> None:
+        if p and p not in dirs:
+            dirs.append(p)
+
+    def _add_file(p: str | None) -> None:
+        if p and p not in files:
+            files.append(p)
+
+    def _is_abs(p: str) -> bool:
+        if pf_win():
+            import ntpath
+            return ntpath.isabs(p) or os.path.isabs(p)
+        return os.path.isabs(p)
+
+    home = os.path.expanduser("~")
+    if pf_win():
+        # Whole Programs\a4sx tree (covers native\a4sx.exe, a4sx-ipc-proxy.exe, launchers, etc.)
+        _add_dir(os.path.join(_win_local(), "Programs", "a4sx"))
+        _add_dir(os.path.join(_win_local(), "Programs", CLI_NAME))
+        # S1: A4SX_BIN_DIR may be a shared folder on PATH; deny only our binary names inside it (matching POSIX)
+        bin_env = _env("BIN_DIR")
+        if bin_env and _is_abs(bin_env):
+            for name in ("a4sx", "a4sx.exe", "a4sx.cmd", "amdx", "amdx.cmd", "a4sx-ipc-proxy", "a4sx-ipc-proxy.exe"):
+                _add_file(os.path.join(bin_env, name))
+    else:
+        xdg_data = os.environ.get("XDG_DATA_HOME") or ""
+        if xdg_data and os.path.isabs(xdg_data):
+            _add_dir(os.path.join(xdg_data, "a4sx", "app"))
+        _add_dir(os.path.join(home, ".local", "share", "a4sx", "app"))
+        for bdir in _uninstall_bin_dirs():
+            for name in sorted({CLI_NAME, "a4sx", "amdx", "a4sx-ipc-proxy"}):
+                _add_file(os.path.join(bdir, name))
+        _add_file(MESH_UID_SUDO_CMD)
+
+    ipc_bin = os.environ.get(IPC_BIN_ENV, "").strip()
+    if ipc_bin and _is_abs(ipc_bin):
+        _add_file(ipc_bin)
+
+    _add_dir(_cc_plugin_dir())
+    _add_dir(os.path.join(home, ".gemini", "config", "plugins", "a4sx-mesh"))
+    _add_dir(os.path.join(home, ".gemini", "antigravity", "plugins", "a4sx-mesh"))
+    return dirs, files
+
+
 def _ipc_protected_paths(overlay: str, name: str, island: str, config_path: str | None,
                          cwd: str | None) -> tuple[list[str], list[str]]:
     """What the agent must not write (sandbox denyWrite + Edit deny), as (dirs, files):
@@ -34149,6 +34774,9 @@ def _ipc_protected_paths(overlay: str, name: str, island: str, config_path: str 
         files.append(_cell_consent_path())
     files.append(_agent_host_token_path())   # #2143: the agent host's token file, by name too (its dir is above)
     files += extra_files
+    go_dirs, go_files = _go_install_protected_paths()
+    dirs += [d for d in go_dirs if d not in dirs]
+    files += [f for f in go_files if f not in files]
     return dirs, files
 
 
@@ -34907,6 +35535,9 @@ def _a4sx_bash_deny(subs=A4SX_BASH_DENY_SUBS) -> list:
     for cli in sorted({CLI_NAME, "a4sx", "amdx"}):
         for sub in subs:
             deny += [f"Bash({cli} {sub}:*)", f"Bash(python3 *{cli}.py {sub}*)", f"Bash(python *{cli}.py {sub}*)"]
+    for go_bin in ("a4sx.exe", "a4sx-ipc-proxy", "a4sx-ipc-proxy.exe"):
+        for sub in subs:
+            deny += [f"Bash({go_bin} {sub}:*)", f"Bash(*{go_bin} {sub}*)"]
     for ps in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):   # after the above: their order stays
         for sub in subs:
             deny.append(f"Bash({ps} *{DEPLOY_LAUNCHER_FILE} {sub}*)")
@@ -41443,7 +42074,7 @@ def _bin_cleanup(exe: str | None = None) -> None:
 # `python3 tools/stamp_ipc_proxy_sha.py`. The sibling sits next to this file's realpath (or, when that dir
 # is not writable, in the user cache as ipc_proxy-<sha>.py) and is fetched on first use, so a CLI that was
 # updated by an older `update` (which replaced amdx.py only) still works.
-IPC_PROXY_SHA = "7422c440ab1cbdb7f2b41cc03db714752f78686995a86488d208ea27e96d8f8f"
+IPC_PROXY_SHA = "850df8f48c2f382d81de1eff7e041fe6e28e2f30b1631e992f41509bd873055f"
 IPC_PROXY_FILE = "ipc_proxy.py"
 IPC_PROXY_PATH = f"/cli/{IPC_PROXY_FILE}"
 #: The pin line. `update` reads the NEW build's pin with it, and tools/stamp_ipc_proxy_sha.py writes it.
@@ -47856,13 +48487,29 @@ def _same_base(x, y) -> bool:
 
 def _signin_base() -> str:
     """The server the stored sign-in (SESSION_FILE) was issued by: the base `login` saved next to it in amdx.json.
-    A sign-in with no (readable) amdx.json is taken as the apex's, never as whatever base is in effect now."""
-    try:   # #2178: a regular file only, never waiting on a FIFO planted there
-        d = json.loads(_read_regular_text(LIB_FILE, 1 << 20))
-    except (OSError, ValueError):
+    A sign-in with no amdx.json (or a non-regular file like a FIFO) is taken as the apex's, never as whatever base
+    is in effect now; a broken, unreadable, or invalid amdx.json is refused cleanly (#3357 S1)."""
+    fix = BASE_TEXT_SAVED_FIX_LOGIN.format(prog=PROG, default=DEFAULT_BASE)
+    try:   # #2178 / #3354: a regular file only, never waiting on a FIFO planted there
+        raw = _read_regular_text(LIB_FILE, 1 << 20, encoding="utf-8-sig")
+    except FileNotFoundError:
         return _norm_base(DEFAULT_BASE)
-    return _norm_base((d.get("base") if isinstance(d, dict) else None) or DEFAULT_BASE, LIB_FILE,
-                      BASE_TEXT_SAVED_FIX_LOGIN.format(prog=PROG, default=DEFAULT_BASE))
+    except UnicodeDecodeError:
+        sys.exit(f"{PROG}: " + LIB_TEXT_BROKEN.format(path=_tilde(LIB_FILE), fix=fix))
+    except OSError as e:
+        if _not_regular(e):
+            return _norm_base(DEFAULT_BASE)
+        sys.exit(f"{PROG}: " + LIB_TEXT_BROKEN.format(path=_tilde(LIB_FILE), fix=fix))
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        sys.exit(f"{PROG}: " + LIB_TEXT_BROKEN.format(path=_tilde(LIB_FILE), fix=fix))
+    if not isinstance(d, dict):
+        sys.exit(f"{PROG}: " + LIB_TEXT_BROKEN.format(path=_tilde(LIB_FILE), fix=fix))
+    base = d.get("base")
+    if base is not None and not isinstance(base, str):
+        sys.exit(f"{PROG}: " + LIB_TEXT_BROKEN.format(path=_tilde(LIB_FILE), fix=fix))
+    return _norm_base(base or DEFAULT_BASE, LIB_FILE, fix)
 
 
 def _mesh_session() -> str:
@@ -47896,7 +48543,11 @@ def _mesh_env_session_note(var: str) -> None:
     goes to is a likely mix-up: say so once per process (on stderr; the call goes on)."""
     if _MESH_ENV_NOTE_SHOWN or not os.path.isfile(LIB_FILE):
         return
-    stored, cur = _signin_base(), _mesh_reg_base()
+    try:
+        stored = _signin_base()
+    except SystemExit:
+        return
+    cur = _mesh_reg_base()
     if _same_base(stored, cur):
         return
     _MESH_ENV_NOTE_SHOWN.append(True)
@@ -48046,9 +48697,11 @@ def _mesh_open_url(url: str, no_browser: bool) -> bool:
         try:
             if _browser_url_ok(url) and _browser_open(url):
                 _MESH_LAST_NOT_OPENED[0] = ""
+                _login_redirect_cleanup_later()   # review #3379 S1: never left behind
                 return True
         except Exception:
             pass
+        _login_redirect_cleanup()                 # a page made for a browser that didn't start
         why = MESH_TEXT_BROWSER_DIDNT_START
     _MESH_LAST_NOT_OPENED[0] = why
     return False
@@ -52020,23 +52673,69 @@ def _cell_diag_mesh_off(name: str) -> dict | None:
     return found
 
 
-def _cell_diag_store_python() -> str | None:
-    """6a27f2b1 (D2): Windows: the Store refusal's full text (CCA_TEXT_STORE_PY), with that Python's path, when the
-    plugin was last installed for a Store build of Python or a Store Python left a4sx files in its package folder
-    (the watch, run by it, could only point here). Else None."""
+def _cell_diag_store_python(name: str | None = None, runtime: str | None = None) -> str | None:
+    """6a27f2b1 (D2), #3340: Windows: the Store refusal's full text (CCA_TEXT_STORE_PY), with that Python's path,
+    only when the diagnosed cell itself runs on a Store build of Python: its live attach proxy's or launch
+    supervisor's Python; else `runtime`, the Python recorded for it (the launcher's own sys.executable when the
+    launcher writes its snapshot, or the path that snapshot recorded when `cell diagnose` reads it); else, for a cell
+    bound to a Claude Code session (claude-attach), the Python the plugin was installed for (its hooks, watch and mcp
+    run on it). Never the Python of the a4sx that runs diagnose, never the plugin's for a cell that isn't attached,
+    and never a Store Python's leftover package folder (it stays after the state was copied over)."""
     if not pf_win():
         return None
+
+    def _say(exe: str) -> str | None:
+        return CCA_TEXT_STORE_PY.format(exe=exe, domain=PUBLIC_DOMAIN) if _win_py_is_store(exe) else None
     try:
-        rec = _cell_attach_read_json(os.path.join(_cc_plugin_dir(), CC_PLUGIN_INSTALL_FILE)) or {}
-        py = rec.get("python") if isinstance(rec.get("python"), str) else ""
-        if py and _win_py_is_store(py):
-            return CCA_TEXT_STORE_PY.format(exe=py, domain=PUBLIC_DOMAIN)
-        dirs = _pf_win_store_state_dirs()
+        def _exe_of(pid) -> str | None:
+            if not isinstance(pid, int) or pid <= 4:
+                return None
+            f = _proc_facts(pid)
+            argv = (f or {}).get("argv") if isinstance(f, dict) else None
+            return argv[0] if isinstance(argv, list) and argv and isinstance(argv[0], str) else None
+
+        attached, rows = False, []
+        if isinstance(name, str) and name:
+            # 1a. Live attached-cell proxy for `name`
+            try:
+                rows = [c for c in _mesh_cells_list(write=False).get("cells") or []
+                        if c.get("name") == name and isinstance(c.get("instance_id"), str)]
+            except (OSError, ConfigError, SystemExit, ValueError):
+                rows = []
+            for c in rows:
+                st = _cca_proxy_state(c["instance_id"])
+                if st:
+                    exe = _exe_of(st.get("pid"))
+                    if exe:
+                        return _say(exe)
+            # 1b. Live launched-cell supervisor for `name` (launch-<island>.json)
+            sdir = _ipc_state_dir(name)
+            try:
+                lfiles = sorted(fn for fn in os.listdir(sdir) if fn.startswith("launch-") and fn.endswith(".json"))
+            except OSError:
+                lfiles = []
+            for fn in lfiles:
+                d = _cell_attach_read_json(os.path.join(sdir, fn))
+                exe = _exe_of((d or {}).get("pid"))
+                if exe:
+                    return _say(exe)
+        # 2. The Python recorded for the cell (its launcher's)
+        if isinstance(runtime, str) and runtime:
+            return _say(runtime)
+        if rows:
+            try:   # claude-attach bound: a Claude Code session's binding names one of its instance ids (read only)
+                bound = {b["instance_id"] for b in _cca_bindings(_cca_root())["sessions"].values()}
+            except Exception:   # noqa: BLE001 — no bindings to be read: not attached
+                bound = set()
+            attached = any(c["instance_id"] in bound for c in rows)
+        # 3. An attached cell: the plugin's configured Python (`a4sx-install.json`)
+        if attached:
+            rec = _cell_attach_read_json(os.path.join(_cc_plugin_dir(), CC_PLUGIN_INSTALL_FILE)) or {}
+            py = rec.get("python") if isinstance(rec.get("python"), str) else ""
+            if py:
+                return _say(py)
     except Exception:   # noqa: BLE001 — a hint only
         return None
-    if dirs:
-        pkg = dirs[0].split(os.sep + "LocalCache")[0]
-        return CCA_TEXT_STORE_PY.format(exe=pkg, domain=PUBLIC_DOMAIN)
     return None
 
 
@@ -52150,15 +52849,17 @@ def _cell_diag_tool_answers(v) -> dict | None:
     return {"n": v["n"], "day": v["day"]}
 
 
-def _cell_diag_collect(name: str, launch: dict | None = None, log: dict | None = None) -> dict:
+def _cell_diag_collect(name: str, launch: dict | None = None, log: dict | None = None,
+                      runtime: str | None = None) -> dict:
     """The diagnosis of the cell `name` on this host, redacted (see the block comment): from its 0700 key dirs and
-    its proxy.log (`log`: the launcher's incremental scan; else the log's tail). `launch`: what the launcher knows."""
+    its proxy.log (`log`: the launcher's incremental scan; else the log's tail). `launch`: what the launcher knows.
+    `runtime`: the Python the cell runs on, when known (the launcher's own, or the one its snapshot recorded)."""
     if log is None:
         log = _cell_diag_log_tail(os.path.join(_ipc_state_dir(name), "proxy.log"))
     mesh_off = _cell_diag_mesh_off(name)   # 4f949c68: why its mesh mode is off, from the proxy's own log
     down = None if mesh_off else _cell_diag_attach_down(name)
     notices = [{"at": r.get("at"), "text": r["text"]} for r in _cca_notices_kept(name)]   # #3309 S6: this cell's
-    store = _cell_diag_store_python()
+    store = _cell_diag_store_python(name, runtime)
     meshes = []
     for mid, pv, dv in _cell_diag_key_docs(name):
         rows = []
@@ -52235,7 +52936,9 @@ def _cell_diag_collect(name: str, launch: dict | None = None, log: dict | None =
             "launch": keep, "meshes": meshes, "rules": log.get("rules"), "errors": errors,
             "python": _python_facts(),   # plan A: the Python of the lane (the launcher's: proxy and poller inherit it)
             **({"mesh_off": mesh_off} if mesh_off else {}), **({"proxy_down": down} if down else {}),
-            **({"notices": notices} if notices else {}), **({"store_python": store} if store else {})}
+            **({"notices": notices} if notices else {}), **({"store_python": store} if store else {}),
+            # #3340: the cell's Python as its launcher recorded it (home as ~); `cell diagnose` reads it back
+            **({"runtime": _tilde(runtime)} if isinstance(runtime, str) and runtime else {})}
 
 
 def _cell_diag_tick(overlay: str, name: str, launch: dict, holder: dict, then=None):
@@ -52271,7 +52974,7 @@ def _cell_diag_tick(overlay: str, name: str, launch: dict, holder: dict, then=No
             meta = dict(launch)
             if proxy is not None and proxy.poll() is not None:
                 meta["proxy_exit"] = proxy.returncode
-            doc = _cell_diag_collect(name, meta, st["log"])
+            doc = _cell_diag_collect(name, meta, st["log"], runtime=sys.executable)   # the launcher: the cell's Python
             body = {k: v for k, v in doc.items() if k != "at"}
             # #2160 review: also as a heartbeat, so a quiet healthy cell is never read as "its launcher stopped"
             if body != st["last"] or st["wrote"] is None or now - st["wrote"] >= CELL_DIAG_HEARTBEAT_S:
@@ -52563,7 +53266,9 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
         if isinstance(r, dict) and isinstance(r.get("text"), str):
             out.append((f"{_mesh_show(r.get('at'), 24)} " if r.get("at") else "") + _mesh_show(r["text"], 4096))
     if isinstance(doc.get("store_python"), str):   # 6a27f2b1 (D2): the Store refusal the watch shortened
-        out.append(doc["store_python"])
+        # #3359 N1: the path in it is cell-supplied (the snapshot's `runtime`): escaped, and as ONE line (the text has
+        # no line break of its own; _mesh_show keeps LF and TAB, so a crafted path could forge a report line)
+        out.append(_mesh_show(doc["store_python"], 4096).replace("\n", "⟦U+000A⟧").replace("\t", "⟦U+0009⟧"))
     if off:
         pass
     elif isinstance(doc.get("proxy_down"), dict):   # an attached cell's proxy that ended: its own last word
@@ -52841,7 +53546,9 @@ def cmd_cell_diagnose(a) -> int:
         sat = _mesh_parse_ts(snap.get("at")) if isinstance(snap, dict) else None
         if sat and abs(time.time() - sat) <= CELL_DIAG_STALE_S:   # what the running launch knew; never an old one's
             launch = snap.get("launch")
-        doc = _cell_diag_collect(name, launch if isinstance(launch, dict) else None)
+        rt = snap.get("runtime") if isinstance(snap, dict) else None   # the Python its launch recorded (any age)
+        doc = _cell_diag_collect(name, launch if isinstance(launch, dict) else None,
+                                 runtime=rt if isinstance(rt, str) and rt else None)
     age = None
     at = _mesh_parse_ts(doc.get("at"))
     if in_cell and at:
@@ -54021,6 +54728,7 @@ def _mesh_store_key(path: str, token: str, meta: dict, base_dir: str) -> None:
 
 def _mesh_device_login(base: str, body: dict, no_browser: bool, what: str = "mesh pairing",
                        again: str | None = None) -> dict:
+    _login_redirect_sweep()   # #3353: a killed run's redirect pages
     st, r = _login_start(base, body)
     if st == 400 or (st != 200 and _server_error(r)[0] in ("bad_token_type", "bad_scope", "scope_not_offered")):
         sys.exit(f"{PROG}: this server can't pair mesh sessions yet ({_mesh_clean(_server_error(r)[0] or st, 40)}); "
@@ -54029,34 +54737,42 @@ def _mesh_device_login(base: str, body: dict, no_browser: bool, what: str = "mes
             or not isinstance(r.get("login_url"), str):
         _mesh_err(st, r, "mesh pairing start")
         sys.exit(f"{PROG}: nothing was stored")
-    why = _no_browser_reason(force=no_browser)
-    opened = False
-    if why is None:
-        try:
-            opened = _browser_url_ok(r["login_url"]) and _browser_open(r["login_url"])
-        except Exception:
-            opened = False
-    link = r.get("login_url") if opened or why is None else (r.get("short_url") or r.get("login_url"))
-    print(f"\nApprove this {what} in your browser, signed in to {BRAND_NAME}:\n\n  {_mesh_clean(link, 512)}\n")
-    if r.get("user_code"):
-        print(f"On the approval page, confirm this code matches:\n\n      {_mesh_clean(r['user_code'], 32)}\n",
-              flush=True)
-    print("waiting for you to approve it in the browser...", flush=True)
-    deadline = time.time() + int(r.get("expires_in", 600) or 600)
+    poll_token = _login_poll_token(r)
+    restore = _login_signals_raise()
     try:
-        while time.time() < deadline:
-            st, pr = _http("GET", base, f"{MESH_PAIR_POLL}?code={_mesh_q(r['code'])}")
-            if st == 200 and isinstance(pr, dict) and (pr.get("token") or pr.get("session")):
-                return pr
-            if _mesh_cell_first(st, pr):
-                sys.exit(f"{PROG}: {MESH_TEXT_CELL_FIRST.format(prog=PROG)} Nothing was stored")
-            if st == 404:
-                break
-            time.sleep(2)
-    except KeyboardInterrupt:
-        sys.exit(f"\n{'pairing' if what == 'mesh pairing' else what} cancelled; nothing was stored")
-    sys.exit(f"{PROG}: the {'pairing' if what == 'mesh pairing' else what} expired before it was approved; run "
-             f"`{again or PROG + ' mesh pair'}` again")
+        why = _no_browser_reason(force=no_browser)
+        opened = False
+        if why is None:
+            try:
+                opened = _browser_url_ok(r["login_url"]) and _browser_open(
+                    r["login_url"], have_poll_token=bool(poll_token)
+                )
+            except Exception:
+                opened = False
+        link = r.get("login_url") if opened or why is None else (r.get("short_url") or r.get("login_url"))
+        print(f"\nApprove this {what} in your browser, signed in to {BRAND_NAME}:\n\n  {_mesh_clean(link, 512)}\n")
+        if r.get("user_code"):
+            print(f"On the approval page, confirm this code matches:\n\n      {_mesh_clean(r['user_code'], 32)}\n",
+                  flush=True)
+        print("waiting for you to approve it in the browser...", flush=True)
+        deadline = time.time() + int(r.get("expires_in", 600) or 600)
+        try:
+            while time.time() < deadline:
+                st, pr = _login_poll(base, r["code"], poll_token, path=MESH_PAIR_POLL, quote_code=True)
+                if st == 200 and isinstance(pr, dict) and (pr.get("token") or pr.get("session")):
+                    return pr
+                if _mesh_cell_first(st, pr):
+                    sys.exit(f"{PROG}: {MESH_TEXT_CELL_FIRST.format(prog=PROG)} Nothing was stored")
+                if st == 404:
+                    break
+                time.sleep(2)
+        except KeyboardInterrupt:
+            sys.exit(f"\n{'pairing' if what == 'mesh pairing' else what} cancelled; nothing was stored")
+        sys.exit(f"{PROG}: the {'pairing' if what == 'mesh pairing' else what} expired before it was approved; run "
+                 f"`{again or PROG + ' mesh pair'}` again")
+    finally:
+        _login_redirect_cleanup()   # #3353: the redirect page goes when the pairing ends, however it ends
+        restore()
 
 
 def _mesh_revoke_quiet(base: str, key: str) -> None:
@@ -59194,10 +59910,23 @@ class _MeshCellsLock:
             p = _mesh_cells_list_path() + ".lock"
             os.makedirs(_state_home(), exist_ok=True)
             _ipc_secure_dir(os.path.dirname(p), _state_home())
-            try:
-                self.fd = pf_create_private(p)
-            except FileExistsError:
-                self.fd = os.open(p, os.O_RDWR | PF_O_NOFOLLOW | PF_O_BINARY)
+            deadline = time.monotonic() + 2.0
+            while True:
+                try:
+                    self.fd = pf_create_private(p, share=True)
+                    break
+                except FileExistsError:
+                    try:
+                        self.fd = os.open(p, os.O_RDWR | PF_O_NOFOLLOW | PF_O_BINARY)
+                        break
+                    except PermissionError as e:
+                        # #3354 / #3357 S2 (Windows): CPython os.open reports ERROR_SHARING_VIOLATION (32) as
+                        # PermissionError(errno.EACCES) with winerror=None. Retry briefly, capped at 2s.
+                        we = getattr(e, "winerror", None)
+                        busy = pf_win() and (we == 32 or (we is None and e.errno == _pf_errno.EACCES))
+                        if not busy or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.05)
             try:
                 pf_lock(self.fd)
             except BaseException:
@@ -61267,6 +61996,8 @@ def _cc_plugin_ancestor_claude() -> str | None:
     claude is on PATH: the desktop app runs its own copy (macOS: ~/Library/Application Support/Claude/claude-code/
     <version>/…/claude.app/Contents/MacOS/claude). Only an absolute path to a regular file named claude / claude.exe,
     read while that very process (pid and start) still runs; else None."""
+    if _claude_test_isolated():
+        return None
     host = _cca_host()
     if not host:
         return None
@@ -83543,7 +84274,9 @@ def _win_store_alternative(run=None) -> str | None:
             r = run(exe)
         except (OSError, subprocess.SubprocessError, ValueError):
             continue
-        lines = (r.stdout or "").split()
+        # agy review (#3404): one value per line; never split on blanks ("C:\\Program Files\\Python312\\python.exe",
+        # a user profile with a space)
+        lines = [x.strip() for x in (r.stdout or "").splitlines() if x.strip()]
         if r.returncode != 0 or len(lines) < 3 or _win_py_is_store(lines[0]):
             continue
         try:

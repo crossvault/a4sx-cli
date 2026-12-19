@@ -250,13 +250,14 @@ def pf_mkdir_private(path):
     _pf_win_create_dir(path)
 
 
-def pf_create_private(path):
+def pf_create_private(path, share=False):
     """Create `path` exclusively for writing and return its fd (FileExistsError if it exists). POSIX: O_EXCL,
     O_NOFOLLOW, mode 0600. Windows: CreateFileW(CREATE_NEW) with the private DACL in its security
-    descriptor: no byte of it ever exists under a wider ACL."""
+    descriptor: no byte of it ever exists under a wider ACL. `share`: allow concurrent openers on Windows
+    (FILE_SHARE_READ | FILE_SHARE_WRITE), needed for lock files."""
     if not pf_win():
         return _pf_os.open(path, _pf_os.O_WRONLY | _pf_os.O_CREAT | _pf_os.O_EXCL | PF_O_NOFOLLOW, 0o600)
-    return _pf_win_create_file(path)
+    return _pf_win_create_file(path, share=True) if share else _pf_win_create_file(path)
 
 
 def pf_write_private(path, data):
@@ -943,13 +944,14 @@ def _pf_win_create_dir(path):
     _pf_win_with_sa(_pf_win_private_sddl(True), mk)
 
 
-def _pf_win_create_file(path):
+def _pf_win_create_file(path, share=False):
     import msvcrt
     W = _pf_w32()
+    share_mode = (0x1 | 0x2) if share else 0   # #3354: FILE_SHARE_READ | FILE_SHARE_WRITE for lock files
 
     def mk(sa):
-        # GENERIC_WRITE, no sharing, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT
-        h = W["k32"].CreateFileW(str(path), 0x40000000, 0, sa, 1, 0x80 | 0x200000, None)
+        # GENERIC_WRITE, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT
+        h = W["k32"].CreateFileW(str(path), 0x40000000, share_mode, sa, 1, 0x80 | 0x200000, None)
         if h is None or h == W["w"].HANDLE(-1).value:
             code = W["ctypes"].get_last_error()
             if code in (80, 183):                                          # ERROR_FILE_EXISTS / ALREADY_EXISTS
@@ -2235,18 +2237,18 @@ def _wp_flush(h, deadline=None):
 
 
 def _wp_close(h, connected=True, flush=False):
-    """End a server instance. DisconnectNamedPipe DISCARDS what the client hasn't read yet (Microsoft: a server
-    flushes first), so an instance that wrote a reply (`flush`) is flushed first, bounded (_wp_flush), then
-    disconnected and closed anyway. Rule: every WinPipeServer user that writes a reply closes through here with
-    flush=True (WinPipeConn.close does it for anything sent with sendall)."""
+    """End a server instance without calling DisconnectNamedPipe (#3340): WinPipeServer never reuses a handle, and
+    DisconnectNamedPipe forces a reading client's ReadFile to fail with ERROR_PIPE_NOT_CONNECTED (233, which
+    libuv/Bun maps to EPIPE on read) instead of ERROR_BROKEN_PIPE (109, clean UV_EOF), and also discards unread
+    server-to-client bytes. An instance that wrote a reply (`flush`) still flushes first (bounded by _wp_flush)
+    before CloseHandle. Rule: every WinPipeServer user that writes a reply closes through here with flush=True
+    (WinPipeConn.close does it for anything sent with sendall)."""
     A = _win_pipe_api()
-    if connected:
-        if flush:
-            try:
-                _wp_flush(h)
-            except Exception:
-                pass
-        A["DisconnectNamedPipe"](h)
+    if connected and flush:
+        try:
+            _wp_flush(h)
+        except Exception:
+            pass
     A["CloseHandle"](h)
 
 
@@ -17077,46 +17079,57 @@ def mesh_ed25519_pure():
     return mesh_ed25519_pure_reason() is not None
 
 
-def _openssl(args, data=None, timeout=15, in_dir=None):
-    """Run the system openssl. Data goes in through a memfd (never argv, never a file on disk). Windows and macOS
-    have no memfd: there `{in}` is a private temp file in `in_dir` (the caller's private dir), removed again when
-    openssl is done. Not stdin: OpenSSL 3's Ed25519 `pkeyutl -rawin` is one-shot and must know the input's size,
-    which a pipe has not ("unable to determine file size for oneshot operation")."""
-    if pf_win() or pf_mac():
-        tmp = None
+def _openssl_tempfile(args, data, timeout, in_dir):
+    tmp = None
+    try:
+        argv = [openssl_exe()] + list(args)
+        if data is not None and any("{in}" in a for a in args):
+            if not in_dir:
+                raise MeshError("openssl", "openssl input needs a private dir")
+            path = os.path.join(in_dir, f".in.{os.getpid()}.{secrets.token_hex(8)}.tmp")
+            fd = pf_create_private(path)            # exclusive, owner-only from the moment it exists
+            tmp = path                              # ours from here on: removed in `finally`
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            argv = [a.replace("{in}", tmp) for a in argv]
+            data = None
         try:
-            argv = [openssl_exe()] + list(args)
-            if data is not None and any("{in}" in a for a in args):
-                if not in_dir:
-                    raise MeshError("openssl", "openssl input needs a private dir on Windows and macOS")
-                path = os.path.join(in_dir, f".in.{os.getpid()}.{secrets.token_hex(8)}.tmp")
-                fd = pf_create_private(path)            # exclusive, owner-only from the moment it exists
-                tmp = path                              # ours from here on: removed in `finally`
-                with os.fdopen(fd, "wb") as f:
-                    f.write(data)
-                argv = [a.replace("{in}", tmp) for a in argv]
-                data = None
+            r = subprocess.run(argv, capture_output=True, timeout=timeout,
+                               input=data if data is not None else b"")
+        except (OSError, subprocess.SubprocessError) as e:
+            raise MeshError("openssl", f"openssl did not run ({e.__class__.__name__})") from None
+    except OSError as e:
+        raise MeshError("openssl", f"openssl input could not be written ({e.__class__.__name__})") from None
+    finally:
+        if tmp is not None:
             try:
-                r = subprocess.run(argv, capture_output=True, timeout=timeout,
-                                   input=data if data is not None else b"")
-            except (OSError, subprocess.SubprocessError) as e:
-                raise MeshError("openssl", f"openssl did not run ({e.__class__.__name__})") from None
-        except OSError as e:
-            raise MeshError("openssl", f"openssl input could not be written ({e.__class__.__name__})") from None
-        finally:
-            if tmp is not None:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-        if r.returncode != 0:
-            raise MeshError("openssl", "openssl failed: " + r.stderr.decode("utf-8", "replace").strip()[:200])
-        return r.stdout
+                os.unlink(tmp)
+            except OSError:
+                pass
+    if r.returncode != 0:
+        raise MeshError("openssl", "openssl failed: " + r.stderr.decode("utf-8", "replace").strip()[:200])
+    return r.stdout
+
+
+def _openssl(args, data=None, timeout=15, in_dir=None):
+    """Run the system openssl. Data goes in through a memfd (never argv, never a file on disk). Windows, macOS,
+    and Linux Python/kernel builds without memfd_create fall back to a private temp file in `in_dir` (the caller's
+    private dir), removed again when openssl is done. Not stdin: OpenSSL 3's Ed25519 `pkeyutl -rawin` is one-shot
+    and must know the input's size, which a pipe has not ("unable to determine file size for oneshot operation")."""
+    if pf_win() or pf_mac():
+        return _openssl_tempfile(args, data, timeout, in_dir)
     fds, argv = (), ["openssl"] + list(args)
     fd = None
+    if data is not None:
+        memfd_create = getattr(os, "memfd_create", None)
+        if memfd_create is None:
+            return _openssl_tempfile(args, data, timeout, in_dir)
+        try:
+            fd = memfd_create("a4sx-mesh", 0)
+        except OSError:
+            return _openssl_tempfile(args, data, timeout, in_dir)
     try:
-        if data is not None:
-            fd = os.memfd_create("a4sx-mesh", 0)
+        if fd is not None:
             os.write(fd, data)
             os.lseek(fd, 0, 0)
             argv = [a.replace("{in}", f"/proc/self/fd/{fd}") for a in argv]
@@ -28131,6 +28144,10 @@ def attach_prune(d):
         os.close(fd)
 
 
+# #3332: runs between a watch leaving the endpoint and its control line (tests force a delivery there).
+_ATTACH_WATCH_END_HOOK = lambda: None
+
+
 class AttachWatcher:
     """One `cc-plugin watch` connection: its session, its claude process and the socket its lines go to."""
 
@@ -28139,12 +28156,29 @@ class AttachWatcher:
         self.origin = origin   # cell01 64cb0158: "plugin" (the plugin's monitor) | "manual" (a Monitor) | "unknown"
         self.lock = threading.Lock()
         self.closed = False
+        self.leaving = False   # #3332: the watch is ending: no more messages, only its control line
         self.t = time.monotonic()
 
     def send(self, data):
         """(written, any byte went out): True only once sendall-equivalent returned for every byte."""
+        return self._write(data, ctl=False)
+
+    def send_ctl(self, data):
+        """Write an a4sx.ctl line: allowed while leaving so the ending watch still hears why."""
+        return self._write(data, ctl=True)
+
+    def stop_delivery(self):
+        """Mark the watch as ending: from here on send() refuses (nothing goes out) and the endpoint treats it as gone."""
         with self.lock:
-            if self.closed:
+            self.leaving = True
+
+    def is_closed(self):
+        with self.lock:
+            return self.closed or self.leaving
+
+    def _write(self, data, ctl=False):
+        with self.lock:
+            if self.closed or (self.leaving and not ctl):
                 return False, False
             sent = 0
             try:
@@ -28319,9 +28353,16 @@ class AttachEndpoint:
             old = self.watchers.get(w.sid)
             self.watchers[w.sid] = w
         if old is not None and old is not w:   # at most one live watch per session: the new one wins, and the old
-            old.send((json.dumps({"type": "a4sx.ctl", "code": "replaced"}, separators=(",", ":")) + "\n")
-                     .encode("ascii"))   # one hears why, so it ends quietly instead of reconnecting (review B1)
+            old.stop_delivery()
+            old.send_ctl((json.dumps({"type": "a4sx.ctl", "code": "replaced"}, separators=(",", ":")) + "\n")
+                         .encode("ascii"))   # one hears why, so it ends quietly instead of reconnecting (review B1)
             old.close()
+
+    def detach_watcher(self, w):
+        """Remove `w` from the active watcher map without closing its socket yet."""
+        with self.lock:
+            if self.watchers.get(w.sid) is w:
+                del self.watchers[w.sid]
 
     def remove_watcher(self, w):
         with self.lock:
@@ -28331,25 +28372,25 @@ class AttachEndpoint:
 
     def newest(self):
         with self.lock:
-            live = [w for w in self.watchers.values() if not w.closed]
+            live = [w for w in self.watchers.values() if not w.is_closed()]
         return max(live, key=lambda w: w.t) if live else None
 
     def watcher(self, sid):
         with self.lock:
             w = self.watchers.get(sid)
-        return w if w is not None and not w.closed else None
+        return w if w is not None and not w.is_closed() else None
 
     def watcher_of_host(self, host):
         """0.59.188 (review S1): a live watch of the same claude process (pid, start), whatever session id it began
         with: after /clear or /compact the binding moves to the new session id first and the running watch follows
         at its next recheck (ATTACH_RECHECK_S), so "watching" must not wait for that."""
         with self.lock:
-            live = [w for w in self.watchers.values() if not w.closed]
+            live = [w for w in self.watchers.values() if not w.is_closed()]
         return next((w for w in live if tuple(w.host) == tuple(host)), None)
 
     def count(self):
         with self.lock:
-            return sum(1 for w in self.watchers.values() if not w.closed)
+            return sum(1 for w in self.watchers.values() if not w.is_closed())
 
     # -- the caller's identity
     def identify(self, header):
@@ -28599,7 +28640,7 @@ class AttachHandler(_attach_handler_base()):
         ep.proxy.event("watch_started", origin=origin)   # once per watch, in the proxy's log (never on the stream)
         why = None
         try:
-            while not w.closed:
+            while not w.is_closed():
                 try:
                     r, _, _ = select.select([sock], [], [], ATTACH_RECHECK_S)
                 except (OSError, ValueError):
@@ -28612,7 +28653,7 @@ class AttachHandler(_attach_handler_base()):
                         pass
                     except OSError:
                         break
-                if w.closed:
+                if w.is_closed():
                     break
                 now = ep.identify(hdr)
                 if now is None:
@@ -28625,8 +28666,14 @@ class AttachHandler(_attach_handler_base()):
                         w.sid = now[0]
                         ep.watchers[w.sid] = w
         finally:
+            # #3332: no message reaches a watch that is ending. It stops taking messages and leaves the endpoint
+            # BEFORE its control line goes out; a delivery in between takes the not_ready path, never written after
+            # the watch was told to stop.
+            w.stop_delivery()
+            ep.detach_watcher(w)
+            _ATTACH_WATCH_END_HOOK()
             if why is not None:
-                w.send((json.dumps({"type": "a4sx.ctl", "code": why}, separators=(",", ":")) + "\n").encode("ascii"))
+                w.send_ctl((json.dumps({"type": "a4sx.ctl", "code": why}, separators=(",", ":")) + "\n").encode("ascii"))
             ep.remove_watcher(w)
             ep.proxy.event("attach_watch", on=False, why=why)
 
