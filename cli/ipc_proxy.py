@@ -1146,6 +1146,56 @@ def pf_win_utf8_stdio():
                 s.reconfigure(encoding="utf-8", errors="backslashreplace")
         except (AttributeError, OSError, ValueError):
             pass
+#: 0.59.193: the Linux binary carries the build machine's OpenSSL, which looks for the trusted certificates where that
+#: machine keeps them (/usr/lib/ssl on Ubuntu). Arch, Fedora/RHEL, openSUSE and others keep them elsewhere. Where Go's
+#: crypto/x509 looks (root_linux.go), in its order: the bundle files first, then the dirs.
+PF_CA_FILES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem",
+               "/etc/pki/tls/cacert.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem")
+PF_CA_DIRS = ("/etc/ssl/certs", "/etc/pki/tls/certs")
+
+
+def _pf_ca_dir_ok(d):
+    """A readable dir with at least one entry (its certificates)."""
+    try:
+        return bool(d) and _pf_os.path.isdir(d) and _pf_os.access(d, _pf_os.R_OK | _pf_os.X_OK) \
+            and bool(_pf_os.listdir(d))
+    except OSError:
+        return False
+
+
+def pf_frozen_linux_ca():
+    """The frozen Linux binary only, at the very start (before any TLS use or child process): when neither
+    SSL_CERT_FILE nor SSL_CERT_DIR is set and the bundled OpenSSL's own default places hold no certificates, set
+    SSL_CERT_FILE to the first readable system bundle (else SSL_CERT_DIR to the first dir with entries) in
+    os.environ, so this process and every child it starts use it. A value the person set is never replaced. Returns
+    None (not this binary, or nothing to do), the variable it set, or "" (no certificates found anywhere)."""
+    if not (getattr(_pf_sys, "frozen", False) and _pf_sys.platform.startswith("linux")):
+        return None
+    env = _pf_os.environ
+    if "SSL_CERT_FILE" in env or "SSL_CERT_DIR" in env:
+        return None
+    import ssl as _pf_ssl
+    try:
+        p = _pf_ssl.get_default_verify_paths()
+    except Exception:  # noqa: BLE001 — no answer: look in the system places
+        p = None
+    if p is not None and ((p.cafile and _pf_os.path.isfile(p.cafile)) or _pf_ca_dir_ok(p.capath)):
+        return None
+    for f in PF_CA_FILES:
+        if _pf_os.path.isfile(f) and _pf_os.access(f, _pf_os.R_OK):
+            env["SSL_CERT_FILE"] = f
+            return "SSL_CERT_FILE"
+    for d in PF_CA_DIRS:
+        if _pf_ca_dir_ok(d):
+            env["SSL_CERT_DIR"] = d
+            return "SSL_CERT_DIR"
+    return ""
+
+
+#: At import, before anything after this block runs: a TLS context made before it would keep the empty default
+#: (urllib's HTTPSHandler makes its context when an opener is built: cli/amdx.py builds _HTTP_OPENER at import), and
+#: a child started before it would not inherit the variable. None, the variable set, or "" (nothing found).
+PF_CA_SET = pf_frozen_linux_ca()
 # === PLATFORM END ===
 
 

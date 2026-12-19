@@ -1142,10 +1142,60 @@ def pf_win_utf8_stdio():
                 s.reconfigure(encoding="utf-8", errors="backslashreplace")
         except (AttributeError, OSError, ValueError):
             pass
+#: 0.59.193: the Linux binary carries the build machine's OpenSSL, which looks for the trusted certificates where that
+#: machine keeps them (/usr/lib/ssl on Ubuntu). Arch, Fedora/RHEL, openSUSE and others keep them elsewhere. Where Go's
+#: crypto/x509 looks (root_linux.go), in its order: the bundle files first, then the dirs.
+PF_CA_FILES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem",
+               "/etc/pki/tls/cacert.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem")
+PF_CA_DIRS = ("/etc/ssl/certs", "/etc/pki/tls/certs")
+
+
+def _pf_ca_dir_ok(d):
+    """A readable dir with at least one entry (its certificates)."""
+    try:
+        return bool(d) and _pf_os.path.isdir(d) and _pf_os.access(d, _pf_os.R_OK | _pf_os.X_OK) \
+            and bool(_pf_os.listdir(d))
+    except OSError:
+        return False
+
+
+def pf_frozen_linux_ca():
+    """The frozen Linux binary only, at the very start (before any TLS use or child process): when neither
+    SSL_CERT_FILE nor SSL_CERT_DIR is set and the bundled OpenSSL's own default places hold no certificates, set
+    SSL_CERT_FILE to the first readable system bundle (else SSL_CERT_DIR to the first dir with entries) in
+    os.environ, so this process and every child it starts use it. A value the person set is never replaced. Returns
+    None (not this binary, or nothing to do), the variable it set, or "" (no certificates found anywhere)."""
+    if not (getattr(_pf_sys, "frozen", False) and _pf_sys.platform.startswith("linux")):
+        return None
+    env = _pf_os.environ
+    if "SSL_CERT_FILE" in env or "SSL_CERT_DIR" in env:
+        return None
+    import ssl as _pf_ssl
+    try:
+        p = _pf_ssl.get_default_verify_paths()
+    except Exception:  # noqa: BLE001 — no answer: look in the system places
+        p = None
+    if p is not None and ((p.cafile and _pf_os.path.isfile(p.cafile)) or _pf_ca_dir_ok(p.capath)):
+        return None
+    for f in PF_CA_FILES:
+        if _pf_os.path.isfile(f) and _pf_os.access(f, _pf_os.R_OK):
+            env["SSL_CERT_FILE"] = f
+            return "SSL_CERT_FILE"
+    for d in PF_CA_DIRS:
+        if _pf_ca_dir_ok(d):
+            env["SSL_CERT_DIR"] = d
+            return "SSL_CERT_DIR"
+    return ""
+
+
+#: At import, before anything after this block runs: a TLS context made before it would keep the empty default
+#: (urllib's HTTPSHandler makes its context when an opener is built: cli/amdx.py builds _HTTP_OPENER at import), and
+#: a child started before it would not inherit the variable. None, the variable set, or "" (nothing found).
+PF_CA_SET = pf_frozen_linux_ca()
 # === PLATFORM END ===
 
 
-__version__ = "0.59.192"   # CLI version — bump on every change to this file
+__version__ = "0.59.193"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,
@@ -7985,6 +8035,30 @@ HTTP_TEXT_REDIRECT = ("{host} answered with a redirect (HTTP {st}) to {where}. {
                       "nothing more was sent. Check the server address (--base or A4SX_BASE).")
 
 
+#: the frozen Linux binary found no trusted certificates anywhere (PF_CA_SET, the PLATFORM block's import-time probe)
+_CA_NOT_FOUND = PF_CA_SET == ""
+#: ... and a TLS verification then failed for that reason (`update`'s own failure text names it too)
+_CA_VERIFY_SEEN = False
+# tester-approved (cell01, 2026-12-19), verbatim — cell01 texts-193-1, a4sx msg 35daccef
+CA_TEXT_NOT_FOUND = ("a4sx: this computer's trusted certificates weren't found in the usual places, so secure "
+                     "connections can't be checked. Set SSL_CERT_FILE to your system's CA bundle (for example "
+                     "/etc/ssl/certs/ca-certificates.crt) and run the command again.")
+
+
+def _ca_verify_failed(e) -> bool:
+    """A certificate check failed and the frozen Linux binary had found no certificates (else: False, the usual
+    text). Verification itself is never turned off."""
+    global _CA_VERIFY_SEEN
+    if not _CA_NOT_FOUND:
+        return False
+    import ssl
+    bad = ssl.SSLCertVerificationError
+    if isinstance(e, bad) or isinstance(getattr(e, "reason", None), bad):
+        _CA_VERIFY_SEEN = True
+        return True
+    return False
+
+
 def _http_open(req, timeout):
     """The one place `_http` opens a request (tests replace it)."""
     return _HTTP_OPENER.open(req, timeout=timeout)
@@ -8052,9 +8126,11 @@ def _http(method: str, host: str, path: str, token: str | None = None, body=None
         # Network failure (offline, DNS, connection refused, timeout — URLError/socket errors are all
         # OSError). Surface a clean status 0 + message instead of an uncaught traceback, so callers'
         # _die() prints a readable error and nothing partial is assumed to have been sent.
+        ca = _ca_verify_failed(e)
         if raw:
             return 0, b""
-        return 0, {"error": {"code": "network_error", "message": f"could not reach {host}: {e}"}}
+        return 0, {"error": {"code": "network_error",
+                             "message": CA_TEXT_NOT_FOUND if ca else f"could not reach {host}: {e}"}}
 
 
 UPLOAD_TIMEOUT_MAX_S = 1800            # scaled default never exceeds this (the timeout also covers connect)
@@ -41367,7 +41443,7 @@ def _bin_cleanup(exe: str | None = None) -> None:
 # `python3 tools/stamp_ipc_proxy_sha.py`. The sibling sits next to this file's realpath (or, when that dir
 # is not writable, in the user cache as ipc_proxy-<sha>.py) and is fetched on first use, so a CLI that was
 # updated by an older `update` (which replaced amdx.py only) still works.
-IPC_PROXY_SHA = "2fdee126d5c7fc37880d0e2bbdf0e70e9b8067cb9b1bf223c02775cc6dba19ca"
+IPC_PROXY_SHA = "7422c440ab1cbdb7f2b41cc03db714752f78686995a86488d208ea27e96d8f8f"
 IPC_PROXY_FILE = "ipc_proxy.py"
 IPC_PROXY_PATH = f"/cli/{IPC_PROXY_FILE}"
 #: The pin line. `update` reads the NEW build's pin with it, and tools/stamp_ipc_proxy_sha.py writes it.
@@ -41971,7 +42047,7 @@ def _update_failed_text(base: str, var: str, st: int) -> str:
         hint = "" if not var else (" (--base)" if var == "--base" else f" ({var})")
         return UPDATE_TEXT_REDIRECT.format(base=base, st=st, prog=PROG, hint=hint)
     if st == 0:
-        return UPDATE_TEXT_UNREACHABLE.format(base=base)
+        return CA_TEXT_NOT_FOUND if _CA_VERIFY_SEEN else UPDATE_TEXT_UNREACHABLE.format(base=base)
     return UPDATE_TEXT_OTHER.format(base=base, st=st)
 
 
