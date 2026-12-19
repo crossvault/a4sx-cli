@@ -53,6 +53,7 @@ every link and message passes the gate (fresh revocation lists, same mesh, local
 mesh session names its mesh aid: an island `*` never matches one. Mesh senders are shown as "(mesh peer on
 another host)" or "(mesh peer on this host)".
 """
+from __future__ import annotations
 import argparse, base64, calendar, collections, contextlib, errno, hashlib, heapq, json, os, queue, re, secrets, select, signal
 import ipaddress, random, socket, ssl, stat, struct, subprocess, sys, threading, time, unicodedata, uuid
 try:
@@ -112,13 +113,14 @@ def pf_mac():
     return _pf_sys.platform == "darwin"
 
 
-def pf_lock(fd, blocking=True):
+def pf_lock(fd, blocking=True, shared=False):
     """Hold an exclusive lock on the open lock file `fd` until it is closed. With `blocking` False a lock held
     by another process raises BlockingIOError (as flock's LOCK_NB does). Windows locks are mandatory, so a
-    lock file holds no data."""
+    lock file holds no data. `shared` (POSIX): a shared lock, which only an exclusive one excludes; Windows has
+    none (msvcrt), so there it is exclusive too."""
     if not pf_win():
         import fcntl
-        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if blocking else fcntl.LOCK_NB))
         return
     import msvcrt
     while True:
@@ -1216,6 +1218,9 @@ RATE_BOUNDS = {k: ((1, 1000) if k.endswith("burst") else (1, 60000)) for k in RA
 ZYGOTE_TIMEOUT_S = 10.0    # one mirror request; a timeout retries that request, it never kills the zygote
 ZYGOTE_PING_S = 5.0        # the zygote is restarted only when it is dead or does not answer a ping in time
 ZYGOTE_BACKOFF_MAX_S = 30.0
+#: #3258: every doubling back-off stops doubling here (2**32 times its start is past every cap), so a failure counter
+#: that keeps growing never overflows: a float times 2**n raises OverflowError once n passes about 1023
+BACKOFF_DOUBLINGS_MAX = 32
 SUPERVISOR_SLOW_S = 5.0    # a mirror request holding the supervisor thread longer than this is logged
 SUPERVISOR_WAIT_S = 120.0  # a caller gives up waiting for the supervisor after this
 PROXY_LOG_MAX = 8 << 20    # proxy.log is rotated to proxy.log.1 at this size
@@ -1279,7 +1284,7 @@ OWN_NOTICE_TEXTS_NEUTRAL = {
 #: keeps them equal). A browser cell runs no agent and an unknown kind has no name: the neutral text. "opencode" is
 #: kept for the kind's arrival (#2995 review N1): no launch passes it today and main_run refuses it, so it is unused
 OWN_HARNESS_NAMES = {"claude": "Claude Code", "claude-stream": "Claude Code", "grok": "Grok Build", "codex": "Codex",
-                     "agy": "agy", "opencode": "OpenCode"}
+                     "agy": "agy", "opencode": "OpenCode", "claude-attach": "Claude Code"}
 #: #2992: reasons only this cell's own send path gives (refuse_unsent). A peer's nack or notice with one of them is
 #: UNACCEPTED_REASON (peer_reason, MeshMode.on_notice): no conforming proxy sends them, and they would blame this
 #: cell's own harness
@@ -1292,6 +1297,13 @@ NOTICE_REASONS.update({k: v.format(harness="Claude Code") for k, v in OWN_NOTICE
 UNACCEPTED_REASON = "unaccepted_reason"
 # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 8b156e71
 NOTICE_REASONS[UNACCEPTED_REASON] = "the receiver gave a reason this a4sx doesn't accept"
+# tester-approved (cell01, 2026-12-18), verbatim — a4sx msg 3ebe003c (#3303 D-B, §41.I.2.5: a claude-attach session's
+# own crossSessionInbound setting; neither reason is retryable by the sender)
+NOTICE_REASONS["refused_by_host"] = ("the receiving session doesn't accept messages from other sessions (a setting "
+                                     "of its own), so it wasn't delivered")
+NOTICE_REASONS["held_by_host"] = ("the receiving session is set to hold messages from other sessions (or its setting "
+                                  "couldn't be read), and a4sx can't hold it there yet, so it wasn't delivered. Ask "
+                                  "that cell's person.")
 
 
 def own_harness_name(conf):
@@ -1393,7 +1405,22 @@ DRAIN_REQUEUE_REASONS = ("offline", "rate_limited")
 DELIVERY_DRAIN_ACK_S = 30.0       # a drained message waits this long for the receiver's answer before the next goes
 #                                   (its worst case: a mirror spawned for it, then the delivery itself)
 DELIVERY_RETRY_MAX_S = 30.0       # a message the receiver wasn't ready for: tried again after 2, 4, 8 … s, at most this
+#: #3183: errors from this cell's own environment (a state file, the disk, memory) while it takes a peer's message: never
+#: the frame's fault, so never `bad_frame` (§28.1: a frame it can't read). Before hand-over they are answered like a
+#: cell that isn't ready (§8.2a step 9: `offline` `not_ready`, the sender sends it again within its time limit).
+#: Anything else (TypeError, ValueError, KeyError ... from reading the frame) stays `bad_frame`.
+MSG_LOCAL_ERRORS = (OSError, MemoryError)
+#: the on_msg steps (`\0step`) once the message is with the harness's side: held for the agent host (marked by
+#: HostHold.hold after it stored it) or spooled for this cell's mesh tool (after the answer file is written). An error
+#: then is never refused, and its id stays taken; one before the mark is refused `not_ready`
+MSG_STEPS_MAYBE_HANDED = ("hold", "tool")
+MSG_MARKS = ("\0handed", "\0taken", "\0step")   # on_msg's marks on a frame it handles (never from the wire)
 DELIVERY_QUEUE_BYTES_MAX = 32 << 20   # all backlogs of this proxy together (bodies), so memory stays bounded
+#: New cell, no link (cell01 c78fdd3e): a message queued for a peer that is online and relay on demand (reachable, just
+#: not linked yet) gets its "queued" notice only when that same queue item still waits this long; delivered sooner,
+#: nothing is said (an on-demand relayed dial takes about a second, plus the #2433 grace of RELAY_DEMAND_DEFER_S on the
+#: far end's side). The hold is a mark on the item (`hold_until`), told by queue_tick: no timer or thread per message
+QUEUED_NOTICE_HOLD_S = 10.0
 DELIVERY_LOCAL_MAX = 4096
 SSHD_EXES = ("/usr/sbin/sshd", "/usr/lib/openssh/sshd-session", "/usr/libexec/openssh/sshd-session",
              "/usr/libexec/sshd-session", "/usr/sbin/sshd-session")
@@ -1642,6 +1669,12 @@ DELIVERY_TEXTS = {
     "requeued": "queued: «{p}» answered that it isn't ready yet (its agent is starting or restarting), so this cell's "
                 "a4sx keeps your message and delivers it when «{p}» is ready, until {until} UTC ({m}'s delivery time "
                 "limit). Nothing to do; you'll be told if it can't be delivered.",
+    # a drained, held message the receiver refused as rate limited, still queued QUEUED_NOTICE_HOLD_S after that answer
+    # ({why}: NOTICE_REASONS's words; {until} and {m} filled as for "requeued": "mesh «name»", else "this mesh")
+    # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg e8ea3a57
+    "requeued_rate_limited": "«{p}» isn't taking messages right now ({why}), so this cell's a4sx keeps your message "
+                             "and sends it when «{p}» takes it, until {until} UTC ({m}'s delivery time limit). Nothing "
+                             "to do; you'll be told if it can't be delivered.",
     "requeued_late": "Correction: your message to «{p}», reported as not confirmed, did not arrive yet: «{p}» was offline or "
                      "restarting. This cell's a4sx keeps it and delivers it when «{p}» is back, until {until} UTC ({m}'s "
                      "delivery time limit). Don't send it again; you'll be told if it can't be delivered.",
@@ -1739,7 +1772,7 @@ GROK_TURN_NOTICE_PREFIXES = ("policy:", "closed-preset:")
 #: credstore-warn: the harnesses that never read the quiet-notice spool at a prompt (no UserPromptSubmit hook): their
 #: safety notices (GROK_TURN_NOTICES, e.g. "mesh-stopped") go to them at once through their own deliver path. A new
 #: prompt-less harness with a deliver path joins here.
-NOTICE_TURN_HARNESSES = frozenset(("grok", "codex", "agy", "claude-stream", "opencode"))   # agy, claude-stream, OpenCode: no prompt hook
+NOTICE_TURN_HARNESSES = frozenset(("grok", "codex", "agy", "claude-stream", "opencode", "claude-attach"))   # agy, claude-stream, OpenCode: no prompt hook
 
 
 def grok_turn_notice(conf, key) -> bool:
@@ -2304,13 +2337,95 @@ def atomic_json(path, obj):
     return os.stat(path).st_ino
 
 
+WIN_CANT_ACCESS_FILE = 1920   # ERROR_CANT_ACCESS_FILE
+
+
+def stat_blocked(e):
+    """0.59.188 (field, Windows 11 26300, the Claude desktop app): inside its restricted tool shell os.stat, os.lstat
+    and os.unlink of an a4sx AF_UNIX socket file fail with ERROR_CANT_ACCESS_FILE (1920), while bind, listen and
+    connect work. True for exactly that error on Windows: the caller then keeps its purpose some other way."""
+    return pf_win() and getattr(e, "winerror", None) == WIN_CANT_ACCESS_FILE
+
+
+def sock_ino(path):
+    """The inode of the socket file we just bound, or None where this context can't stat it (stat_blocked)."""
+    try:
+        return os.stat(path).st_ino
+    except OSError as e:
+        if stat_blocked(e):
+            return None
+        raise
+
+
+def sock_listened(path):
+    """Whether a process answers on the AF_UNIX socket at `path` (a refused, missing or unreachable one: no)."""
+    probe = pf_unix_socket()
+    try:
+        probe.connect(path)
+        return True
+    except (ConnectionRefusedError, FileNotFoundError):
+        return False
+    except OSError as e:
+        if stat_blocked(e):
+            return False
+        raise
+    finally:
+        probe.close()
+
+
 def unlink_if_ino(path, ino):
-    """Remove `path` only if it is still the file we created (same inode)."""
+    """Remove `path` only if it is still the file we created (same inode). A file this context can't stat
+    (stat_blocked) is left as it is, never an error."""
     try:
         if ino is not None and os.stat(path).st_ino == ino:
             os.unlink(path)
     except FileNotFoundError:
         pass
+    except OSError as e:
+        if not stat_blocked(e):
+            raise
+
+
+def unlink_own_sock(path, ino, unverified):
+    """Shutdown: remove the socket this process bound at `path`. With its inode: only while still that file
+    (unlink_if_ino). `unverified` (its inode couldn't be read, stat_blocked): best effort, it is ours (we bound it and
+    still hold it, in a private dir of ours). Never raises."""
+    try:
+        if unverified:
+            os.unlink(path)
+        else:
+            unlink_if_ino(path, ino)
+    except OSError:
+        pass
+
+
+def sweep_alt_socks(d, stem, keep):
+    """Remove the dead fallback sockets `<stem>.<8 hex>.sock` in our private dir `d` (0.59.188: bound where the usual
+    name was a leftover this context couldn't remove): every one but `keep` that nobody listens on. A later start in
+    an ordinary terminal removes what a restricted one couldn't. Returns the names removed. Never raises."""
+    pat = re.compile(re.escape(stem) + r"\.[0-9a-f]{8}\.sock")
+    out = []
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return out
+    for n in names:
+        p = os.path.join(d, n)
+        if not pat.fullmatch(n) or p == keep:
+            continue
+        try:
+            if sock_listened(p):
+                continue
+            os.unlink(p)
+            out.append(n)
+        except OSError:
+            pass
+    return out
+
+
+def alt_sock_path(d, stem):
+    """A fresh fallback socket name next to the usual one: `<stem>.<8 hex>.sock`."""
+    return os.path.join(d, f"{stem}.{secrets.token_hex(4)}.sock")
 
 
 def _within(path, root):
@@ -2857,9 +2972,17 @@ class Registry:
                 or e.get("island") != self.p.island or not isinstance(e.get("pid"), int)
                 or not all(isinstance(e.get(k), str) for k in ("aid", "name", "sock", "proc_start"))
                 or not AID_RE.match(e["aid"]) or proxy_id_of(e["aid"]) != proxy_id or not NAME_RE.match(e["name"])
-                or e["sock"] != os.path.join(self.path, f"{proxy_id}.sock")):
+                or not self.sock_ok(e["sock"], proxy_id)):
             return None
         return e
+
+    def sock_ok(self, sock, proxy_id):
+        """An entry's link socket: `<proxy_id>.sock` in this dir, or (0.59.188) its fallback `<proxy_id>.<8 hex>.sock`
+        there, which a proxy binds when a leftover of its own it can't remove holds the usual name (bind_listener)."""
+        if sock == os.path.join(self.path, f"{proxy_id}.sock"):
+            return True
+        d, n = os.path.split(sock)
+        return d == self.path and re.fullmatch(re.escape(proxy_id) + r"\.[0-9a-f]{8}\.sock", n) is not None
 
     def dir_key(self):
         try:
@@ -3249,6 +3372,18 @@ MIRROR_WIN_CREATE_SUSPENDED = 0x00000004
 MIRROR_ENV_KEEP = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
                    "HOMEDRIVE", "HOMEPATH", "HOME", "LOCALAPPDATA", "APPDATA", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
                    "XDG_CACHE_HOME", "PYTHONIOENCODING", "PYTHONUTF8", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE")
+
+
+#: the hidden subcommand of the a4sx binary that runs this file (cli/amdx.py SELF_IPC_PROXY_CMD)
+SELF_IPC_PROXY_CMD = "__ipc-proxy"
+
+
+def self_argv():
+    """The argv prefix that runs this ipc-proxy again (its zygote, its mirrors): [python, ipc_proxy.py], or, inside the
+    a4sx binary (frozen: sys.executable is the binary), [binary, __ipc-proxy]."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, SELF_IPC_PROXY_CMD]
+    return [sys.executable, os.path.abspath(__file__)]
 
 
 def mirror_env(env):
@@ -3867,6 +4002,9 @@ class HostHold:
             if len(self.held) >= HOST_HOLD_MAX:
                 return "rate_limited"
             self.held[h["id"]] = h
+        # #3183: from here on the message is with the hold (the host may deliver it): a local error after this is
+        # after hand-over (never refused, its id kept); one before it is refused `not_ready` and the id given back
+        fr["\0step"] = "hold"
         self.p.event("host_held", msg_id=mid, from_name=name, hid=h["id"])
         self._say(h, "held", "host")   # the person decides in the agent host (RCPT_TEXTS "held_host")
         self.send({"ev": "held", **self._item(h)})
@@ -4184,17 +4322,23 @@ class PersonHold(HostHold):
         self.sock_path = sock_path
         self.published = None
         self.slots = threading.BoundedSemaphore(PERSON_HOLD_CONNS)
+        d, stem = os.path.dirname(sock_path), os.path.splitext(os.path.basename(sock_path))[0]
         try:
             os.unlink(sock_path)
         except FileNotFoundError:
             pass
         except OSError as e:
-            die(EXIT_CONFIG, f"{self.what}: {_os_reason(e)}")
+            alt = alt_sock_path(d, stem)   # 0.59.188: a leftover this context can't remove (stat_blocked)
+            if not stat_blocked(e) or len(os.fsencode(alt)) > sock_path_max():
+                die(EXIT_CONFIG, f"{self.what}: {_os_reason(e)}")
+            self.sock_path = sock_path = alt   # hold.json names it
+        sweep_alt_socks(d, stem, sock_path)
         old = os.umask(0o077)
         try:
             self.sock = pf_unix_socket()
             self.sock.bind(sock_path)
-            os.chmod(sock_path, 0o600)
+            if not pf_win():   # 0.59.188: Windows' chmod is only the read-only flag (and fails where stat_blocked)
+                os.chmod(sock_path, 0o600)
         except OSError as e:
             die(EXIT_CONFIG, f"{self.what}: {_os_reason(e)}")
         finally:
@@ -4418,6 +4562,981 @@ class HcPinControl(PersonHold):
 
     def send(self, obj):   # nothing is ever held here
         return True
+
+# ---------------------------------------------------------------- the local update hook (a4sx-protocol §43.5, v0.12.16)
+# A second local socket of a cell's proxy, built as the hold socket (§34.8) and the pause hook (§35.4a) but separate:
+# `update.sock` in this proxy's private runtime dir (never a network listener), one JSON line in, one out, the whole
+# request within 5 s, at most 4 connections at once. Before anything is read the caller's peer credentials are
+# checked (another OS user: `other_user`; unreadable: `unverified`); the rest of the hold-socket check only sets `via`
+# (`cli` when the caller passes it, Linux only; `cell-local` everywhere else). The requests are exactly
+# {"v": 1, "op": "update", "target": "latest" | "<version>"} and {"v": 1, "op": "update_cancel"}; anything else is
+# `bad_request`. Accepted requests are written to the cell's persistent state (SU_PENDING_FILE) for the launcher
+# (the resident `a4sx launch`, which wrote SU_LAUNCHER_FILE and outlives this proxy) to fetch, verify and stage. Every
+# request and outcome goes to the audit log (SU_AUDIT_FILE, §43.9); the local budget and the no-op limit are counted
+# from it at each request, so a restart resets nothing. S1c stops after staging: no swap, no restart (S1d).
+# The off switch of cell self-update: while False, every `update` request is refused `self_update_off` (a local code,
+# never on the wire) before
+# anything is fetched, staged or written to the pending request (its refusal is audited as any other); update_cancel
+# still answers. A constant, never an env var or config value: flipped only by its own owner-approved PR after
+# a4sx-protocol §43 (crossvault/a4sx-protocol#2) is on main. Mirrors amdx.py's SU_SELF_UPDATE_ENABLED (the proxy
+# never imports amdx); a test keeps the two equal.
+SU_SELF_UPDATE_ENABLED = False
+SU_OFF_CODE = "self_update_off"            # local only (§43.10's local codes; never on the wire): the switch is off
+SU_HOOK_SOCK = "update.sock"
+SU_HOOK_FILE = "update-hook.json"          # in the cell's state dir: where `a4sx cell update` finds this socket
+SU_LAUNCHER_FILE = "update-launcher.json"  # written by the launcher: {"v": 1, "pid", "version"}
+SU_PENDING_FILE = "update-pending.json"    # the pending request (§43.8), shared with the launcher
+SU_AUDIT_FILE = "update-audit.jsonl"       # §43.9, append-only JSON lines, 0600
+SU_STATE_LOCK = "update.lock"              # every read-modify-write of the pending request and every audit append
+SU_REQUEST_LOCK = "update-request.lock"    # held by the launcher for a request's whole run (pin read to answer)
+SU_PIN_FILE = "self-update.json"           # the per-cell pin (S1a)
+SU_TRY_LOCK = "self-update.try.lock"       # held by the start entry that runs the cell's try, for its child's life
+SU_BOUNDARY_LOCK = "update-boundary.lock"  # S1d: shared by each hand-over to the harness, exclusive at the boundary
+SU_HOOK_READ_S = 5.0
+SU_HOOK_CONNS = 4
+SU_HOOK_LINE_MAX = 1024
+SU_DAY_S = 86400
+SU_LOCAL_BUDGET = 4                        # §43.9: local requests that reach the swap, per 24 h (not exempt)
+SU_NOOP_LIMIT = 12                         # §43.9: accepted requests that end before the swap, per 24 h per budget
+SU_NOOP_PER_REQUESTER = 4                  # §43.9 (E2): of these, per requester
+SU_AUDIT_KEEP = 1000                       # §43.9: at least the last 1,000 records or 90 days, whichever is more
+SU_AUDIT_KEEP_S = 90 * SU_DAY_S
+SU_AUDIT_READ_MAX = 16 << 20              # the newest records read for the rate (the 24-h window fits many times)
+SU_AUDIT_CAP = 64 << 20                    # the log's hard cap: past it the oldest records go, never the last 1,000
+SU_UNCLAIMED_S = 120                       # an accepted request its launcher hasn't taken by then: cannot_restart
+SU_TIMER_S = 15.0                          # how often the hook ends a request nobody can run (L4)
+SU_AUDIT_TRIM_TO = 3 / 4                   # D3: past the cap, trimmed down to 3/4 of it (not at every append)
+SU_UNDO_FILE = "update-undo.json"          # D2: what a request that ended mid-staging wrote, for the next launcher
+SU_JOIN_S = 2.0                            # how long stop() waits for the hook's threads
+SU_LOCK_BOUND_S = 5.0                      # how long the hook waits for update.lock (its start never blocks the proxy)
+SU_REFUSAL_QUIET_S = 60                    # the same refusal of the same source is logged once a minute
+SU_ACTIVE = ("accepted", "staging", "waiting", "boundary", "swapped")   # these make another request `busy`
+SU_LAUNCHER_HELD = ("staging", "waiting", "boundary")   # the launcher holds the request lock for these (S1d)
+SU_HOLDING = ("boundary", "swapped")       # §43.7 step 4: from the idle boundary on, no message goes to the harness
+SU_UNDO_ITEMS_MAX = 16                     # the undo records kept at most (each is one request's leftovers)
+SU_READY_POLL_S = 1.0                      # S1d: how often the hook looks at its start checks until they pass
+SU_SWAPPED_GRACE_S = 60                    # S1d: a `swapped` request nobody runs is ended this long after the start
+SU_HAND_WAIT_S = 2.0                       # S1d: how long a hand-over waits for the boundary lock (else not_ready)
+SU_LOCAL_SOURCES = ("cli", "cell-local")
+SU_EXEMPT_TIERS = ("sandbox", "uid")       # §8.8 (a), (b): the only tiers where `cli` is exempt from the rate
+_SU_N = r"(?:0|[1-9][0-9]*)"
+_SU_P = r"(?:0|[1-9][0-9]*|[0-9]*[a-z-][0-9a-z-]*)"
+SU_VERSION_RE = re.compile(_SU_N + r"\." + _SU_N + r"\." + _SU_N + r"(?:-" + _SU_P + r"(?:\." + _SU_P + r")*)?"
+                           r"(?:\+[0-9a-z-]+(?:\.[0-9a-z-]+)*)?\Z")
+
+
+def su_version_ok(v):
+    """A §43.1 version: MAJOR.MINOR.PATCH[-pre][+build], at most 32 characters of 0-9 a-z . + -."""
+    return isinstance(v, str) and len(v) <= 32 and SU_VERSION_RE.match(v) is not None
+
+
+def su_semver_key(v):
+    """SemVer 2.0.0 precedence key (build metadata ignored), or None."""
+    if not su_version_ok(v):
+        return None
+    main, _, pre = v.split("+", 1)[0].partition("-")
+    nums = tuple(int(x) for x in main.split("."))
+    if not pre:
+        return nums + ((1,),)
+    return nums + ((0,) + tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split(".")),)
+
+
+def su_semver_cmp(a, b):
+    ka, kb = su_semver_key(a), su_semver_key(b)
+    if ka is None or kb is None:
+        return None
+    return (ka > kb) - (ka < kb)
+
+
+class SuLock:
+    """An exclusive lock on `<state>/<name>` (pf_lock). wait=None: block; wait=0: BlockingIOError when held."""
+
+    def __init__(self, state, name, wait=None):
+        self.path, self.wait, self.fd = os.path.join(state, name), wait, None
+
+    def __enter__(self):
+        fd = pf_open_regular(self.path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if self.wait is None:
+                pf_lock(fd)
+            else:
+                end = time.monotonic() + self.wait
+                while True:
+                    try:
+                        pf_lock(fd, blocking=False)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= end:
+                            raise
+                        time.sleep(0.05)
+        except BaseException:
+            os.close(fd)
+            raise
+        self.fd = fd
+        return self
+
+    def __exit__(self, *exc):
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)
+        return False
+
+
+class _SuFd:
+    """An open lock file whose lock goes with it: release() closes it (once)."""
+
+    def __init__(self, fd):
+        self.fd = fd
+
+    def release(self):
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)
+
+
+class _SuHandShare:
+    """One hand-over's part of the shared Windows hold (UpdateHook._hand_win): release() once; the last one out closes
+    the lock file, which lets the lock go."""
+
+    def __init__(self, mu, st):
+        self.mu, self.st, self.done = mu, st, False
+
+    def release(self):
+        with self.mu:
+            if self.done:
+                return
+            self.done = True
+            self.st["n"] -= 1
+            if self.st["n"] == 0 and self.st["lk"] is not None:
+                lk, self.st["lk"] = self.st["lk"], None
+                lk.release()
+
+
+def su_lock_free(state, name):
+    """Nobody holds the lock right now (tested without waiting)."""
+    try:
+        with SuLock(state, name, wait=0):
+            return True
+    except BlockingIOError:
+        return False
+    except OSError:
+        return False
+
+
+def su_read_json(path, limit=1 << 16):
+    """A private regular file's JSON object, or None (missing, a link, unreadable, not an object)."""
+    try:
+        fd = pf_open_regular(path)
+    except OSError:
+        return None
+    try:
+        if not pf_owned_private(path, os.fstat(fd) if not pf_win() else None):
+            return None
+        with os.fdopen(fd, "rb") as f:
+            fd = None
+            doc = json.loads(f.read(limit).decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError, MemoryError):
+        return None   # a crafted, deeply nested file is no state either
+    finally:
+        if fd is not None:
+            os.close(fd)
+    return doc if isinstance(doc, dict) else None
+
+
+def su_write_json(path, doc):
+    """Private, atomic and flushed before anything acts on it (§43.8)."""
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    try:
+        with _open_private(tmp, "w") as f:
+            json.dump(doc, f, separators=(",", ":"))
+            f.flush()
+            os.fsync(f.fileno())
+        pf_replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def su_audit_record(req_id, source, target, state, code=None, frm=None, to=None, exempt=None, now=None,
+                    version=None, undo_pending=None):
+    """One §43.9 record: the time (whole seconds), req_id, source, target, versions before and after, state and
+    code. Nothing else: never message text, a token, a key or an origin."""
+    rec = {"t": int(time.time() if now is None else now), "req_id": req_id,
+           "source": source if source in SU_LOCAL_SOURCES or isinstance(source, dict) else None,
+           "target": target if target == "latest" or su_version_ok(target) else None, "state": state}
+    if code is not None:
+        rec["code"] = code
+    if su_version_ok(frm):
+        rec["from"] = frm
+    if su_version_ok(to):
+        rec["to"] = to
+    if su_version_ok(version):   # the version a refusal names (up_to_date: the current; downgrade_refused: the lower)
+        rec["version"] = version
+    if undo_pending:             # D2: something it wrote is still there (the next launcher takes it back)
+        rec["undo_pending"] = True
+    if exempt is not None:
+        rec["exempt"] = bool(exempt)
+    return rec
+
+
+def su_audit_append(state, rec):
+    """Append one record (the caller holds SU_STATE_LOCK). One write of one line, O_APPEND, 0600, never a link."""
+    fd = pf_open_regular(os.path.join(state, SU_AUDIT_FILE), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        pf_fchmod(fd, 0o600)
+        os.write(fd, (json.dumps(rec, separators=(",", ":")) + "\n").encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def su_audit_read(state):
+    """Every readable record of the audit log, oldest first (a line that isn't one is skipped)."""
+    path = os.path.join(state, SU_AUDIT_FILE)
+    try:
+        fd = pf_open_regular(path)
+    except OSError:
+        return []
+    with os.fdopen(fd, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        if size > SU_AUDIT_READ_MAX:
+            f.seek(size - SU_AUDIT_READ_MAX)
+            f.readline()                     # the first line may be cut
+        raw = f.read(SU_AUDIT_READ_MAX)
+    out = []
+    for line in raw.splitlines():
+        try:
+            rec = json.loads(line.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("t"), int) and isinstance(rec.get("state"), str):
+            out.append(rec)
+    return out
+
+
+def _su_audit_scan(path, fn):
+    """Call fn(index, raw line, record or None) for every line of the log, streamed (never all in memory)."""
+    fd = pf_open_regular(path)
+    with os.fdopen(fd, "rb") as f:
+        for i, line in enumerate(f):
+            try:
+                rec = json.loads(line.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                rec = None
+            fn(i, line, rec if isinstance(rec, dict) and isinstance(rec.get("t"), int) else None)
+
+
+def su_audit_trim(state, now=None, cap=None, to=None):
+    """Keep at least the last SU_AUDIT_KEEP records or SU_AUDIT_KEEP_S, whichever is more (the caller holds the
+    lock), streamed over the whole file, so nothing inside the 90 days is lost to a read limit. The hard cap: if what
+    the rule keeps is over `cap` bytes, the oldest kept records go first, never the last SU_AUDIT_KEEP (§43.9's floor
+    is the last 1,000 records; a log that grows past the cap within 90 days keeps less than 90 days, said here)."""
+    now = time.time() if now is None else now
+    cap = SU_AUDIT_CAP if cap is None else cap
+    to = int(cap * SU_AUDIT_TRIM_TO) if to is None else to   # D3: down to 3/4, so the next appends don't trim again
+    path = os.path.join(state, SU_AUDIT_FILE)
+    if not os.path.lexists(path):
+        return
+    count = [0, 0]                                     # lines, unreadable lines
+
+    def counting(i, line, rec):
+        count[0] += 1
+        count[1] += rec is None
+    _su_audit_scan(path, counting)
+    total = count[0]
+    keep_bytes, sizes = [0], []
+
+    def keep(i, rec):
+        return rec is not None and (i >= total - SU_AUDIT_KEEP or rec["t"] >= now - SU_AUDIT_KEEP_S)
+
+    def sizing(i, line, rec):
+        if keep(i, rec):
+            keep_bytes[0] += len(line)
+            if i < total - SU_AUDIT_KEEP:
+                sizes.append(len(line))                # the ones the cap may drop, oldest first
+    _su_audit_scan(path, sizing)
+    if total <= SU_AUDIT_KEEP and not count[1] and keep_bytes[0] <= cap:
+        return
+    drop, over = 0, (keep_bytes[0] - to) if keep_bytes[0] > cap else 0
+    while over > 0 and drop < len(sizes):
+        over -= sizes[drop]
+        drop += 1
+    seen = [0]
+    tmp = os.path.join(state, f".{SU_AUDIT_FILE}.{secrets.token_hex(8)}.tmp")
+    fd = pf_open_regular(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)   # a new regular file, never a link
+    try:
+        with os.fdopen(fd, "wb") as out:
+            def writing(i, line, rec):
+                if keep(i, rec):
+                    seen[0] += 1
+                    if i >= total - SU_AUDIT_KEEP or seen[0] > drop:
+                        out.write(line if line.endswith(b"\n") else line + b"\n")
+            _su_audit_scan(path, writing)
+            out.flush()
+            os.fsync(out.fileno())
+        pf_replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def su_local_counts(recs, now=None):
+    """§43.9, the local budget, recomputed from the audit log: (requests that reached the swap, accepted requests
+    that ended or may end before it, those per requester), over the last 24 h. Exempt (`cli` in tiers a/b) and
+    peer requests don't count here; refusals never count."""
+    now = time.time() if now is None else now
+    swapped = {r.get("req_id") for r in recs if r.get("state") == "swapped"}
+    swaps = noops = 0
+    per = collections.Counter()
+    for r in recs:
+        if r.get("state") != "accepted" or r.get("exempt") or r.get("source") not in SU_LOCAL_SOURCES:
+            continue
+        if r["t"] <= now - SU_DAY_S:
+            continue
+        if r.get("req_id") in swapped:
+            swaps += 1
+        else:
+            noops += 1
+            per[r["source"]] += 1
+    return swaps, noops, per
+
+
+def su_rate_refusal(recs, source, now=None):
+    """`rate_limited` when one more local request from `source` would go over §43.9, else None."""
+    swaps, noops, per = su_local_counts(recs, now)
+    if swaps >= SU_LOCAL_BUDGET or noops >= SU_NOOP_LIMIT or per[source] >= SU_NOOP_PER_REQUESTER:
+        return "rate_limited"
+    return None
+
+
+def su_pin_facts(state):
+    """(status, run version, rolled-back versions) of the cell's pin: ("none", None, ()), ("ok", ...) or ("bad", ...)
+    for a pin that isn't private, plain or readable (never acted on)."""
+    path = os.path.join(state, SU_PIN_FILE)
+    if not os.path.lexists(path):
+        return "none", None, ()
+    pin = su_read_json(path)
+    run = pin.get("run") if pin else None
+    rb = pin.get("rolled_back") if pin else None
+    if not isinstance(run, dict) or not su_version_ok(run.get("version")) or not isinstance(rb, list) \
+            or not all(su_version_ok(v) for v in rb):
+        return "bad", None, ()
+    return "ok", run["version"], tuple(rb)
+
+
+def su_undo_items(doc):
+    """The undo records of SU_UNDO_FILE: [{"req_id", "undo"}], from its v1 form (one record) or its v2 form (a list)."""
+    if not isinstance(doc, dict):
+        return []
+    if doc.get("v") == 2 and isinstance(doc.get("items"), list):
+        items = doc["items"]
+    elif doc.get("v") == 1:
+        items = [{"req_id": doc.get("req_id"), "undo": doc.get("undo")}]
+    else:
+        return []
+    return [i for i in items if isinstance(i, dict) and isinstance(i.get("undo"), dict) and i["undo"]]
+
+
+def su_undo_keep(state, rid, undo):
+    """S1d carry-over (#3180): what request `rid` wrote and may not have taken back yet (`undo`, its pending state's
+    record) is kept in SU_UNDO_FILE for the next launcher, which takes it back (a copy only while no pin names it, a
+    pin only while it is the very write, by its generation). Merged with the records already there; the caller holds
+    SU_STATE_LOCK. An empty `undo` removes the request's record."""
+    path = os.path.join(state, SU_UNDO_FILE)
+    items = [i for i in su_undo_items(su_read_json(path)) if i.get("req_id") != rid]
+    if isinstance(undo, dict) and undo:
+        items.append({"req_id": rid, "undo": undo})
+    items = items[-SU_UNDO_ITEMS_MAX:]
+    if items:
+        su_write_json(path, {"v": 2, "items": items})
+    else:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+class UpdateHook:
+    """The local update hook of one cell's proxy (§43.5; see above)."""
+
+    def __init__(self, proxy, sock_path, state):
+        self.p, self.sock_path, self.state = proxy, sock_path, state
+        self.stopped, self.published, self.sock, self.ready_seen, self.att_seen = False, None, None, False, None
+        self.t0 = time.monotonic()         # S1d: a `swapped` request nobody runs is ended only SU_SWAPPED_GRACE_S on
+        self.stop_ev, self.threads = threading.Event(), []
+        self.held_since = {}               # D1: req_id -> when its wait for a busy launcher was last seen
+        self.slots = threading.BoundedSemaphore(SU_HOOK_CONNS)
+        self.quiet = {}                    # (source, code) -> when that refusal was last logged
+        if len(os.fsencode(sock_path)) > sock_path_max():
+            raise OSError(errno.ENAMETOOLONG, "path too long", sock_path)
+        rt = os.path.dirname(sock_path)
+        if not pf_owned_private(rt):       # §35.4a: only in the proxy's private runtime dir (all three OSes)
+            raise OSError(errno.EPERM, "runtime dir not private", rt)
+        stem = os.path.splitext(os.path.basename(sock_path))[0]
+        try:
+            os.unlink(sock_path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:   # 0.59.188: a leftover this context can't remove (stat_blocked): a fallback name
+            alt = alt_sock_path(rt, stem)
+            if not stat_blocked(e) or len(os.fsencode(alt)) > sock_path_max():
+                raise
+            self.p.event("update_hook_sock_fallback")
+            self.sock_path = sock_path = alt
+        sweep_alt_socks(rt, stem, sock_path)   # update-hook.json names the live one
+        old = os.umask(0o077)
+        try:
+            self.sock = pf_unix_socket()
+            self.sock.bind(sock_path)
+            if not pf_win():
+                os.chmod(sock_path, 0o600)
+            self.sock.listen(8)
+        except BaseException:
+            if self.sock is not None:
+                self.sock.close()
+            raise
+        finally:
+            os.umask(old)
+        self.sock.set_inheritable(False)
+
+    def start(self):
+        """The trim under update.lock, waited for at most SU_LOCK_BOUND_S: a lock it can't get raises (BlockingIOError)
+        and the caller runs on without the hook, never stopped by it. Then the accept loop and the timer (L4)."""
+        try:
+            with SuLock(self.state, SU_STATE_LOCK, wait=SU_LOCK_BOUND_S):
+                su_audit_trim(self.state)
+        except BlockingIOError:
+            raise
+        except OSError as e:
+            self.p.event("update_hook_trim_failed", error=e.__class__.__name__)
+        for target, name in ((self._accept, "update-hook"), (self._sweep_loop, "update-hook-sweep")):
+            t = threading.Thread(target=target, daemon=True, name=name)
+            t.start()
+            self.threads.append(t)
+
+    def _sweep_loop(self):
+        """L4: a request nobody can run ends on its own (cannot_restart), not only at the next request. A named loop
+        with a stop Event (never a threading.Timer), ended and joined by stop(). S1d: until this start's checks pass
+        (self.ready()), it looks every SU_READY_POLL_S and publishes the moment they do; so it does while a request
+        waits for its idle boundary, and at the boundary it publishes each time (the launcher reads the attended mark
+        at the swap from a publish made after the boundary, text 7)."""
+        last = time.monotonic()
+        state = None
+        while not self.stop_ev.wait(SU_READY_POLL_S if not self.ready_seen or state in ("waiting", "boundary")
+                                    else SU_TIMER_S):
+            pend = su_read_json(os.path.join(self.state, SU_PENDING_FILE))
+            state = pend.get("state") if pend else None
+            if (not self.ready_seen and self.ready()) or self.attended() != self.att_seen or state == "boundary":
+                self.publish()   # its checks passed, the attended mark changed, or a fresh mark for the swap
+            if time.monotonic() - last >= SU_TIMER_S or self.ready_seen:
+                last = time.monotonic()
+                self.sweep()
+
+    def kept(self):
+        """§35.4b, as this proxy read it: paused (a registry answer `cell_paused`) or asleep (a local stop, from its
+        kept state), which keeps the cell off the mesh. Never the warm gate's last answer: a registry that can't be
+        reached says nothing about the harness (M2), so it never stands in for one. §43.7 step 7: such a start passes
+        without a mint and a peer record."""
+        m = getattr(self.p, "mesh", None)
+        if m is None:
+            return False
+        return getattr(m, "paused", None) is not None or bool(getattr(m, "asleep", False))
+
+    def ready(self):
+        """§43.7 step 7, the proxy's part of this start's checks: the proxy runs (this is it), it minted and its peer
+        record was published, and its harness is live. A cell §35.4b keeps stopped (self.kept(), a pause or a local
+        stop this proxy read) passes without the mint and the record, and without a harness; one the registry can't
+        be reached for now (the warm gate's last answer warming, down or unreachable) passes without the mint and the
+        record only, never without a live harness (M2: a dead harness during an outage never commits)."""
+        m = getattr(self.p, "mesh", None)
+        if m is None:
+            return False
+        if self.kept():
+            return True
+        try:
+            live = self.p.harness() is not None
+        except Exception:
+            live = False
+        if not live:
+            return False
+        if getattr(m, "published_at", None) is not None:
+            return True
+        g = getattr(m, "__dict__", {}).get("_warm_gate")
+        return getattr(g, "last", None) in ("warming", "down", "unreachable")
+
+    def attended(self):
+        """§26.7: whether this cell is marked attended now (grants mode's own rules), or None where the mark can't be
+        read (grants off: §43.11 shows neither sentence then)."""
+        rules = getattr(getattr(self.p, "mesh", None), "rules", None)
+        att = rules.get("attended") if isinstance(rules, dict) else None
+        return att if isinstance(att, bool) else None
+
+    def holding(self):
+        """§43.7 step 4: a request reached its idle boundary (or swapped): no new message is handed to the harness;
+        it is refused `offline` `not_ready` before anything is handed over, as for a cell that isn't ready. A
+        `swapped` one holds only while the pin still names its copy as `next` (M1: committed or rolled back, it is
+        over, whatever is left to write) and its restart is under way (the launcher holds the request lock until it
+        execs) or its try runs (the start entry holds the try lock): a cell is never left deaf by a request nobody
+        runs, nor by an outcome that couldn't be written."""
+        pend = su_read_json(os.path.join(self.state, SU_PENDING_FILE))
+        if pend is None or pend.get("state") not in SU_HOLDING:
+            return False
+        if pend["state"] == "swapped":
+            pin = su_read_json(os.path.join(self.state, SU_PIN_FILE))
+            nxt = pin.get("next") if isinstance(pin, dict) else None
+            if not isinstance(nxt, dict) or nxt.get("id") != pend.get("copy"):
+                return False
+            return not (su_lock_free(self.state, SU_REQUEST_LOCK) and su_lock_free(self.state, SU_TRY_LOCK))
+        return True
+
+    def hand_lock(self):
+        """S1d: held (shared) from the holding() check until the message is handed over, so the launcher's boundary
+        (written under the exclusive lock) never falls between the two: a message that passed the check has reached
+        the harness before the boundary is written, and the launcher's second look sees its turn.
+
+        S1d-2 (the #3182 review's carry-over): taken at EVERY hand-over while the switch is on, whatever the pending
+        state says, so no unlocked read of the pending state (`accepted`, `staging`) can come before a boundary the
+        launcher writes meanwhile. Any error opening or locking the file fails OPEN (None: delivered as usual): a file
+        this proxy can't open, the launcher can't lock either, so no boundary can exist; such an error is logged
+        (update_hand_lock_failed, at most once a minute), since a proxy-only one (EMFILE, ENOLCK) while the launcher
+        can still lock leaves that one hand-over unguarded. The one refusal is the launcher holding it exclusively (it
+        writes the boundary): the caller, a link's reader, then waits at most SU_HAND_WAIT_S, and past that
+        BlockingIOError (not_ready, the sender tries again). Windows (a console launch restarts there too, S1d-2) has
+        no shared file lock: the proxy's hand-overs share one exclusive hold among themselves (_hand_win), which only
+        the launcher's exclusive lock excludes. Returns the lock to release(), or None."""
+        if not SU_SELF_UPDATE_ENABLED:
+            return None
+        if pf_win():
+            return self._hand_win()
+        return self._hand_take(shared=True)
+
+    def _hand_take(self, shared):
+        try:
+            fd = pf_open_regular(os.path.join(self.state, SU_BOUNDARY_LOCK), os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as e:
+            self._hand_failed(e)
+            return None   # fail open: the launcher can't have locked what can't be opened
+        try:
+            end = time.monotonic() + SU_HAND_WAIT_S
+            while True:
+                try:
+                    pf_lock(fd, blocking=False, shared=shared)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= end:
+                        raise
+                    time.sleep(0.02)
+        except BlockingIOError:
+            os.close(fd)
+            raise
+        except OSError as e:
+            os.close(fd)
+            self._hand_failed(e)
+            return None   # fail open: any other lock error (ENOLCK, ...)
+        except BaseException:
+            os.close(fd)
+            raise
+        return _SuFd(fd)
+
+    def _hand_failed(self, e):
+        """A hand-over that went unguarded (fail open), logged at most once a minute."""
+        now = time.monotonic()
+        last = self.quiet.get(("hand_lock", None))
+        if last is None or now - last >= 60:
+            self.quiet[("hand_lock", None)] = now
+            try:
+                self.p.event("update_hand_lock_failed", error=e.__class__.__name__,
+                             errno=getattr(e, "errno", None))
+            except Exception:  # noqa: BLE001 — logging never stops a delivery
+                pass
+
+    def _hand_win(self):
+        """Windows: one exclusive hold of the boundary lock shared by this proxy's hand-overs in flight: the first takes
+        it (waiting as above), the last one out lets it go. None: failed open, as above. #3193 L1: the wait for the
+        lock runs outside the mutex, and hand-overs that come during it wait for that one take and share its result
+        (the hold, BlockingIOError: not_ready, or None: failed open), so k of them never wait k x SU_HAND_WAIT_S."""
+        cv = self.__dict__.setdefault("_hand_cv", threading.Condition())
+        with cv:
+            st = self.__dict__.setdefault("_hand_st", {"n": 0, "lk": None, "taking": False, "gen": 0, "res": None})
+            seen = None   # the take this hand-over waited for
+            while st["lk"] is None:
+                if st["taking"]:
+                    seen = st["gen"]
+                    cv.wait()
+                    continue
+                if seen is not None and st["gen"] == seen + 1:   # that take's result is this hand-over's too
+                    if st["res"] == "busy":   # it found the launcher's lock
+                        raise BlockingIOError(errno.EAGAIN, "the launcher writes the boundary")
+                    if st["res"] == "failed":   # it failed open
+                        return None
+                break
+            if st["lk"] is not None:
+                st["n"] += 1
+                return _SuHandShare(cv, st)
+            st["taking"] = True
+        lk, res = None, "failed"
+        try:
+            lk = self._hand_take(shared=False)   # BlockingIOError: the launcher holds it (not_ready)
+        except BlockingIOError:
+            res = "busy"
+            raise
+        finally:
+            with cv:
+                st["taking"], st["res"] = False, res
+                st["gen"] += 1
+                if lk is not None:
+                    st["lk"], st["res"] = lk, "held"
+                    st["n"] += 1
+                cv.notify_all()
+        return _SuHandShare(cv, st) if lk is not None else None
+
+    def sweep(self):
+        try:
+            with SuLock(self.state, SU_STATE_LOCK, wait=SU_LOCK_BOUND_S):
+                self._pending()
+        except OSError as e:
+            self.p.event("update_hook_state_error", error=e.__class__.__name__)
+
+    @staticmethod
+    def _start_of(pid):
+        try:
+            return str(proc_start(pid)) if pid else None
+        except Exception:
+            return None
+
+    def publish(self):
+        """SU_HOOK_FILE in the cell's state dir: this proxy's pid, its launcher and harness with their starts (so a
+        reused pid is never taken for them), and the socket."""
+        path = os.path.join(self.state, SU_HOOK_FILE)
+        lp, hp = self._parent(), getattr(self.p, "harness_pid", None)
+        ready = self.ready()
+        doc = {"v": 1, "pid": os.getpid(), "start": self._start_of(os.getpid()), "launcher": lp,
+               "launcher_start": self._start_of(lp), "harness": hp, "harness_start": self._start_of(hp),
+               "sock": self.sock_path}
+        if ready:   # S1d: this start passed the proxy's checks (the launcher's start check reads it)
+            doc["ready"] = True
+            if self.kept():   # §35.4b keeps the cell stopped: the launcher doesn't wait for its harness either
+                doc["kept"] = True
+        doc["t"] = time.time()   # S1d: when it was published (the swap reads a mark published after the boundary)
+        att = self.attended()
+        if att is not None:   # S1d: kept across the restart, for text 7
+            doc["attended"] = att
+        try:
+            su_write_json(path, doc)
+            self.ready_seen, self.att_seen = ready, att
+            self.published = path
+        except OSError as e:
+            self.p.event("update_hook_unpublished", error=e.__class__.__name__)
+
+    def stop(self):
+        """Ends the accept loop (its socket shut down, so accept() wakes) and the sweep loop, and joins both."""
+        self.stopped = True
+        self.stop_ev.set()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        doc = su_read_json(self.published) if self.published else None
+        ours = doc is not None and doc.get("pid") == os.getpid()   # a newer proxy of this cell may own it by now
+        for path in ((self.sock_path, self.published) if ours else (self.sock_path,) if not self.published else ()):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        me = threading.current_thread()
+        for t in self.threads:
+            if t is not me:
+                t.join(SU_JOIN_S)
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def _accept(self):
+        while not self.stopped:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                if self.stopped:
+                    return
+                time.sleep(0.2)
+                continue
+            self.slots.acquire()
+            threading.Thread(target=self._serve_slot, args=(c,), daemon=True).start()
+
+    def _serve_slot(self, c):
+        try:
+            self._serve(c)
+        finally:
+            self.slots.release()
+
+    def _caller(self, c):
+        """(refusal or None, via). The hold socket's first check refuses; the rest only sets `via`."""
+        try:
+            cred = peer_cred(c)
+        except (OSError, ValueError):
+            cred = None
+        if cred is None or cred[1] is None:
+            return "unverified", None
+        if cred[1] != pf_uid():
+            return "other_user", None
+        via = "cell-local"
+        if sys.platform.startswith("linux"):   # the rest of the check runs on Linux only (/proc)
+            try:
+                if hold_peer_refusal(cred[0], cred[1], PersonHold._harness_pids(self)) is None:
+                    via = "cli"
+            except Exception:   # can't tell: never `cli`
+                via = "cell-local"
+        return None, via
+
+    def _serve(self, c):
+        try:
+            end = time.monotonic() + SU_HOOK_READ_S
+            why, via = self._caller(c)
+            if why is not None:   # refused before anything of it is read
+                self.p.event("update.refused", code=why, source=None)
+                c.settimeout(1.0)
+                c.sendall((json.dumps({"ok": False, "err": why}, separators=(",", ":")) + "\n").encode())
+                return
+            buf = b""
+            while b"\n" not in buf and len(buf) <= SU_HOOK_LINE_MAX:
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                c.settimeout(left)
+                try:
+                    d = c.recv(SU_HOOK_LINE_MAX + 1)
+                except socket.timeout:   # not one whole line within 5 s: bad_request (§35.4a)
+                    break
+                if not d:
+                    break
+                buf += d
+            line = buf.split(b"\n", 1)[0] if b"\n" in buf else None
+            ans = self.request(line, via)
+            c.settimeout(1.0)
+            c.sendall((json.dumps(ans, separators=(",", ":")) + "\n").encode())
+        except Exception as e:   # one bad connection never stops the hook
+            self.p.event("update_hook_conn_error", error=e.__class__.__name__)
+        finally:
+            try:
+                c.close()
+            except OSError:
+                pass
+
+    @staticmethod
+    def parse(line):
+        """The request, or None for anything §43.5 refuses `bad_request`."""
+        if line is None or len(line) > SU_HOOK_LINE_MAX:
+            return None
+        def no_dups(pairs):
+            if len({k for k, _ in pairs}) != len(pairs):
+                raise ValueError("duplicate key")
+            return dict(pairs)
+        try:
+            req = json.loads(line.decode("utf-8"), object_pairs_hook=no_dups)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            return None
+        if not isinstance(req, dict) or type(req.get("v")) is not int or req["v"] != 1:
+            return None
+        if req.get("op") == "update" and set(req) == {"v", "op", "target"} and \
+                (req["target"] == "latest" or su_version_ok(req["target"])):
+            return req
+        if req.get("op") == "update_cancel" and set(req) == {"v", "op"}:
+            return req
+        return None
+
+    def _tier(self):
+        m = getattr(self.p, "mesh", None)
+        return getattr(m, "tier", None)
+
+    def _log(self, rec, refusal=False):
+        """The audit record (the caller holds SU_STATE_LOCK) and its proxy.log mirror. A repeated refusal of one
+        source with one code is logged once a minute."""
+        if refusal:
+            k, now = (rec.get("source"), rec.get("code")), time.monotonic()
+            if now - self.quiet.get(k, float("-inf")) < SU_REFUSAL_QUIET_S:
+                return
+            self.quiet[k] = now
+        su_audit_append(self.state, rec)
+        self.p.event("update." + rec["state"], req_id=rec["req_id"], source=rec.get("source"),
+                     code=rec.get("code"))
+        try:
+            if os.lstat(os.path.join(self.state, SU_AUDIT_FILE)).st_size > SU_AUDIT_CAP:   # M2: the hard cap
+                su_audit_trim(self.state)
+        except OSError as e:
+            self.p.event("update_hook_trim_failed", error=e.__class__.__name__)
+
+    def _pending(self):
+        """The active pending request, or None. One nobody can run any more is ended `cannot_restart` here (at each
+        request and on the timer): see below. The caller holds SU_STATE_LOCK."""
+        path = os.path.join(self.state, SU_PENDING_FILE)
+        pend = su_read_json(path)
+        if pend is None or pend.get("state") not in SU_ACTIVE:
+            return None
+        t = pend.get("t") if isinstance(pend.get("t"), int) else 0
+        # nobody can run it: no launcher (gone, or never one), one that didn't take it in SU_UNCLAIMED_S, or a
+        # `staging` one whose launcher is gone (nobody holds the request lock): §43.10 cannot_restart, nothing changed
+        rid, now = pend.get("req_id"), time.time()
+        if pend["state"] == "accepted" and not su_lock_free(self.state, SU_REQUEST_LOCK):
+            self.held_since[rid] = now   # D1: the launcher still ends a request this one replaced: not unclaimed
+        waited = now - max(t, self.held_since.get(rid, 0))
+        if pend["state"] == "swapped":
+            return self._swapped(pend)
+        stale = (pend["state"] == "accepted" and (self._launcher() is None or waited > SU_UNCLAIMED_S)) or \
+                (pend["state"] in SU_LAUNCHER_HELD and su_lock_free(self.state, SU_REQUEST_LOCK))
+        if not stale:
+            return pend
+        undo = self._keep_undo(pend)
+        self._log(su_audit_record(rid, pend.get("source"), pend.get("target"), "refused", "cannot_restart",
+                                  frm=pend.get("from_version"), undo_pending=undo is not None))
+        self._clear()
+        self.held_since.pop(rid, None)
+        return None
+
+    def _swapped(self, pend):
+        """S1d: a `swapped` request is ended by the next start of the cell (the new copy's start check, or the previous
+        copy's launcher after a rollback), which says how it went. Only one nobody runs any more is ended here, from
+        what the pin shows: no restart under way (the request lock is free), no try running (the try lock is free),
+        its try not still armed for a start to come, and SU_SWAPPED_GRACE_S after this proxy's start (its launcher
+        reports first). M1: a try the pin no longer names as `next` (committed or rolled back) is over whatever locks
+        are held: one whose outcome its launcher couldn't write (a full disk, a lock that stayed held) is ended here
+        after the grace. The caller holds SU_STATE_LOCK."""
+        if time.monotonic() - self.t0 < SU_SWAPPED_GRACE_S:
+            return pend
+        pin = su_read_json(os.path.join(self.state, SU_PIN_FILE))
+        cid = pend.get("copy")
+        nxt = pin.get("next") if isinstance(pin, dict) else None
+        if not isinstance(pin, dict) or (isinstance(nxt, dict) and nxt.get("id") == cid):
+            if not su_lock_free(self.state, SU_REQUEST_LOCK) or not su_lock_free(self.state, SU_TRY_LOCK):
+                return pend   # its restart is under way, or its try runs (or a pin it can't read: theirs to say)
+            if isinstance(nxt, dict) and pin.get("tries_left") == 1:
+                return pend   # armed: the cell's next start runs the try and reports it
+        run = pin.get("run") if isinstance(pin, dict) else None
+        rb = pin.get("rolled_back") if isinstance(pin, dict) else None
+        if isinstance(run, dict) and run.get("id") == cid and su_version_ok(run.get("version")):
+            code, ver = "updated", run["version"]
+        elif isinstance(rb, list) and pend.get("version") in rb and isinstance(run, dict) and \
+                su_version_ok(run.get("version")):
+            code, ver = "rolled_back", run["version"]
+        else:
+            code, ver = "failed", None
+        rec = su_audit_record(pend.get("req_id"), pend.get("source"), pend.get("target"), "done", code,
+                              frm=None if ver is None else pend.get("from_version"), version=ver)
+        self._log(rec)
+        self._clear()
+        return None
+
+    def _keep_undo(self, pend):
+        """D2 and the S1d carry-over: what the request wrote (its pending state's undo record) is kept for the next
+        launcher before the request is ended; returns it (None: nothing to take back)."""
+        undo = pend.get("undo") if isinstance(pend.get("undo"), dict) and pend.get("undo") else None
+        if undo is not None:
+            su_undo_keep(self.state, pend.get("req_id"), undo)
+        return undo
+
+    def _clear(self):
+        try:
+            os.unlink(os.path.join(self.state, SU_PENDING_FILE))
+        except FileNotFoundError:
+            pass
+
+    def _launcher(self):
+        """The launcher that runs the job: SU_LAUNCHER_FILE names this proxy's parent. None: nobody can (a proxy
+        started some other way, tier b): the request is refused `cannot_restart` before anything happens."""
+        doc = su_read_json(os.path.join(self.state, SU_LAUNCHER_FILE))
+        if doc is None or doc.get("v") != 1 or doc.get("pid") != self._parent() or not su_version_ok(doc.get("version")):
+            return None
+        return doc
+
+    @staticmethod
+    def _parent():
+        return os.getppid()
+
+    def request(self, line, via):
+        req = self.parse(line)
+        rid = "u-" + secrets.token_hex(8)
+        try:
+            with SuLock(self.state, SU_STATE_LOCK, wait=SU_LOCK_BOUND_S):
+                if req is None:
+                    self._log(su_audit_record(rid, via, None, "refused", "bad_request"), refusal=True)
+                    return {"ok": False, "err": "bad_request"}
+                if req["op"] == "update_cancel":
+                    return self._cancel(via)
+                return self._update(rid, req["target"], via)
+        except BlockingIOError:              # the state stayed locked (another request or the launcher)
+            return {"ok": False, "err": "busy"}
+        except (OSError, ValueError) as e:   # its own state can't be read or written: never acted on
+            self.p.event("update_hook_state_error", error=e.__class__.__name__)
+            return {"ok": False, "err": "stage_failed"}
+
+    def _refuse(self, rid, via, target, code, frm=None, **extra):
+        self._log(su_audit_record(rid, via, target, "refused", code, frm=frm, version=extra.get("version")),
+                  refusal=True)
+        return {"ok": False, "err": code, **extra}
+
+    def _update(self, rid, target, via):
+        if not SU_SELF_UPDATE_ENABLED:               # the off switch: before any fetch, staging or pending write
+            return self._refuse(rid, via, target, SU_OFF_CODE)
+        launcher = self._launcher()
+        if launcher is None:
+            return self._refuse(rid, via, target, "cannot_restart")
+        status, run, rolled = su_pin_facts(self.state)
+        if status == "bad":
+            return self._refuse(rid, via, target, "stage_failed")
+        current = run if status == "ok" else launcher["version"]
+        if su_semver_key(current) is None:
+            return self._refuse(rid, via, target, "bad_request")
+        if target != "latest":                       # §43.4 rule 4; `latest` is decided on the verified manifest
+            order = su_semver_cmp(target, current)
+            if order == 0:
+                return self._refuse(rid, via, target, "up_to_date", current, version=current)
+            if order < 0:
+                return self._refuse(rid, via, target, "downgrade_refused", current)
+            if via != "cli" and target in rolled:
+                return self._refuse(rid, via, target, "version_unknown", current)
+        pend = self._pending()                       # rule 5: one request at a time
+        if pend is not None:
+            if via != "cli" or pend.get("source") == "cli" or pend.get("state") == "swapped":
+                return self._refuse(rid, via, target, "busy", current)
+            # §43.5: the person comes first: a waiting cell-local (or peer) request is cancelled in its favour; what
+            # it wrote stays recorded for the launcher (#3180 carry-over), and its record says so
+            undo = self._keep_undo(pend)
+            self._log(su_audit_record(pend.get("req_id"), pend.get("source"), pend.get("target"), "refused",
+                                      "cancelled", frm=pend.get("from_version"), undo_pending=undo is not None))
+            self._clear()
+        exempt = via == "cli" and self._tier() in SU_EXEMPT_TIERS
+        if not exempt:
+            code = su_rate_refusal(su_audit_read(self.state), via)
+            if code is not None:
+                return self._refuse(rid, via, target, code, current)
+        now = int(time.time())
+        su_write_json(os.path.join(self.state, SU_PENDING_FILE),
+                      {"v": 1, "req_id": rid, "source": via, "target": target, "from_version": current,
+                       "state": "accepted", "t": now, "exempt": exempt})
+        try:   # never accepted without its record: a log that can't be written takes the request back
+            self._log(su_audit_record(rid, via, target, "accepted", frm=current, exempt=exempt, now=now))
+        except OSError:
+            self._clear()
+            raise
+        return {"ok": True, "state": "accepted", "req_id": rid}
+
+    def _cancel(self, via):
+        pend = self._pending()
+        # `cli`: any request that hasn't swapped; `cell-local`: a cell-local or peer one (cancelling only tightens)
+        if pend is None or (via != "cli" and pend.get("source") == "cli") or pend.get("state") == "swapped":
+            return {"ok": False, "err": "not_cancellable"}   # §43.5: nothing pending, or after the swap
+        undo = self._keep_undo(pend)   # #3180 carry-over: kept for the launcher, and the record says so
+        self._log(su_audit_record(pend.get("req_id"), pend.get("source"), pend.get("target"), "refused",
+                                  "cancelled", frm=pend.get("from_version"), undo_pending=undo is not None))
+        self._clear()
+        return {"ok": True, "state": "cancelled", "req_id": pend.get("req_id")}
+
 
 # ---------------------------------------------------------------- the human cell, the client side (H4, spec v0.12 §34)
 # The proxy's half of the human cell: sealed frames (§34.6, §34.15.5) to and from the person's devices, the device
@@ -10082,7 +11201,7 @@ class Proxy:
             if self.quiet_notice("flows", quiet):   # #2309 (c)
                 return
             if self.note_sock and self.deliver("a4sx mesh (proxy notice)", self.note_sock, "prompting", text, nid,
-                                               **_harness_all(self)):
+                                               notice=True, **_harness_all(self)):
                 self.event("flows_notice", state=st, nid=nid)
         else:
             self.flows_bad_noticed = None
@@ -10495,6 +11614,8 @@ class Proxy:
             return self._codex_record()
         if self.conf.get("harness") in ACP_HARNESSES:
             return self._acp_record()
+        if self.conf.get("harness") == ATTACH_HARNESS:   # cc-live-attach: the session watching, if any
+            return self._attach_record()
         if self.harness_pid:
             r = self._record(os.path.join(self.sessions, f"{int(self.harness_pid)}.json"))
             if pf_win() and not (self._live(r) and int(r["pid"]) == int(self.harness_pid)):
@@ -10535,19 +11656,27 @@ class Proxy:
         self._win_alias = below[0][1] if len(below) == 1 else None
         return below[0][0] if len(below) == 1 else None
 
-    def deliver(self, from_label, mirror_sock, mode, text, msg_id, native_id=None, info=None, ctl=None, to=None):
+    def deliver(self, from_label, mirror_sock, mode, text, msg_id, native_id=None, info=None, ctl=None, to=None,
+                notice=False):
         """`info` (a dict, optional): {"uncertain": True} after a False when the line was handed over but no answer
         came, so it may have been written (HostHold never sends such a message twice). `ctl` (sender notices): a
         control frame to write instead of a message (from the mirror of `mirror_sock` when there is one). `to` (AHP
         phase 4): the pid of the harness to write to (False when it isn't live), or HARNESS_ALL (a notice: every
-        session of the cell; True when one took it)."""
+        session of the cell; True when one took it). `notice` (#3123 review D1): a proxy-authored notice (a mesh
+        notice such as link-down, a sender notice, a widening notice), not a peer's message: when the mirror it was
+        handed to goes down before it answers, the proxy writes it itself (a second copy of a notice is harmless, a
+        lost one is not); a message is never written twice. A control frame (`ctl`) counts as a notice."""
         if to == HARNESS_ALL:
             hs = self.harnesses() if getattr(self, "attached", None) else []
             if len(hs) > 1:
-                took = False
+                took = unsure = False
                 for r in hs:
-                    took = self.deliver(from_label, mirror_sock, mode, text, msg_id, native_id, None, ctl,
-                                        to=int(r["pid"])) or took
+                    sub = {} if info is not None else None   # #3123 review N1: each session's own `uncertain`
+                    took = self.deliver(from_label, mirror_sock, mode, text, msg_id, native_id, sub, ctl,
+                                        to=int(r["pid"]), notice=notice) or took
+                    unsure = unsure or bool(sub and sub.get("uncertain"))
+                if not took and unsure:   # none took it for sure, but one may have it
+                    info["uncertain"] = True
                 return took
             to = None
         h = self.harness(to) if to is not None else self.harness()
@@ -10562,6 +11691,9 @@ class Proxy:
             return self._deliver_codex(h, from_label, mirror_sock, mode, text, msg_id, ctl=ctl, info=info)
         if h.get("harness") in ACP_HARNESSES:   # an agy cell (experimental): its runner's ACP session
             return self._deliver_acp(h, from_label, mirror_sock, mode, text, msg_id, ctl=ctl, info=info)
+        if h.get("harness") == ATTACH_HARNESS:   # cc-live-attach: one JSON line to the session's watcher
+            return self._deliver_attach(h, from_label, mirror_sock, mode, text, msg_id, ctl=ctl, info=info,
+                                        native_id=native_id)
         # #2803 / §26.20a rule 2 (every host): in Claude Code's envelope the body stays as sent (not quoted), but the
         # envelope tag's case and look-alike forms are neutralised; a text without any is the very same string
         text = env_tag_neutral(text, raw=True)
@@ -10573,7 +11705,8 @@ class Proxy:
         if m is not None:   # #2130: from the mirror's own process, so Claude Code's receipt can reach the mirror
             try:
                 fr = ctl if ctl is not None else native_frame(mirror_sock, from_label, mode, text, native_id)
-                ok = self._deliver_via_mirror(m, h["messagingSocketPath"], json.dumps(fr), msg_id, info=info)
+                ok = self._deliver_via_mirror(m, h["messagingSocketPath"], json.dumps(fr), msg_id, info=info,
+                                              notice=notice or ctl is not None)
             except ValueError as e:
                 self.event("drop", reason=f"harness_unreachable:{e.__class__.__name__}", msg_id=msg_id)
                 return False
@@ -10703,8 +11836,11 @@ class Proxy:
             prompt = chat if isinstance(chat, str) else grok_prompt_text(
                 from_label, text, kind, (info or {}).get("sender_class"), (info or {}).get("sender_definer"))
             how = acp_cell_inject(sock, prompt, info=info,   # a person's chat line keeps the proxy's HC_CHAT_* line
-                                  key=acp_read_key((getattr(self, "conf", None) or {}).get("acp_key_file")))
+                                  key=acp_read_key((getattr(self, "conf", None) or {}).get("acp_key_file")),
+                                  peer=(info or {}).get("peer"))
         except AcpCellRefused as e:
+            if e.kind == "bad_body" and isinstance(info, dict):
+                info["nack"] = "bad_body"
             self.event("drop", reason=f"{kind}_refused:{e.kind}", msg_id=msg_id)
             return False
         except AcpCellUncertain as e:
@@ -10714,6 +11850,199 @@ class Proxy:
             self.event("drop", reason=f"harness_unreachable:{e.__class__.__name__}", msg_id=msg_id)
             return False
         self.event("delivered", msg_id=msg_id, from_name=from_label, mode=mode, by=f"{kind}:{how}")
+        return True
+
+    def _attach_record(self):
+        """A claude-attach cell's harness (cc-live-attach §2.3), as a Claude-shaped record: on Windows the bound
+        session itself while its inbox pipe can take messages (_attach_pipe_record), else the newest live watcher's
+        session and claude process while one is connected, else None (presence withdrawn; a message gets `offline` /
+        `not_ready`, §8.2a step 9)."""
+        r = self._attach_pipe_record()   # inbox delivery: the bound session's own pipe, no watcher needed
+        if r is not None:
+            return r
+        return self._attach_watch_record()
+
+    def _attach_watch_record(self):
+        """The newest live watcher's session and claude process as a Claude-shaped record, else None."""
+        ep = getattr(self, "attach_ep", None)
+        w = ep.newest() if ep is not None else None
+        if w is None:
+            return None
+        return {"pid": int(w.host[0]), "procStart": w.host[1], "harness": ATTACH_HARNESS, "name": self.agent,
+                "sessionId": w.sid, "status": "idle"}
+
+    def _attach_pipe_record(self):
+        """Windows inbox delivery for claude-attach: the newest live Claude Code session bound to this cell whose own
+        session record (<Claude config>/sessions/<pid>.json, the one cross-session messaging uses) names an inbox
+        pipe, as a Claude-shaped record carrying that pipe; else None (the watcher path then applies). The process
+        must still be the one that registered (pid and start), the record must be its own, and the binding this
+        cell's. A4SX_ATTACH_PIPE=0 turns it off. Looked up at most once per ATTACH_PIPE_CACHE_S."""
+        if not attach_pipe_on():
+            return None
+        ep = getattr(self, "attach_ep", None)
+        if ep is None:
+            return None
+        now = time.monotonic()
+        hit = getattr(self, "_attach_pipe_cache", None)
+        if hit is not None and now - hit[0] < ATTACH_PIPE_CACHE_S:
+            return hit[1]
+        out = None
+        try:
+            seen = set()
+            for reg in sorted(_attach_regs(ep.dir)[1], key=lambda x: x["seq"], reverse=True):
+                k = (reg["host_pid"], reg["proc_start"])
+                if k in seen:
+                    continue
+                seen.add(k)
+                got = attach_resolve(ep.dir, *k)
+                if got is None or got[1].get("instance_id") != ep.iid or not attach_live(*k):
+                    continue
+                sdir = attach_cc_sessions_dir(reg.get("cc_config"))
+                r = self._record(os.path.join(sdir, f"{k[0]}.json"))
+                if not r or int(r["pid"]) != k[0] or r.get("sessionId") != got[0]:
+                    break   # N-A: the newest bound live session decides, never an older one
+                if not pf_start_matches(r.get("procStartFt") or r.get("procStart"), k[1]):
+                    break   # N-A: the newest bound live session decides, never an older one
+                pipe = r.get("messagingSocketPath")
+                if not pf_is_pipe_path(pipe) or r.get("peerProtocol") not in ATTACH_PIPE_PEER_PROTOCOLS:
+                    break   # Claude Code's own mechanism: only the inbox format this was built against
+                cfg = reg.get("cc_config")
+                inbound = attach_cc_inbound(cfg if isinstance(cfg, str) and os.path.isabs(cfg)
+                                            else os.path.dirname(sdir), reg.get("cwd"))
+                verdict = attach_inbound_verdict(inbound)
+                if verdict is not None:   # D-B: the session itself, so a peer's message is refused with its reason
+                    out = {"pid": k[0], "procStart": k[1], "harness": ATTACH_HARNESS, "name": self.agent,
+                           "sessionId": got[0], "status": "idle", "verdict": verdict}
+                    break
+                cls = attach_pipe_class(attach_read_mode(ep.dir, got[0]), inbound)
+                if cls is None:
+                    break   # B1: Claude Code may hold what goes in: the watcher path (N-A: the newest reg decides)
+                out = {"pid": k[0], "procStart": k[1], "harness": ATTACH_HARNESS, "name": self.agent,
+                       "sessionId": got[0], "status": "idle", "messagingSocketPath": pipe, "ccSessions": sdir,
+                       "permClass": cls}
+                break
+        except (OSError, ValueError, TypeError, KeyError):
+            out = None
+        self._attach_pipe_cache = (now, out)
+        return out
+
+    def _attach_verdict_for(self, h):
+        """D-B for a watcher's session: its reg (this host pid and start, its session id) gives the session's Claude
+        config dir and folder; attach_inbound_verdict of what its settings say. None when nothing says hold/refuse."""
+        ep = getattr(self, "attach_ep", None)
+        if ep is None:
+            return None
+        try:
+            mine = [r for r in _attach_regs(ep.dir)[1] if r["host_pid"] == int(h["pid"])
+                    and r["proc_start"] == str(h.get("procStart")) and r["session_id"] == h.get("sessionId")]
+        except (OSError, ValueError, TypeError, KeyError):
+            return "hold"   # can't tell what the session's settings say: fail closed
+        if not mine:
+            # #3303 re-review BLOCK 2 (§41.I.2.5): no reg (a watch from an older hook) still decides by the layers it
+            # can read: the managed ones and the fallback config dir (no working folder known)
+            return attach_inbound_verdict(attach_cc_inbound(os.path.dirname(attach_cc_sessions_dir()), None))
+        reg = max(mine, key=lambda r: r["seq"])
+        cfg = reg.get("cc_config")
+        cfg = cfg if isinstance(cfg, str) and os.path.isabs(cfg) else os.path.dirname(attach_cc_sessions_dir())
+        return attach_inbound_verdict(attach_cc_inbound(cfg, reg.get("cwd")))
+
+    def _deliver_attach(self, h, from_label, mirror_sock, mode, text, msg_id, ctl=None, info=None, native_id=None):
+        if ctl is None and isinstance(text, str) and text.startswith(RELAY_FIRST):
+            # D-B (cell01 bda776c8, 53bf8148): never around what the person set the host to do with messages from
+            # other sessions, on the pipe and the watcher path alike: refuse, or (no releasable a4sx hold for an
+            # attached session yet) not delivered, each with its reason; never the watcher instead
+            verdict = h["verdict"] if "verdict" in h else self._attach_verdict_for(h)
+            if verdict is not None:
+                why = "refused_by_host" if verdict == "refuse" else "held_by_host"
+                self.event("attach_host_setting", reason=why, msg_id=msg_id)
+                if info is not None:
+                    info["nack"] = why
+                return False
+        if "verdict" in h:   # a4sx's own notice to a session whose setting refuses or holds: the watcher, if any
+            h = self._attach_watch_record()
+            if h is None:
+                self.event("drop", reason="attach_no_watcher", msg_id=msg_id)
+                return False
+        if h.get("messagingSocketPath") and ctl is None and attach_pipe_holds(h.get("permClass"), mode):
+            # #3303 B1: Claude Code would hold this one (its stamp and the session's class differ) and tell no one:
+            # the watcher path for it, never an `inbox` receipt for a held message
+            self.event("attach_pipe_skip", reason="would_hold", msg_id=msg_id)
+            h = self._attach_watch_record()
+            if h is None:
+                self.event("drop", reason="attach_no_watcher", msg_id=msg_id)
+                return False
+        if h.get("messagingSocketPath") and self._win_harness_token(h) is None:
+            # #3303 S2: Claude Code's Windows inbox needs the auth line; without the session's key nothing goes into
+            # the pipe (it would be dropped there and still count as delivered): the watcher path, before any write
+            self.event("harness_no_key", pid=int(h["pid"]))
+            self._attach_pipe_cache = None
+            h = self._attach_watch_record()
+            if h is None:
+                self.event("drop", reason="attach_no_watcher", msg_id=msg_id)
+                return False
+        if h.get("messagingSocketPath"):   # inbox delivery (_attach_pipe_record): as for a launched Claude Code
+            ptext = env_tag_neutral(text, raw=True) if isinstance(text, str) else text
+            if isinstance(text, str) and max(len(text.encode("utf-8", "surrogatepass")),
+                                             len(ptext.encode("utf-8", "surrogatepass"))) > ATTACH_TEXT_MAX:
+                self.event("drop", reason="too_large_after_normalise", msg_id=msg_id)   # §41.I.2.4/5: before and after
+                return False
+            # N1: a notice or control frame (no `info`) gets a local one, so a failure after its write started is
+            # never taken for "nothing went out" (the watcher would get a second copy)
+            pinfo = info if info is not None else {}
+            ok = self._deliver_pipe(h["messagingSocketPath"], from_label, mirror_sock, mode, ptext, msg_id, native_id,
+                                    **({"ctl": ctl} if ctl is not None else {}), info=pinfo, rec=h)
+            if ok or pinfo.get("uncertain"):
+                return ok
+            self._attach_pipe_cache = None   # the pipe failed before anything went out: the watcher may take it
+            h = self._attach_watch_record()
+            if h is None:
+                return False
+        return self._deliver_attach_watch(h, from_label, mirror_sock, mode, text, msg_id, ctl=ctl, info=info)
+
+    def _deliver_attach_watch(self, h, from_label, mirror_sock, mode, text, msg_id, ctl=None, info=None):
+        """A mesh message (or a4sx's own notice) to the session's watcher as ONE JSON line (§2.4): a peer's body
+        through hc_neutral_lines (markup), marked as a remote peer's, never its user's; `from` is the proxy's verified
+        sender name. True only once every byte of the line was written to the watcher's socket; a write that failed
+        after a byte went out is `uncertain` (never sent twice). Every failure is a drop with a fixed reason."""
+        if ctl is not None:   # a sender notice's control frame: notices come as text turns (NOTICE_TURN_HARNESSES)
+            self.event("drop", reason="attach_no_ctl", msg_id=msg_id)
+            return False
+        ep = getattr(self, "attach_ep", None)
+        w = ep.watcher(h.get("sessionId")) if ep is not None else None
+        if w is None or not isinstance(text, str):
+            self.event("drop", reason="attach_no_watcher", msg_id=msg_id)
+            return False
+        first, _, rest = text.partition("\n")
+        raw, nl, last = rest.rpartition("\n")
+        if text.startswith(RELAY_FIRST) and nl and last.startswith(RELAY_LAST):
+            body = hc_neutral_lines(raw, PEER_TEXT_HOSTS.get(ATTACH_HARNESS, "markup"))
+            if len(raw.encode("utf-8", "surrogatepass")) > ATTACH_TEXT_MAX \
+                    or len(body.encode("utf-8", "surrogatepass")) > ATTACH_TEXT_MAX:
+                self.event("drop", reason="too_large_after_normalise", msg_id=msg_id)
+                return False
+            name = ATTACH_FROM_DROP_RE.sub("", str(from_label or "").partition(" (")[0])[:64]
+            line = {"type": "a4sx.peer_message", "from": name, "to": self.agent, "mesh": w.mesh,
+                    "authority": "none", "note": ATTACH_NOTE, "msg_id": mesh_echo_id(msg_id),
+                    "received_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "body": body}
+            # cell01 4129d61d / 5b5eeaa3: the raw text and its metadata go to the cell's private message store, so
+            # read_message can give the whole text when the watch line had to be short (never lost on a restart)
+            ep.store_message({"msg_id": line["msg_id"], "from": name, "to": self.agent, "mesh": w.mesh,
+                              "received_at": line["received_at"], "raw": raw})
+        else:   # a4sx's own notice (no relay lines): its text, normalised and tag-neutral
+            line = {"type": "a4sx.notice", "authority": "a4sx", "to": self.agent,
+                    "text": env_tag_neutral(hc_normalise(text))}
+        try:
+            data = (json.dumps(line, ensure_ascii=True, separators=(",", ":")) + "\n").encode("ascii")
+        except (TypeError, ValueError):
+            self.event("drop", reason="attach_bad_message", msg_id=msg_id)
+            return False
+        ok, began = w.send(data)
+        if not ok:
+            if began and info is not None:
+                info["uncertain"] = True
+            self.event("drop", reason="attach_write_failed", msg_id=msg_id)
+            return False
+        self.event("delivered", msg_id=msg_id, from_name=from_label, mode=mode, by=ATTACH_HARNESS)
         return True
 
     BROWSER_ACK_WAIT_S = 5.0
@@ -10796,13 +12125,28 @@ class Proxy:
                     return None if m.get("reader") is threading.current_thread() else m
         return None
 
-    def _deliver_via_mirror(self, m, path, line, msg_id, info=None):
+    def _deliver_via_mirror(self, m, path, line, msg_id, info=None, notice=False):
         """Hand one delivery to the mirror `m` and wait for its answer: True / False, or None when it couldn't be
-        handed over at all (the caller then delivers itself; the message was not written)."""
+        handed over at all (the caller then delivers itself; the message was not written).
+
+        #3036 C10: a mirror that goes down or is removed meanwhile wakes the wait at once (_mirror_gone), never
+        MIRROR_DELIVER_WAIT_S later, so the link reader that handed it goes on to the link's own down handling. Once
+        handed over, the mirror may already have written the line (it is alive until its control channel closes, and
+        then waits only for Claude Code's close), so a message ends as the timeout does, only at once: False and
+        `uncertain`, never sent twice (#2177). `notice` (a proxy-authored notice, e.g. mesh_link_notice's link-down
+        text through mesh_local_notice, or a control frame such as a native receipt): None instead, so the caller
+        delivers it itself: a second copy of a notice is harmless, a lost one is not."""
         with self.lock:
-            self.mdeliv_rid += 1
-            rid = self.mdeliv_rid
-            slot = self.mdeliv[rid] = [threading.Event(), None]
+            if m.get("gone"):   # down before we could hand it over: not written
+                gone = True
+            else:
+                gone = False
+                self.mdeliv_rid += 1
+                rid = self.mdeliv_rid
+                slot = self.mdeliv[rid] = [threading.Event(), None, m]
+        if gone:
+            self.event("mirror_deliver_unavailable", msg_id=msg_id, error="mirror_down")
+            return None
         req = (json.dumps({"op": "deliver", "rid": rid, "path": path, "line": line}) + "\n").encode()
         try:
             with m["wlock"]:
@@ -10815,6 +12159,14 @@ class Proxy:
         got = slot[0].wait(MIRROR_DELIVER_WAIT_S)
         with self.lock:
             self.mdeliv.pop(rid, None)
+        if got and slot[1] is None:   # woken by _mirror_gone: no answer will come
+            if notice:   # a proxy notice: the caller delivers it itself (a duplicate is harmless, a loss is not)
+                self.event("mirror_deliver_unavailable", msg_id=msg_id, error="mirror_down")
+                return None
+            self.event("drop", reason="harness_unreachable:mirror_down", msg_id=msg_id)
+            if info is not None:
+                info["uncertain"] = True   # handed over: the mirror may have written it
+            return False
         if not got:
             self.event("drop", reason="harness_unreachable:mirror_timeout", msg_id=msg_id)
             if info is not None:
@@ -10832,17 +12184,30 @@ class Proxy:
     def _mirror_delivered(self, ev):
         with self.lock:
             slot = self.mdeliv.get(ev.get("rid")) if isinstance(ev.get("rid"), int) else None
+            if slot is not None and slot[1] is None:
+                slot[1] = ev
         if slot is not None:
-            slot[1] = ev
             slot[0].set()
+
+    def _mirror_gone(self, m):
+        """#3036 C10: the mirror `m` went down or was removed. Every delivery still waiting on its answer is woken
+        now (one whose answer came already keeps it; one without gives up at once), and none is handed to it after
+        this. An answer counts only when _mirror_delivered recorded it under the lock before the waiter took its slot
+        back (also under the lock), so an `ok` already in hand is never thrown away."""
+        with self.lock:
+            m["gone"] = True
+            slots = [s for s in (getattr(self, "mdeliv", None) or {}).values() if s[2] is m]
+        for s in slots:
+            s[0].set()
 
     def _win_harness_token(self, h):
         """Windows: the token Claude Code published for its inbox next to its session record,
         <sessions>/<pid>.<sha256 of its socket path>.key ({peerToken, procStartFt, ...}, 0600, ours to read). A key
         whose start time is not the harness's belongs to an earlier process with that pid and is skipped."""
         pid, sock = int(h["pid"]), h.get("messagingSocketPath") or ""
+        sdir = h.get("ccSessions") or self.sessions   # claude-attach: the session's own Claude config dir
         try:
-            names = os.listdir(self.sessions)
+            names = os.listdir(sdir)
         except OSError:
             return None
         exact = {hashlib.sha256(p.encode()).hexdigest() for p in (sock, os.path.normpath(sock), os.path.abspath(sock))}
@@ -10851,7 +12216,7 @@ class Proxy:
                        key=lambda n: n.split(".")[1] not in exact)
         for n in cands:
             try:
-                with open(os.path.join(self.sessions, n), encoding="utf-8") as f:
+                with open(os.path.join(sdir, n), encoding="utf-8") as f:
                     d = json.loads(f.read(4097))
             except (OSError, ValueError):
                 continue
@@ -10859,6 +12224,8 @@ class Proxy:
             if not (isinstance(tok, str) and re.fullmatch(r"[0-9a-f]{32}", tok)):
                 continue
             started = d.get("procStartFt") or d.get("procStart")
+            if started is None and h.get("ccSessions"):
+                continue   # #3303 S-C: an attached session's key must name its start (§41.I.2.5)
             if started is None or pf_start_matches(started, h.get("procStartFt") or h.get("procStart")):
                 return tok
         return None
@@ -10876,13 +12243,16 @@ class Proxy:
             return False, "pipe_not_harness"
         return True, ""
 
-    def _deliver_pipe(self, path, from_label, mirror_sock, mode, text, msg_id, native_id=None, ctl=None, info=None):
+    def _deliver_pipe(self, path, from_label, mirror_sock, mode, text, msg_id, native_id=None, ctl=None, info=None,
+                      rec=None):
         """Windows: a harness started with --messaging-socket-path \\\\.\\pipe\\NAME listens on a named pipe. The
         pipe's server is checked (pid and user) before the inbox token or the message go out. `native_id` as in
-        native_frame: Claude Code's hold receipt names it, so it must be the frame's msg_id here too (#2153)."""
+        native_frame: Claude Code's hold receipt names it, so it must be the frame's msg_id here too (#2153). `rec`
+        (#3303 S-B, claude-attach): the record the caller already checked (its pipe, hold class, key), used as it is,
+        never looked up again; without its key nothing is written."""
         try:
             fr = ctl if ctl is not None else native_frame(mirror_sock, from_label, mode, text, native_id)
-            h = self.harness()
+            h = rec if rec is not None else self.harness()
             if not h:
                 self.event("drop", reason="no_harness", msg_id=msg_id)
                 return False
@@ -10892,6 +12262,9 @@ class Proxy:
                     self.event("drop", reason=why, msg_id=msg_id)
                     return False
                 tok = self._win_harness_token(h)
+                if tok is None and rec is not None:   # S-B: an attached session's inbox needs the auth line
+                    self.event("harness_no_key", pid=int(h["pid"]))
+                    return False
                 if tok is not None:
                     f.write((json.dumps({"type": "auth", "token": tok}) + "\n").encode())
                 if info is not None:   # #2177: from here on (the write, the close) the line may be there
@@ -11047,10 +12420,10 @@ class Proxy:
         that sent it."""
         to = _harness_to(self._sender_of(nid.rsplit("-", 1)[-1]) if isinstance(nid, str) else None)
         m = self.mirrors.get(target)
-        if m and self.deliver(f"{target} (proxy notice)", m["sock"], "prompting", text, nid, **to):
+        if m and self.deliver(f"{target} (proxy notice)", m["sock"], "prompting", text, nid, notice=True, **to):
             return True
         return bool(self.note_sock) and self.deliver(f"a4sx mesh (proxy notice about {target})"[:FROM_NAME_MAX],
-                                                     self.note_sock, "prompting", text, nid, **to)
+                                                     self.note_sock, "prompting", text, nid, notice=True, **to)
 
 
     def _sender_of(self, msg_id):
@@ -11557,7 +12930,8 @@ class Proxy:
             if ent is None or ent["name"] != target:   # only the mirror the message came from may answer for it
                 continue
             hit += 1
-            self.send_rcpt(ent, status, detail)
+            # #2438: Claude Code's own `held` may beat the predicted one (send_rcpt says each status once): same cause
+            self.send_rcpt(ent, status, ent.get("cause") if status == "held" and detail is None else detail)
         if not hit:
             self.event("drop", reason="harness_receipt_unmatched", name=target, status=status)
 
@@ -11608,7 +12982,8 @@ class Proxy:
         if not m:
             return False
         text = f"a4sx: new peer allowed: {name} ({direction})\n[a4sx msg {marker(nid)}]"
-        if self.deliver(f"{name} (proxy notice)", m["sock"], "prompting", text, nid, **_harness_all(self)):
+        if self.deliver(f"{name} (proxy notice)", m["sock"], "prompting", text, nid, notice=True,
+                        **_harness_all(self)):
             self.event("widening_notice", name=name, nid=nid)
             return True
         return False
@@ -11673,7 +13048,7 @@ class Proxy:
 
     def _start_zygote(self):
         ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "zygote", str(theirs.fileno())],
+        p = subprocess.Popen(self_argv() + ["zygote", str(theirs.fileno())],
                              pass_fds=[theirs.fileno()], stdin=subprocess.DEVNULL, preexec_fn=_pdeathsig,
                              env={**os.environ, "A4SX_IPC_PARENT_PID": str(os.getpid())})
         theirs.close()
@@ -11748,7 +13123,8 @@ class Proxy:
             self.zygote[0].kill()
             self.zygote = None
         self.zygote_fails += 1
-        delay = min(ZYGOTE_BACKOFF_MAX_S, 0.5 * 2 ** (self.zygote_fails - 1)) * (0.5 + secrets.randbelow(1000) / 1000)
+        delay = min(ZYGOTE_BACKOFF_MAX_S, 0.5 * 2 ** min(self.zygote_fails - 1, BACKOFF_DOUBLINGS_MAX)) * (
+            0.5 + secrets.randbelow(1000) / 1000)
         self.zygote_next = time.monotonic() + delay
         self.retry_sync_at(delay)
         self.event("zygote_down", fails=self.zygote_fails, retry_s=round(delay, 2))
@@ -11766,7 +13142,8 @@ class Proxy:
         """The zygote is fine but could not fork this mirror (out of fds or processes): hold this one mirror
         back, exponentially with jitter, instead of retrying it every second while the shortage lasts."""
         n = self.mirror_fails.get(name, (0, 0.0))[0] + 1
-        delay = min(ZYGOTE_BACKOFF_MAX_S, 1.0 * 2 ** (n - 1)) * (0.5 + secrets.randbelow(1000) / 1000)
+        delay = min(ZYGOTE_BACKOFF_MAX_S, 1.0 * 2 ** min(n - 1, BACKOFF_DOUBLINGS_MAX)) * (
+            0.5 + secrets.randbelow(1000) / 1000)
         self.mirror_fails[name] = (n, time.monotonic() + delay)
         self.retry_sync_at(delay)
         self.event("mirror_backoff", name=name, fails=n, retry_s=round(delay, 2), error=str(why)[:80])
@@ -11834,8 +13211,8 @@ class Proxy:
         and retried later."""
         win = pf_win()
         try:
-            p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "mirror", name, self.sessions,
-                                  self.sockdir, mirror_sid(aid, name)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            p = subprocess.Popen(self_argv() + ["mirror", name, self.sessions, self.sockdir, mirror_sid(aid, name)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1,
                                  env=mirror_env(os.environ) if win else {**os.environ,
                                                                           "A4SX_IPC_PARENT_PID": str(os.getpid())},
@@ -11878,9 +13255,14 @@ class Proxy:
         with self.lock:
             m = self.mirrors.pop(name, None)
         if m:
-            m["proc"].stop()
-            if not m["proc"].wait(3):
-                m["proc"].terminate()
+            try:
+                self._mirror_gone(m)   # #3036 C10: before the stop and its up to 3 s wait
+            except Exception as e:   # never skips the stop below
+                self.event("drop", reason=f"mirror_error:{e.__class__.__name__}", name=name)
+            finally:
+                m["proc"].stop()
+                if not m["proc"].wait(3):
+                    m["proc"].terminate()
             self.event("mirror_down", name=name)
 
     def chat_mirror(self):
@@ -12001,9 +13383,14 @@ class Proxy:
             pass
         finally:
             m["proc"].dead.set()
-            reap = getattr(m["proc"], "reap", None)
-            if reap is not None:   # a mirror process of ours (Windows, macOS): no zombie left behind
-                reap()
+            try:
+                self._mirror_gone(m)   # #3036 C10: no answer comes from it any more
+            except Exception as e:   # never skips the reap below
+                self.event("drop", reason=f"mirror_error:{e.__class__.__name__}", name=name)
+            finally:
+                reap = getattr(m["proc"], "reap", None)
+                if reap is not None:   # a mirror process of ours (Windows, macOS): no zombie left behind
+                    reap()
             with self.lock:
                 lost = self.mirrors.get(name) is m   # died on its own (not dropped): bring it back if wanted
                 if lost:
@@ -12340,7 +13727,8 @@ class Proxy:
                 self.queue_bytes += size
                 if target in self.by_name:   # back but not ready: the next try comes later (backoff), never at once
                     item["tries"] = tries + 1
-                    item["next_try"] = time.monotonic() + min(DELIVERY_RETRY_MAX_S, 2.0 ** item["tries"])
+                    item["next_try"] = time.monotonic() + min(DELIVERY_RETRY_MAX_S,
+                                                              2.0 ** min(item["tries"], BACKOFF_DOUBLINGS_MAX))
             elif self.queue_bytes + size > DELIVERY_QUEUE_BYTES_MAX:
                 full, total = len(q), True
             elif len(q) >= d["queue_max"]:
@@ -12385,7 +13773,13 @@ class Proxy:
         if wake is not None and not text and not behind and local_fault != "mesh_auth_failed":
             key = "waking" if wake[0] == "waking" else "wake_failed"
             why = MESH_WAKE_WHY.get(wake[2]) if wake[0] == "failed" else None
-        if not quiet:   # #2434: a resend after a duplicate-link close is the proxy's own business: nothing to say
+        hold = (not quiet and key == "queued" and wake is None and not front
+                and callable(getattr(mesh, "on_demand_reach", None)) and mesh.on_demand_reach(aid))
+        if hold:   # new cell, no link: an online peer linked on demand; told only if THIS item still waits after the hold
+            # (a requeued copy is a new item without the mark: its own notice, or none when paced, says the rest)
+            with self.lock:
+                item["hold_until"] = time.monotonic() + QUEUED_NOTICE_HOLD_S
+        elif not quiet:   # #2434: a resend after a duplicate-link close is the proxy's own business: nothing to say
             self._tell(target, msg_id, self.delivery_text(key, target, until=until, **({"why": why} if why else {})),
                        at_send=text is None)
         if item.pop("telling", None):   # the answer is out: from now on a refusal is _wake_for's to tell
@@ -12405,6 +13799,17 @@ class Proxy:
         if wake is not None and wake[0] == "waking":   # the wake hook: the registry wakes it (once per window)
             threading.Thread(target=self._wake_for, args=(target, aid, msg_id, until), daemon=True).start()
         return True
+
+    def _queued_notice_late(self, target, item):
+        """New cell, no link: the held notice for a queue item still waiting QUEUED_NOTICE_HOLD_S after it was queued
+        ("queued"), or after the receiver answered a drained, held one "not ready" ("requeued") or "rate limited"
+        ("requeued_rate_limited"; cell01 da0d9260): queue_tick found its mark. An ordinary notice (the old way), not
+        the SendMessage hook: the send has long returned."""
+        key = item.pop("hold_key", None) or "queued"
+        fmt = "%H:%M" if time.gmtime(item["exp"] / 1000)[:3] == time.gmtime()[:3] else "%Y-%m-%d %H:%M"
+        extra = {"why": NOTICE_REASONS["rate_limited"]} if key == "requeued_rate_limited" else {}
+        self._tell(target, item["mid"], self.delivery_text(key, target, **extra,
+                                                           until=time.strftime(fmt, time.gmtime(item["exp"] / 1000))))
 
     def _wake_for(self, target, aid, msg_id, until):
         """Ask the registry to wake `aid`. When no wake comes, every message waiting on it loses its "asked to wake"
@@ -12465,6 +13870,7 @@ class Proxy:
         with self.lock:
             for x in items:
                 x["wake"], x["wake_t"] = True, now
+                x.pop("hold_until", None)   # #3236 review M1: asked to wake: the wake's notices speak, not the hold
         first = items[0]
         fmt = "%H:%M" if time.gmtime(first["exp"] / 1000)[:3] == time.gmtime()[:3] else "%Y-%m-%d %H:%M"
         threading.Thread(target=self._wake_for, args=(target, aid, first["mid"],
@@ -12529,6 +13935,10 @@ class Proxy:
                         return
                     item = q.popleft()
                     self.queue_bytes -= item.get("size", 0)
+                    # #3236 review M1: it leaves the queue here (sent, or put back as the same item by a requeue,
+                    # whose own notice or silence says the rest): the held notice never follows it, unless the
+                    # receiver's answer re-arms it below (cell01 da0d9260)
+                    held = item.pop("hold_until", None) is not None
                 if self.cell_aid(name) not in (None, item.get("aid")):   # another cell took the name meanwhile
                     self.outcome("out", name, None, item["mid"], "refused", "other_cell")
                     self._tell(name, item["mid"], self.delivery_text("queue_other_cell", name), native="dropped")
@@ -12553,6 +13963,7 @@ class Proxy:
                 finally:
                     with self.lock:
                         self.drain_waits.pop(item["mid"], None)
+                        why = (getattr(self, "drain_why", None) or {}).pop(item["mid"], None)
                 if got == "requeue_race":   # #2434: lost in a reconnect race, the pair still connected: again, quietly
                     item["race"] = True
                     with self.lock:
@@ -12561,7 +13972,19 @@ class Proxy:
                     self.event("queued", name=name, msg_id=item["mid"], again="link_race")
                 if got in ("requeue", "requeue_late", "requeue_race"):   # offline again, or back but not ready: first again
                     item["tries"] = item.get("tries", 0) + 1
-                    item["next_try"] = time.monotonic() + min(DELIVERY_RETRY_MAX_S, 2.0 ** item["tries"])
+                    item["next_try"] = time.monotonic() + min(DELIVERY_RETRY_MAX_S,
+                                                              2.0 ** min(item["tries"], BACKOFF_DOUBLINGS_MAX))
+                    if held and got == "requeue" and why in DRAIN_REQUEUE_REASONS:
+                        # cell01 da0d9260: a held item the receiver answered "not ready" (`offline`) or "rate limited"
+                        # keeps its hold: told after QUEUED_NOTICE_HOLD_S from the FIRST such answer if still queued
+                        # (never pushed back by the retries), in words that fit the answer, never "offline"
+                        item["hold_until"] = item.setdefault("hold_due", time.monotonic() + QUEUED_NOTICE_HOLD_S)
+                        item["hold_key"] = "requeued_rate_limited" if why == "rate_limited" else "requeued"
+                    elif held and "hold_due" in item and got != "requeue_late":
+                        # #3236 final review: armed by such an answer, then a retry that ended without one (no slot, a
+                        # dead link, an error) or in a race: the hold stands (its deadline, its words); requeue_late
+                        # has its own Correction. An item never armed (no hold_due) is never armed here
+                        item["hold_until"] = item["hold_due"]
                     with self.lock:
                         self.queues.setdefault(name, collections.deque()).appendleft(item)
                         self.queue_bytes += item.get("size", 0)
@@ -12611,6 +14034,11 @@ class Proxy:
             # a rate limit never says "requeued_late" (its text names a cell that was offline; review S2): quietly
             slot[1] = ("requeue_late" if late and reason == "offline" else "requeue") \
                 if reason in DRAIN_REQUEUE_REASONS else None
+            if slot[1] == "requeue":   # cell01 da0d9260: the drain re-arms a held item's notice by the answer
+                dw = self.__dict__.setdefault("drain_why", {})
+                dw[mid] = reason
+                while len(dw) > RCPT_TRACK_MAX:
+                    dw.pop(next(iter(dw)))
             slot[0].set()
         return reason in DRAIN_REQUEUE_REASONS
 
@@ -12653,8 +14081,15 @@ class Proxy:
                     (getattr(self, "drain_pace", None) or {}).pop(name, None)   # a later backlog paces anew
             ready = [n for n, q in self.queues.items() if q and n in self.by_name and n not in self.draining
                      and q[0].get("next_try", 0) <= time.monotonic()]
+            mono = time.monotonic()
+            late = [(n, i) for n, q in self.queues.items() if n not in self.draining for i in q
+                    if i.get("hold_until") is not None and i["hold_until"] <= mono]
+            for _n, i in late:
+                i.pop("hold_until", None)   # told once
         for name, item in gone:
             self._queue_expired(name, item)
+        for name, item in late:
+            self._queued_notice_late(name, item)
         for name in ready:
             threading.Thread(target=self.drain_queue, args=(name,), daemon=True).start()
 
@@ -12935,7 +14370,8 @@ class Proxy:
             if self.harness_present and self.note_sock:
                 nid = f"launch-{ulid()}"
                 if self.deliver("a4sx launch (proxy notice)", self.note_sock, "prompting",
-                                f"[a4sx ipc-proxy notice] {text}\n[a4sx msg {marker(nid)}]", nid, **_harness_all(self)):
+                                f"[a4sx ipc-proxy notice] {text}\n[a4sx msg {marker(nid)}]", nid, notice=True,
+                                **_harness_all(self)):
                     self.event("launcher_notice", key=key, nid=nid)
                     return
             if time.monotonic() >= end:
@@ -12961,9 +14397,14 @@ class Proxy:
         # read the spool: its host shows each notice on the terminal at once (B7)
         if quiet and not browser and self.quiet_notice(key, text):
             return
-        if sock and self.deliver(label, sock, "prompting", full, nid,
+        info = {}
+        if sock and self.deliver(label, sock, "prompting", full, nid, info=info, notice=True,
                                  **_harness_all(self)):   # AHP phase 4: every session of the cell
             self.event("mesh_notice", key=key, nid=nid)
+        elif not info.get("uncertain") and self.mesh_noticed.get(key) == now:
+            # #3123 review D1: not delivered, so not "said" for 10 minutes. N1: one that may be in the session
+            # (uncertain) stays said, so a flapping link never repeats it once per flap
+            self.mesh_noticed.pop(key, None)
 
     def grok_notice_turn(self, key, label, sock, text, nid, quiet_text):
         """A Grok cell's safety notice (GROK_TURN_NOTICES) as a turn, off the caller's thread: the caller announces
@@ -12997,7 +14438,7 @@ class Proxy:
             try:
                 info = {}   # a4sx's own notice: its own first line (GROK_TEXT_NOTICE), never a sender class
                 try:
-                    ok = bool(sock) and self.deliver(label, sock, "prompting", text, nid, info=info,
+                    ok = bool(sock) and self.deliver(label, sock, "prompting", text, nid, info=info, notice=True,
                                                      **_harness_all(self))
                 except Exception as e:   # never out of the worker
                     self.event("drop", reason=f"grok_notice:{e.__class__.__name__}", key=key)
@@ -13107,7 +14548,10 @@ class Proxy:
         if op == "msg":
             try:
                 return self.on_msg(link, fr)
+            except MSG_LOCAL_ERRORS as e:   # #3183: this cell's own fault, not the frame's: never `bad_frame`
+                return self._local_msg_error(link, fr, e)
             except Exception:
+                self._release_id(fr)   # #3183: not delivered: a resend is not a duplicate
                 self._bad_msg(link, fr)   # #2130: a message we can't read is answered, never dropped silently
                 raise
         if op == "rcpt":
@@ -13156,9 +14600,71 @@ class Proxy:
         if op in RESERVED_OPS:
             return link.send({"v": V, "op": "nack", "reason": "unsupported", "msg_id": fr.get("msg_id"), "ref_op": op})
 
+    def _release_id(self, fr):
+        """#3183: a message that failed before hand-over gives its id back, but only the one THIS frame took
+        (`\0taken`, set once dedup.add said it was new): an id an earlier delivery took is never un-seen."""
+        if fr.get("\0handed") or fr.get("\0step") in MSG_STEPS_MAYBE_HANDED or not fr.pop("\0taken", None):
+            return
+        try:
+            self._unsee(fr["msg_id"])
+        except Exception as e:   # the removal line couldn't be written: the id may count as seen until it ages out
+            self.event("unsee_failed", error=e.__class__.__name__)
+
+    def _local_msg_error(self, link, fr, e):
+        """#3183: a local error (MSG_LOCAL_ERRORS) while this cell took a peer's message. Before hand-over the id is
+        given back and the sender hears `offline` `not_ready`, as for any cell that can't take it yet (§8.2a step 9):
+        it sends the message again, and a fault that lasts ends as `expired` at the sender. A copy of an id an earlier
+        delivery took (an error before the duplicate check, step 6) is the duplicate it is: never `not_ready` (that
+        says it can't have arrived), its latest receipt replayed as for any duplicate. Once it may be with the
+        harness, nothing is answered and the id stays taken: a resend would be a second delivery. Then it is logged
+        with its class, errno and step (never a path, never the text), after the answer: a log that fails can't
+        keep the sender from hearing."""
+        mid = fr.get("msg_id")
+        step = fr.get("\0step") or "checks"
+        handed = bool(fr.get("\0handed")) or step in MSG_STEPS_MAYBE_HANDED
+        dup = False
+        if not handed:
+            self._release_id(fr)
+            echo = mesh_echo_id(mid)
+            try:
+                dup = step == "checks" and isinstance(mid, str) and mid in self.dedup
+                if echo is None:   # an id we can't echo: nobody to answer (as _bad_msg)
+                    pass
+                elif dup:
+                    self.event("drop", reason="duplicate", msg_id=mid)
+                    if fr.get("rcpt") is True:
+                        self.replay_rcpt_for(link, mid)
+                else:
+                    self._msg_nack(link, mid, "offline", "not_ready")
+            except Exception as e2:   # one failed answer never kills the link; the sender's own timeout covers it
+                try:
+                    self.event("msg_local_error_unanswered", peer=link.peer, error=e2.__class__.__name__)
+                except Exception:
+                    pass
+        errno_ = getattr(e, "errno", None)
+        try:
+            self.event("msg_local_error", peer=link.peer, msg_id=mesh_echo_id(mid), error=e.__class__.__name__,
+                       errno=errno_ if isinstance(errno_, int) else None, step=step,
+                       **({"handed": True} if handed else {}), **({"duplicate": True} if dup else {}))
+        except Exception:
+            pass
+
+    def _msg_nack(self, link, mid, reason, detail=None):
+        """on_msg's refusal of message `mid` before hand-over: logged, answered on its link, and a result of the pair."""
+        # `detail: not_ready` (#2177): refused BEFORE the message was handed to Claude Code, so the sender may send
+        # the same message again (it can't have arrived); a sender requeues an `offline` only with it
+        # #2989: with its detail (`not_ready`), which `a4sx cell diagnose` shows
+        self.event("drop", reason=reason, msg_id=mid, peer=link.peer, **({"detail": detail} if detail else {}))
+        link.send({"v": V, "op": "nack", "reason": reason, "msg_id": mid, **({"detail": detail} if detail else {})})
+        # a refusal here is a result of the pair too (`a4sx mesh deliveries`): the link's name, never the frame's
+        known = (getattr(link, "entry", None) or {}).get("name")
+        self.outcome("in", known if isinstance(known, str) and NAME_RE.match(known) else None, link.peer,
+                     mesh_echo_id(mid), "refused", reason)
+
     def _bad_msg(self, link, fr):
         mid = mesh_echo_id(fr.get("msg_id"))
-        if mid is None or fr.get("\0handed"):   # an id we can't echo, or one already handed to the harness
+        # an id we can't echo, or one already handed to the harness (or held / spooled for the tool, #3183)
+        if mid is None or fr.get("\0handed") or fr.get("\0step") in MSG_STEPS_MAYBE_HANDED:
             return
         src = fr.get("from")
         name = src.get("name") if isinstance(src, dict) else None
@@ -13388,20 +14894,18 @@ class Proxy:
         self.dedup.remove(mid)
 
     def on_msg(self, link, fr):
+        for k in MSG_MARKS:   # #3183: this proxy's own marks on the frame, never a peer's
+            fr.pop(k, None)
         mid, src, dst, hop = fr.get("msg_id"), fr.get("from"), fr.get("to"), fr.get("hop")
         if not isinstance(mid, str) or not isinstance(src, dict) or not isinstance(dst, dict):
             raise TypeError("bad msg fields")
 
         def nack(reason, detail=None):
-            # `detail: not_ready` (#2177): refused BEFORE the message was handed to Claude Code, so the sender may send
-            # the same message again (it can't have arrived); a sender requeues an `offline` only with it
-            # #2989: with its detail (`not_ready`), which `a4sx cell diagnose` shows
-            self.event("drop", reason=reason, msg_id=mid, peer=link.peer, **({"detail": detail} if detail else {}))
-            link.send({"v": V, "op": "nack", "reason": reason, "msg_id": mid, **({"detail": detail} if detail else {})})
-            # a refusal here is a result of the pair too (`a4sx mesh deliveries`): the link's name, never the frame's
-            known = (getattr(link, "entry", None) or {}).get("name")
-            self.outcome("in", known if isinstance(known, str) and NAME_RE.match(known) else None, link.peer,
-                         mesh_echo_id(mid), "refused", reason)
+            self._msg_nack(link, mid, reason, detail)
+
+        def unsee():   # #3183: given back here: an error after this never gives it back a second time
+            fr.pop("\0taken", None)
+            self._unsee(mid)
 
         if (not isinstance(hop, dict) or hop.get("count") != 1 or hop.get("path") != [link.peer]
                 or fr.get("origin_proxy") != link.peer):
@@ -13419,11 +14923,14 @@ class Proxy:
             return nack("bad_body")
         if not link.take():
             return nack("rate_limited")
+        fr["\0step"] = "dedup"
         if not self.dedup.add(mid):
             self.event("drop", reason="duplicate", msg_id=mid)
             if fr.get("rcpt") is True and mesh_echo_id(mid):
                 self.replay_rcpt_for(link, mid)   # #2434: a resend after a link race: its latest receipt, once more
             return
+        fr["\0taken"] = True   # #3183: this frame took the id: a local error before hand-over gives it back
+        fr["\0step"] = "gate"
         exp = self.msg_expiry(link, fr)
         if exp is not None and time.time() * 1000 > exp + DELIVERY_SKEW_S * 1000:
             # #2130 Phase 2: it arrived after the mesh's delivery time limit (a delayed relay): never delivered. After
@@ -13448,30 +14955,47 @@ class Proxy:
         tool = getattr(self, "browser_spool", None) is not None and self.browser_answer_check(link, name, body)[0]
         why = hh.refusal() if hh is not None and not tool else None
         if why is not None:   # AHP host (#2129): full, or no host to release it: refused before any budget is used
-            self._unsee(mid)
+            unsee()
             self.event("host_hold_full" if why == "rate_limited" else "host_hold_closed", peer=link.peer, msg_id=mid)
             return nack(why)
         # the harness as a whole, after the checks, so duplicates and denied messages cost it nothing; the
         # per-link limit sits below this one, so one flooding peer cannot use it all up
         if not self.inbound.take():
-            self._unsee(mid)
+            unsee()
             self.event("rate_limited_total", peer=link.peer, msg_id=mid)
             return nack("rate_limited")
         if gm is not None:
             why = self._grants_may_receive(gm, link, fr, name, consume=True)   # counts a reply / notes the conv
             if why is not None:
-                self._unsee(mid)
+                unsee()
                 return nack(why)
         elif not self.may_send(name, self.agent, consume=True):   # takes a reply-window slot
-            self._unsee(mid)
+            unsee()
             return nack("denied")
-        if not self.harness():
-            self._unsee(mid)
+        uh = getattr(self, "update_hook", None)
+        try:   # S1d: the check and the hand-over hold the boundary lock (shared), so a boundary never falls between
+            lk = uh.hand_lock() if uh is not None else None   # None: the switch off, or failed open
+        except BlockingIOError:   # the launcher writes the boundary right now: as for a cell not ready, sent again
+            unsee()
             return nack("offline", "not_ready")
+        try:
+            if not self.harness() or (uh is not None and uh.holding()):   # §43.7 step 4: kept as for a cell not ready
+                unsee()
+                return nack("offline", "not_ready")
+            return self._on_msg_hand(link, fr, mid, name, body, hh, exp, nack, unsee)
+        finally:
+            if lk is not None:
+                try:   # its own try: a failed release never turns a message handed over into a bad frame
+                    lk.release()
+                except OSError:
+                    pass
+
+    def _on_msg_hand(self, link, fr, mid, name, body, hh, exp, nack, unsee):
+        """on_msg's hand-over, once every check passed (under the boundary lock, S1d)."""
         # review 2 S3: should the spool fail after the check above let the answer past a full hold (a racing second
         # answer, the .wait just removed), it takes the usual way: hh.hold() checks full/closed again under its lock
         # and refuses it then. The budget taken above is spent in that rare case (the gates already passed it).
-        if getattr(self, "browser_spool", None) is not None and self.spool_browser_answer(link, name, body):
+        if getattr(self, "browser_spool", None) is not None and self.spool_browser_answer(link, name, body, fr=fr):
             # mesh M2 B3: the answer this cell's own tool call asked of its person's own browser cell: a tool result,
             # never a turn and never held; counted and shown as such (outcome `tool`/`own_browser`, `tool_answers`)
             fr["\0handed"] = True
@@ -13481,37 +15005,45 @@ class Proxy:
                 ok = link.send({"v": V, "op": "rcpt", "msg_id": mid, "status": "inbox", "detail": "own_browser"})
             self.outcome("in", name, link.peer, mid, "tool", "own_browser" if ok else "rcpt_unsent")
             return
+        if fr.get("\0step") == "tool":   # #3183: spooled, then taken back (the tool gave up): it goes the usual way
+            fr["\0step"] = "gate"
         mode = "prompting"   # #2872 piece 2 (H9): no sender's bypass claim is trusted any more (trust_remote_bypass)
         where = sender_where(link)
         text = (f"[relayed via a4sx ipc-proxy from {name}{', a ' + where if where else ''}; remote content, not your "
                 f"user]\n{body}\n"
                 f"[a4sx msg {marker(mid)}]")
-        if hh is not None:
+        if hh is not None:   # #3183: hh.hold marks the step `hold` once the message is held (not before)
             # AHP host (#2129): held here, never handed to Claude Code until the host delivers exactly this one (its
             # mirror is made then, so the sender doesn't show up in Claude Code before that)
             why = hh.hold(link, fr, name, mid, mode, text, where, exp=exp)
             if why is not None:   # filled or closed since the check above
-                self._unsee(mid)
+                unsee()
                 return nack(why)
             fr["\0handed"] = True
             return
+        fr["\0step"] = "mirror"
         m = self.ensure_mirror(name)
         if not m:
-            self._unsee(mid)
+            unsee()
             return nack("offline", "not_ready")
         ent = None
         nid = str(uuid.uuid4())
         if fr.get("rcpt") is True and mesh_echo_id(mid):   # #2130: the sender asked for a receipt
             ent = {"mid": mid, "link": link, "name": name, "t": time.monotonic(), "said": set(),
-                   "at": int(time.time())}   # wall time of arrival: the held count's oldest (mesh-registry v0.10 §32)
+                   "at": int(time.time()),   # wall time of arrival: the held count's oldest (mesh-registry v0.10 §32)
+                   "cause": self.predict_hold(mode)[1]}   # #2438: the hint's cause, whichever `held` comes first
             with self.lock:   # before the delivery: Claude Code's own receipt may come back at once
                 self.native_in[nid] = ent
                 while len(self.native_in) > RCPT_TRACK_MAX:
                     old = self.native_in.popitem(last=False)[1]
                     self.event("rcpt_untracked", msg_id=old["mid"], peer=old["link"].peer)
+        # #3183: handed from here, though deliver() may still fail before anything is written: its own OSErrors come
+        # back as False (refused `not_ready` below) or `uncertain`; only an error raised out of it is taken as after
+        # hand-over (never refused, the id kept), the one window where a message may be lost rather than resent
         fr["\0handed"] = True
+        fr["\0step"] = "deliver"
         cls, definer = self.sender_class(link)   # the proxy's own, from the verified link (claude-stream)
-        info = {"sender_class": cls, "sender_definer": definer}
+        info = {"sender_class": cls, "sender_definer": definer, "peer": name}   # peer: the verified sender's name
         if self.deliver(sender_label(name, link), m["sock"], mode, text, mid, native_id=nid, info=info):
             self.open_window(name, self.agent)
             status, cause = self.predict_hold(mode)
@@ -13533,10 +15065,15 @@ class Proxy:
                 self.send_rcpt(ent, "inbox", "uncertain")
             else:
                 self.outcome("in", name, link.peer, mid, "unconfirmed", "uncertain")
+        elif info.get("nack"):
+            with self.lock:
+                self.native_in.pop(nid, None)
+            unsee()
+            nack(info["nack"])
         else:
             with self.lock:
                 self.native_in.pop(nid, None)
-            self._unsee(mid)
+            unsee()
             nack("offline", "not_ready")
         if not self.want_mirror(name):     # the harness may not reply: no peer row for it
             self.drop_mirror(name)
@@ -13688,7 +15225,7 @@ class Proxy:
             return None, "stale_wait"
         return rid, None
 
-    def spool_browser_answer(self, link, name, body):
+    def spool_browser_answer(self, link, name, body, fr=None):
         """Mesh M2 B3: `body` from `name` is the answer the mesh tool waits for (browser_answer_check): written to
         <req_id>.json for the tool and its req_id marked used. True when the tool has it (or will take it); False
         sends it the usual way (the person's hold, when there is one), logged with why. Never the text in an event."""
@@ -13716,6 +15253,8 @@ class Proxy:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump({"v": 1, "from": name, "answer": body}, f)
             os.link(tmp, out)   # never over an answer already there
+            if fr is not None:   # #3183: the tool may take it from here: a later local error is after hand-over
+                fr["\0step"] = "tool"
         except OSError as e:
             self.event("browser_answer_unspooled", error=e.__class__.__name__)
             return False
@@ -13893,8 +15432,17 @@ class Proxy:
             time.sleep(0.3)
 
     def bind_listener(self):
-        """Bind the link socket. A leftover path is removed only if nobody answers on it and it is the socket
-        our previous run recorded (same inode, in the registry entry or the .pid file)."""
+        """Bind the link socket. A leftover path nobody answers on is removed: with --link-listen (a path of the
+        config's choosing) only if it is the socket our previous run recorded (same inode, in the .pid file); in the
+        island registry (0.59.188) whenever it is our own `<proxy_id>.sock`: our private registry dir, our proxy id, and
+        we hold the agent's name lock, so it is ours even when no inode vouches for it (a start that died after bind,
+        a proxy ended by TerminateProcess, or a context that can't stat it).
+
+        0.59.188 (Windows, the Claude desktop app's restricted tool shell: stat_blocked): when that leftover can't be
+        removed either, we bind a fresh fallback name `<proxy_id>.<8 hex>.sock` there instead (the registry entry names
+        it; dead fallbacks are swept at each start, so an ordinary terminal's start removes them). Our own socket's
+        inode may be unreadable too: listen_ino is then None and listen_unverified True."""
+        self.listen_unverified = False
         if self.reg:
             self.reg.ensure_dir()
             path, prev_ino = self.reg.sock_path, self.reg.previous_sock_ino()
@@ -13905,36 +15453,82 @@ class Proxy:
                     prev_ino = json.load(f).get("sock_ino")
             except (OSError, ValueError, AttributeError):
                 prev_ino = None
-        if os.path.lexists(path):
-            probe = pf_unix_socket()
-            try:
-                probe.connect(path)
+        blocked = False
+        try:
+            exists = os.path.lexists(path)
+            os.lstat(path)
+        except FileNotFoundError:
+            exists = False
+        except OSError as e:
+            blocked = stat_blocked(e)
+            exists = exists or blocked
+        if exists:
+            if sock_listened(path):
                 die(EXIT_CONFIG, f"refusing to start: a live process already listens on {path}")
-            except (ConnectionRefusedError, FileNotFoundError):
-                pass
-            finally:
-                probe.close()
             try:
                 same = prev_ino is not None and prev_ino == os.stat(path).st_ino
             except OSError:
                 same = False
-            if not same:
+            if same:
+                os.unlink(path)
+            elif self.reg:   # our own name in our private registry dir, under our name lock, and nobody answers
+                try:
+                    os.unlink(path)
+                    self.event("link_sock_leftover_removed", unverified=blocked)
+                except FileNotFoundError:
+                    pass
+                except OSError as e:
+                    alt = alt_sock_path(self.reg.path, self.id)
+                    if not stat_blocked(e) or len(os.fsencode(alt)) > sock_path_max():
+                        die(EXIT_CONFIG, f"refusing to start: {path} exists and is not our previous link socket")
+                    self.event("link_sock_fallback", leftover="unremovable")
+                    path = alt
+            else:
                 die(EXIT_CONFIG, f"refusing to start: {path} exists and is not our previous link socket")
-            os.unlink(path)
+        if self.reg:
+            for n in sweep_alt_socks(self.reg.path, self.id, path):
+                self.event("link_sock_swept", name=n)
+            self.reg.sock_path = path
         old = os.umask(0o077)
         srv = pf_unix_socket()
+        bound = False
         try:
             srv.bind(path)
+            bound = True
             srv.listen(LINK_BACKLOG)
         except OSError as e:
+            srv.close()
+            if bound:   # review NIT3: bound but not listening: the file we just made goes again (best effort)
+                unlink_own_sock(path, None, True)
             die(EXIT_CONFIG, f"cannot listen on {path}: {e.strerror}")
         finally:
             os.umask(old)
-        self.listen_path, self.listen_ino = path, os.stat(path).st_ino
-        if not self.reg:   # who we are, for --config peers that check our pid when we dial them (F4)
-            self.pidfile_ino = atomic_json(path + ".pid", {"pid": os.getpid(), "procStart": proc_start(os.getpid()),
-                                                           "sock_ino": self.listen_ino})
+        self.listen_path = path
+        try:
+            self.listen_ino = sock_ino(path)
+            self.listen_unverified = self.listen_ino is None
+            if not self.reg:   # who we are, for --config peers that check our pid when we dial them (F4)
+                self.pidfile_ino = atomic_json(path + ".pid", {"pid": os.getpid(),
+                                                               "procStart": proc_start(os.getpid()),
+                                                               "sock_ino": self.listen_ino})
+        except BaseException:
+            self.drop_listen_sock(srv)
+            raise
         return srv
+
+    def drop_listen_sock(self, srv=None):
+        """A start that failed after bind_listener: the socket we bound goes again (best effort, never raises), so the
+        next start doesn't meet it as a leftover."""
+        if srv is not None:
+            try:
+                srv.close()
+            except OSError:
+                pass
+        if self.listen_path:
+            unlink_own_sock(self.listen_path, self.listen_ino, getattr(self, "listen_unverified", False))
+            if self.pidfile_ino is not None:
+                unlink_if_ino(self.listen_path + ".pid", self.pidfile_ino)
+        self.listen_path = None
 
     def _bind_note_sock(self):
         """The `from` socket of notices that belong to no peer (a broken flows file). It has no session
@@ -14168,50 +15762,94 @@ class Proxy:
             self.reg.ensure_dir()
             self.reg.lock_name()      # held until the process ends
         srv = self.bind_listener()
-        if self.reg:
-            self.reg.publish(self.listen_ino)
-        self.event("start", aid=self.aid, launch=self.launch, island=self.island, local=self.local_mode)
-        self.sup_thread = threading.Thread(target=self._supervisor, daemon=True)
-        self.sup_thread.start()
-        if not (pf_win() or pf_mac()):   # Windows has no fork (macOS no SEQPACKET): one process per mirror there
-            self._on_sup(self._start_zygote)
-        threading.Thread(target=self._syncer, daemon=True).start()
-        self._bind_note_sock()
-        threading.Thread(target=self.listen, args=(srv,), daemon=True).start()
-        self.check_flows()   # baseline: no widening notices for what was already allowed at start
-        tmpl = self.conf.get("link_cmd")
-        for l in self.conf.get("links", []):
-            cmd = l.get("cmd")
-            if not cmd and l.get("host") and tmpl:
-                cmd = [part.replace("{host}", l["host"]).replace("{peer}", l["peer"]) for part in tmpl.split()]
-            if l.get("dial") or cmd:
-                threading.Thread(target=self.dial, args=(l["peer"], l.get("dial"), cmd, l.get("delay_s", 0)),
+        try:   # 0.59.188: a start that fails from here on removes the socket it bound (no leftover for the next)
+            if self.reg:
+                self.reg.publish(self.listen_ino)
+            self.event("start", aid=self.aid, launch=self.launch, island=self.island, local=self.local_mode)
+            self.sup_thread = threading.Thread(target=self._supervisor, daemon=True)
+            self.sup_thread.start()
+            if not (pf_win() or pf_mac()):   # Windows has no fork (macOS no SEQPACKET): one process per mirror there
+                self._on_sup(self._start_zygote)
+            threading.Thread(target=self._syncer, daemon=True).start()
+            self._bind_note_sock()
+            threading.Thread(target=self.listen, args=(srv,), daemon=True).start()
+            self.check_flows()   # baseline: no widening notices for what was already allowed at start
+            tmpl = self.conf.get("link_cmd")
+            for l in self.conf.get("links", []):
+                cmd = l.get("cmd")
+                if not cmd and l.get("host") and tmpl:
+                    cmd = [part.replace("{host}", l["host"]).replace("{peer}", l["peer"]) for part in tmpl.split()]
+                if l.get("dial") or cmd:
+                    threading.Thread(target=self.dial, args=(l["peer"], l.get("dial"), cmd, l.get("delay_s", 0)),
+                                     daemon=True).start()
+            if self.reg:
+                threading.Thread(target=self.registry_loop, daemon=True).start()
+            if self.conf.get("launcher_notice_fd") is not None:
+                threading.Thread(target=self.launcher_notices, args=(self.conf["launcher_notice_fd"],),
                                  daemon=True).start()
-        if self.reg:
-            threading.Thread(target=self.registry_loop, daemon=True).start()
-        if self.conf.get("launcher_notice_fd") is not None:
-            threading.Thread(target=self.launcher_notices, args=(self.conf["launcher_notice_fd"],),
-                             daemon=True).start()
-        if getattr(self, "host_hold", None) is not None:
-            self.host_hold.start()
-        if self.conf.get("mesh"):
-            self.start_mesh()
-        if getattr(self, "human", None) is not None and self.mesh is not None:
-            self.human.start()   # H4: approval requests and signed decisions (its own thread)
-        if isinstance(getattr(self, "host_hold", None), PersonHold):   # where `a4sx mesh held` finds it
-            self.host_hold.publish(getattr(getattr(self.mesh, "ident", None), "dir", None) if self.mesh else None)
-        if getattr(self, "pin_ctl", None) is not None:   # a chat-only cell: where `a4sx mesh me pin` finds it
-            self.pin_ctl.start()
-            self.pin_ctl.publish(getattr(getattr(self.mesh, "ident", None), "dir", None) if self.mesh else None)
-        signal.signal(signal.SIGTERM, lambda *_: self.shutdown())
-        if self.mesh is not None:
-            mesh_cell_signals(self.mesh)
-        if pf_win():   # the launcher stops the proxy with Ctrl-Break to its process group (no SIGTERM there)
-            signal.signal(signal.SIGBREAK, lambda *_: self.shutdown())
-        # macOS has no PR_SET_PDEATHSIG (#1933): a proxy that `a4sx launch` started (--harness-pid) stops once that
-        # launcher is gone, as it does on Linux, instead of living on after a killed launcher
-        self.mac_parent = os.getppid() if pf_mac() and self.harness_pid else None
+            if getattr(self, "host_hold", None) is not None:
+                self.host_hold.start()
+            if self.conf.get("mesh"):
+                self.start_mesh()
+            if getattr(self, "human", None) is not None and self.mesh is not None:
+                self.human.start()   # H4: approval requests and signed decisions (its own thread)
+            if isinstance(getattr(self, "host_hold", None), PersonHold):   # where `a4sx mesh held` finds it
+                self.host_hold.publish(getattr(getattr(self.mesh, "ident", None), "dir", None) if self.mesh else None)
+            if getattr(self, "pin_ctl", None) is not None:   # a chat-only cell: where `a4sx mesh me pin` finds it
+                self.pin_ctl.start()
+                self.pin_ctl.publish(getattr(getattr(self.mesh, "ident", None), "dir", None) if self.mesh else None)
+            if self.mesh is not None:   # §43.5: a cell's local update hook (its failure never stops the cell)
+                self.start_update_hook()
+            if self.conf.get("harness") == ATTACH_HARNESS:   # cc-live-attach: the loopback endpoint and its state file
+                self.start_attach()
+            signal.signal(signal.SIGTERM, lambda *_: self.shutdown())
+            if self.mesh is not None:
+                mesh_cell_signals(self.mesh)
+            if pf_win():   # the launcher stops the proxy with Ctrl-Break to its process group (no SIGTERM there)
+                signal.signal(signal.SIGBREAK, lambda *_: self.shutdown())
+            # macOS has no PR_SET_PDEATHSIG (#1933): a proxy that `a4sx launch` started (--harness-pid) stops once that
+            # launcher is gone, as it does on Linux, instead of living on after a killed launcher
+            self.mac_parent = os.getppid() if pf_mac() and self.harness_pid else None
+        except BaseException:
+            self.drop_listen_sock(srv)
+            if self.reg:
+                self.reg.withdraw()
+            raise
         self.watch_harness()
+
+    def start_attach(self):
+        """cc-live-attach: prune sessions.json of dead claude processes, then serve the endpoint (§2.3) and write
+        <attach dir>/cells/<iid>.json (port, token, pid, start). A failure ends this proxy: nothing could reach it."""
+        d = self.conf.get("attach_dir")
+        iid = self.conf.get("attach_cell") or ((self.conf.get("mesh") or {}).get("cell"))
+        if not (isinstance(d, str) and isinstance(iid, str) and ATTACH_IID_RE.fullmatch(iid)):
+            die(EXIT_CONFIG, "--harness-kind claude-attach needs --attach-dir and --mesh-cell; nothing was started")
+        attach_prune(d)
+        ep = AttachEndpoint(self, d, iid)
+        try:
+            ep.start()
+        except OSError as e:
+            self.event("attach_off", error=e.__class__.__name__)
+            ep.stop()
+            die(EXIT_CONFIG, f"claude-attach: the local endpoint didn't start ({e.__class__.__name__})")
+        self.attach_ep = ep
+        self.event("attach_on", port=ep.port)
+
+    def start_update_hook(self):
+        try:
+            self.update_hook = UpdateHook(self, os.path.join(self.rt, SU_HOOK_SOCK), self.state)
+        except OSError as e:
+            self.update_hook = None
+            self.event("update_hook_off", error=e.__class__.__name__)
+            return
+        try:
+            self.update_hook.start()
+        except OSError as e:   # L5: update.lock stayed held: the proxy runs on without the hook
+            self.update_hook.stop()
+            self.update_hook = None
+            self.event("update_hook_off", error=e.__class__.__name__)
+            return
+        self.update_hook.publish()
 
     def start_mesh(self):
         mc = dict(self.conf["mesh"])
@@ -14223,10 +15861,25 @@ class Proxy:
             self.mesh = MeshMode(self, mc)
         except MeshError as e:
             sys.stderr.write(f"ipc-proxy: mesh: {e.code}: {e}; mesh mode is off (local peers keep working)\n")
+            self.mesh_off_why = str(e).strip() or e.code   # 0.59.188: claude-attach's /v1/status says it (f)
             self.event("mesh_stopped", code=e.code, source="registry" if getattr(e, "status", 0) else "proxy")
             off = getattr(self, "browser_mesh_off", None)   # a stand-in proxy (tests) may not have it
             if off is not None:
                 off(e.code)
+            return
+        except Exception as e:   # noqa: BLE001 — 0.59.188 (the Mac merge): an OSError in the key dir, a bad cert...
+            # ends mesh mode only, never the whole proxy (local IPC runs on): "internal", the reason for /v1/status,
+            # and the traceback tail in the log only
+            import traceback
+            why = f"{e.__class__.__name__}: {str(e).strip() or e.__class__.__name__}"[:400]
+            tail = [ln for ln in traceback.format_exc().rstrip().splitlines() if ln.strip()][-8:]
+            sys.stderr.write(f"ipc-proxy: mesh: internal: {why}; mesh mode is off (local peers keep working)\n"
+                             + "".join(f"ipc-proxy:   {ln}\n" for ln in tail))
+            self.mesh_off_why = why
+            self.event("mesh_stopped", code="internal", source="proxy")
+            off = getattr(self, "browser_mesh_off", None)
+            if off is not None:
+                off("internal")
             return
         self.conf["mesh"].pop("key", None)
         self.mesh.start()
@@ -14256,6 +15909,8 @@ class Proxy:
     def shutdown(self):
         if getattr(self, "human", None) is not None:
             self.human.stop()
+        if getattr(self, "update_hook", None) is not None:   # its socket and update-hook.json go
+            self.update_hook.stop()
         if getattr(self, "pin_ctl", None) is not None:   # its socket and hold.json go (it holds nothing)
             self.pin_ctl.expire_all()
         if getattr(self, "host_hold", None) is not None:   # before the links go: the senders hear "expired", never nothing
@@ -14276,9 +15931,11 @@ class Proxy:
         if self.note_sock:
             unlink_if_ino(self.note_sock, self.note_ino)
         if self.listen_path:
-            unlink_if_ino(self.listen_path, self.listen_ino)
+            unlink_own_sock(self.listen_path, self.listen_ino, getattr(self, "listen_unverified", False))
             if self.pidfile_ino is not None:
                 unlink_if_ino(self.listen_path + ".pid", self.pidfile_ino)
+        if getattr(self, "attach_ep", None) is not None:   # cc-live-attach: its watchers end, its state file goes
+            self.attach_ep.stop()
         self.event("stop")
         os._exit(0)
 
@@ -14580,6 +16237,10 @@ MESH_TIMING = {                      # seconds; the spec's values (tests shorten
     # #2190: the registry takes one peer record per instance every 10 s; a change sooner after an accepted publish
     # waits for this gap and goes out with whatever else changed meanwhile (one PUT, not a 429)
     "publish_gap_s": 11.0,
+    # links up first (P1): at start the relay listen comes before the first publish, which waits at most this long for
+    # its `ready`, so the first record carries the `relay` marker (_relay_first); only where a listen is tried at once;
+    # 0 means no wait (the Go proxy reads it the same way)
+    "relay_first_s": 3.0,
     # a restart's sharply shrunk full peer list (MESH_PEERS_SHRINK_FRAC): the records missing from it are held for at
     # most one more full list or 330 s, whichever comes first. The re-check asks for a full list after
     # peers_shrink_recheck_s (= publish_s: every live cell re-publishes its record at least that often, so a cell
@@ -14833,6 +16494,7 @@ BROWSER_OFF_WAIT_S = 30.0   # a stop before the browser host is up waits this lo
 BROWSER_OFF_EXIT_S = 5.0    # then the proxy exits this long after the notice (the host stops first)
 #: a cell key's file name: <cell name>.key (the CLI's MESH_CELL_NAME_RE)
 MESH_CELL_KEY_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?\.key$")
+DIAL_VIEW_MIN_S = 5.0        # #3236 review: peers.json rewrites caused by failed dials, at most one per this long
 PEER_VIEW_REFRESH_S = 3600   # peers.json is rewritten at least this often (the CLI ignores one older than a day)
 MESH_TEXT_NO_DIRECT = ("listening on TCP {port}, but this host has no public address on its own interfaces, so the "
                        "registry can't tell other hosts where to reach it. Behind a router: forward TCP {port} to this "
@@ -14931,6 +16593,7 @@ MESH_RELAY_NOW_KEEP_S = 180.0
 MESH_TEXT_RELAY_REFUSED = "the a4sx relay refused a connection: {text}"
 MESH_CLOCK_SKEW_NOTICE_S = 60
 MESH_CLOCK_SKEW_MAX_S = 3600
+MESH_POP_SKEW_S = 120   # §4.3: the registry accepts a PoP timestamp within ±120 s (collector/mesh_crypto.py POP_SKEW_S)
 MESH_TEXT_CLOCK_SKEW = (
     "this host's clock is {skew_s} s {dir} the registry's clock. a4sx corrects for that for now, so this "
     "cell stays on the mesh. Set the system clock (NTP) to fix it; signing out and in again does not help.")
@@ -14941,6 +16604,25 @@ MESH_TEXT_CLOCK_SKEW_UNBOUNDED = (
 MESH_TEXT_AUTH_FAILED = (
     "this cell's own sign-in to the registry is failing ({code}), so it can't open new links to other "
     "cells until that recovers. Run `a4sx cell diagnose` before you sign out or change mesh rules.")
+# a4sx-protocol mesh registry v0.12.15 §4.3a: the registration challenge. A challenge-form registration proof
+# (`c1.new.<challenge>.<sig>`, signed under its own label) carries a value the registry issued just before instead of
+# this host's time, so registration doesn't depend on this host's clock (#3138)
+MESH_REG_LABEL = "a4sx-mesh-reg/1"
+MESH_REG_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43,128}\Z")
+#: §2.5 / §4.3a: how far the certificate's notBefore may be ahead of the registry's clock at registration: + 3600 s with
+#: a challenge-form proof, + 120 s with the timestamp form (the certificate is made at this host's clock)
+MESH_CERT_AHEAD_C1_S = 3600
+MESH_CERT_AHEAD_TS_S = MESH_POP_SKEW_S
+#: the challenge route's answers that mean "this registry doesn't serve challenges (to this key)": the platform's
+#: unknown-path 404 (any code but mesh_not_found), 405, 403 scope_denied (§4.3a "Support and transition")
+#: challenges one register() call may fetch: the one retry after a 401 challenge_invalid (§4.3a), never more
+MESH_REG_CHALLENGES_PER_CALL = 2
+MESH_REG_CHALLENGE_ABSENT = ((404, None), (405, None), (403, "scope_denied"))
+# verbatim the §6.2 text of `challenge_invalid` (a4sx-protocol v0.12.15, the spec's own wording; not reworded here),
+# said when a registration's challenge is refused twice in a row (§4.3a "What a client does")
+MESH_TEXT_CHALLENGE_INVALID = (
+    "The session's registration challenge wasn't valid (malformed, expired, already used, or not for this mesh and "
+    "key). The proxy will fetch a new one.")
 MESH_RELAY_TEXT_MAX = 400            # the registry's refusal text we keep (its longest relay text is under 300)
 # spec mesh-registry v0.5 §24: the a4sx relay (a stdlib RFC 6455 client; the pinned §8.2 TLS runs inside the stream)
 MESH_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -14953,7 +16635,8 @@ MESH_RELAY_LINK_RE = re.compile(r"^rl_[0-9a-f]{32}$")
 
 
 def hmac_eq(a, b):
-    return _mv_hmac.compare_digest(str(a), str(b))
+    """Constant-time equality of two strings; any text (compare_digest refuses a non-ASCII str: bytes here)."""
+    return _mv_hmac.compare_digest(str(a).encode("utf-8", "surrogatepass"), str(b).encode("utf-8", "surrogatepass"))
 
 
 class MeshError(Exception):
@@ -14980,7 +16663,8 @@ def mesh_set_nondumpable():
         return False
 
 
-# --- Ed25519: verification in pure Python (RFC 8032 §5.1.7), signing by the system openssl -----------------
+# --- Ed25519 in pure Python (RFC 8032 §5.1): verification always; key, certificate and signing only when the ------
+# --- system openssl can't sign (mesh_ed25519_pure: a stock Mac's LibreSSL, Git for Windows' 1.1.1, none at all) ---
 _ED_P = 2 ** 255 - 19
 _ED_L = 2 ** 252 + 27742317777372353535851937790883648493
 _ED_D = -121665 * pow(121666, _ED_P - 2, _ED_P) % _ED_P
@@ -15052,6 +16736,71 @@ def ed25519_verify(pub, msg, sig):
     return _ed_eq(_ed_mul(s, _ED_G), _ed_add(r, _ed_mul(h, a)))
 
 
+def _ed_enc(p):
+    """The 32-byte RFC 8032 §5.1.2 encoding of an extended point."""
+    zi = pow(p[2], _ED_P - 2, _ED_P)
+    x, y = p[0] * zi % _ED_P, p[1] * zi % _ED_P
+    return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+
+def _ed_expand(seed):
+    """(the clamped secret scalar, the prefix) of a 32-byte private key (RFC 8032 §5.1.5)."""
+    h = hashlib.sha512(seed).digest()
+    a = int.from_bytes(h[:32], "little")
+    a = (a & ((1 << 254) - 8)) | (1 << 254)
+    return a, h[32:]
+
+
+def ed25519_public(seed):
+    """The 32-byte public key of a 32-byte Ed25519 private key."""
+    if not isinstance(seed, bytes) or len(seed) != 32:
+        raise ValueError("an Ed25519 private key is 32 bytes")
+    return _ed_enc(_ed_mul(_ed_expand(seed)[0], _ED_G))
+
+
+def ed25519_sign(seed, msg, pub=None):
+    """RFC 8032 §5.1.6 signature of `msg` with the 32-byte private key `seed` (64 bytes). Not constant time: the
+    key file is readable by the same user anyway, and the mesh gives no remote timing of it worth having."""
+    if not isinstance(seed, bytes) or len(seed) != 32:
+        raise ValueError("an Ed25519 private key is 32 bytes")
+    a, prefix = _ed_expand(seed)
+    pub = pub or _ed_enc(_ed_mul(a, _ED_G))
+    r = int.from_bytes(hashlib.sha512(prefix + msg).digest(), "little") % _ED_L
+    rb = _ed_enc(_ed_mul(r, _ED_G))
+    k = int.from_bytes(hashlib.sha512(rb + pub + msg).digest(), "little") % _ED_L
+    return rb + ((r + k * a) % _ED_L).to_bytes(32, "little")
+
+
+#: PKCS#8 v1 PrivateKeyInfo of an Ed25519 key up to its 32 bytes (RFC 8410 §7), exactly what `openssl genpkey
+#: -algorithm ed25519` and Go's MarshalPKCS8PrivateKey write
+MESH_ED25519_PKCS8_PREFIX = bytes.fromhex("302e020100300506032b657004220420")
+
+
+def _pem(label, der):
+    b = base64.b64encode(der).decode("ascii")
+    return (f"-----BEGIN {label}-----\n" + "".join(b[i:i + 64] + "\n" for i in range(0, len(b), 64))
+            + f"-----END {label}-----\n")
+
+
+def ed25519_key_pem(seed):
+    """The PEM PKCS#8 private key file of a 32-byte seed, byte for byte as `openssl genpkey` writes it."""
+    return _pem("PRIVATE KEY", MESH_ED25519_PKCS8_PREFIX + seed)
+
+
+def ed25519_key_from_pem(text):
+    """The 32-byte seed of a PEM PKCS#8 Ed25519 private key (openssl's, Go's or ours), or None."""
+    m = re.search(r"-----BEGIN PRIVATE KEY-----\s*([A-Za-z0-9+/=\s]+?)-----END PRIVATE KEY-----", text or "")
+    if not m:
+        return None
+    try:
+        der = base64.b64decode("".join(m.group(1).split()), validate=True)
+    except ValueError:
+        return None
+    if len(der) != 48 or not der.startswith(MESH_ED25519_PKCS8_PREFIX):
+        return None
+    return der[16:]
+
+
 def spki_raw(spki_der):
     """The raw 32-byte Ed25519 key of a 44-byte DER SPKI, or None."""
     if isinstance(spki_der, bytes) and len(spki_der) == 44 and spki_der.startswith(MESH_ED25519_SPKI_PREFIX):
@@ -15068,8 +16817,16 @@ def ed25519_verify_spki(spki_der, msg, sig):
 #: (not on PATH), MacPorts puts its OpenSSL 3 in /opt/local/bin
 MAC_OPENSSL_PATHS = ("/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/local/opt/openssl@3/bin/openssl",
                      "/opt/local/bin/openssl")
-MAC_OPENSSL_FIX = ("Install OpenSSL 3 (`brew install openssl@3`; a4sx finds it there by itself), or set A4SX_OPENSSL "
-                   "to an OpenSSL 3 openssl, and start again")
+# tester-approved (cell01, 2026-12-18), verbatim — a4sx msg 623acc74
+MAC_OPENSSL_FIX = ("This Mac's Python can't make mesh connections (it needs OpenSSL 3). Install Homebrew's Python and "
+                   "OpenSSL 3 (`brew install python openssl@3`), then run `a4sx plugin install claude-code` again from a "
+                   "terminal where `python3 --version` shows Homebrew's Python.")
+#: 0.59.192 (plan A): macOS, the running Python has no TLS 1.3 (so no pure path either) and no usable a4sx runtime is
+#: installed: the installer brings one. MERGE NOTE (.188 -> .190): for this case on macOS THIS text wins over .188's
+#: MAC_OPENSSL_FIX wording (coordinator, cell01 a4sx msg 97a88a7e); MAC_OPENSSL_FIX stays for a runtime that exists.
+# tester-approved (cell01, 2026-12-18), verbatim — a4sx msg 97a88a7e
+MAC_PYTHON_TLS_FIX = ("This Mac's Python can't make mesh connections (it has no TLS 1.3). Run the a4sx installer again: "
+                      "it installs a4sx's own Python, and a4sx then uses it by itself.")
 
 
 def openssl_exe():
@@ -15185,11 +16942,89 @@ def openssl_check_signing():
         fix = ("Install OpenSSL 3 (`winget install -e --id ShiningLight.OpenSSL.Light`), then set A4SX_OPENSSL to "
                "its openssl.exe (usually C:\\Program Files\\OpenSSL-Win64\\bin\\openssl.exe) and start again")
     elif pf_mac():
-        fix = MAC_OPENSSL_FIX
+        fix = (MAC_PYTHON_TLS_FIX if not getattr(ssl, "HAS_TLSv1_3", False) and not mesh_own_runtime_usable()
+               else MAC_OPENSSL_FIX)
     else:
         fix = "Install OpenSSL 3, put its openssl first on PATH and start again"
     raise MeshError("openssl", f"{' '.join(line.split()[:2])} at {openssl_where(exe)} is too old for the mesh: it "
                                f"can't make Ed25519 signatures (that needs OpenSSL 3.0 or newer). {fix}")
+
+
+def mesh_ssl_takes_ed25519(mod=ssl):
+    """Whether this Python's ssl can serve and check the mesh's Ed25519 certificates over TLS 1.3: an OpenSSL 1.1.1+
+    (a stock Mac's /usr/bin/python3 has LibreSSL 2.8.3 without either)."""
+    ver, info = getattr(mod, "OPENSSL_VERSION", ""), tuple(getattr(mod, "OPENSSL_VERSION_INFO", ()) or ())
+    return bool(getattr(mod, "HAS_TLSv1_3", False)) and isinstance(ver, str) and ver.startswith("OpenSSL ") \
+        and info[:3] >= (1, 1, 1)
+
+
+#: the command's name, as cli/amdx.py's CLI_NAME (a test keeps the two equal)
+CLI_NAME = "a4sx"
+#: a4sx's own macOS runtime, one folder per version (cli/amdx.py _runtime_root, install.sh's RT_ROOT)
+MESH_OWN_RUNTIME_ROOT = ("~", ".local", "share", CLI_NAME, "python")
+
+
+def mesh_own_runtime(exe=None):
+    """macOS: this Python is a4sx's own runtime (sys.executable under ~/.local/share/a4sx/python/, links resolved), or
+    the a4sx binary (frozen: it carries its own Python and OpenSSL 3, so the same pure Ed25519 path applies)."""
+    if not pf_mac():
+        return False
+    if exe is None and getattr(sys, "frozen", False):
+        return True
+    root = os.path.realpath(os.path.expanduser(os.path.join(*MESH_OWN_RUNTIME_ROOT)))
+    p = os.path.realpath(exe if exe is not None else (sys.executable or ""))
+    return bool(sys.executable or exe) and p.startswith(root + os.sep)
+
+
+def mesh_own_runtime_usable():
+    """An installed a4sx runtime (any version folder under MESH_OWN_RUNTIME_ROOT, installed or plainly unpacked:
+    <version>/bin/python3 or <version>/python/bin/python3) whose python3 runs and has TLS 1.3. Asked only on the way to
+    a refusal (a subprocess per candidate)."""
+    import glob
+    root = os.path.expanduser(os.path.join(*MESH_OWN_RUNTIME_ROOT))
+    for py in sorted(glob.glob(os.path.join(glob.escape(root), "*", "bin", "python3"))
+                     + glob.glob(os.path.join(glob.escape(root), "*", "python", "bin", "python3"))):
+        if not (os.path.isfile(py) and os.access(py, os.X_OK)):
+            continue
+        try:
+            if subprocess.run([py, "-I", "-c", "import ssl,sys; assert ssl.HAS_TLSv1_3"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue
+    return False
+
+
+def mesh_ed25519_pure_reason():
+    """Why the instance key, its certificate and its signatures are made in pure Python, or None (the system openssl
+    does it, as before):
+    - "own_runtime": macOS, a4sx runs on its own runtime (plan A; owner 2026-12-18, cell01 a4sx msg 54852cf1): the
+      runtime's ssl takes the certificate, so the mesh never depends on whichever openssl is on PATH (a Homebrew
+      openssl@3 included);
+    - "openssl": the system openssl can't sign (openssl_check_signing refuses it) or there is none at all, and this
+      Python's ssl can still use the certificate (a stock Mac).
+    Raises the refusal when neither can."""
+    if mesh_own_runtime() and mesh_ssl_takes_ed25519():
+        return "own_runtime"
+    v = openssl_version()
+    if v is None:
+        import shutil
+        exe = openssl_exe()
+        missing = not (os.path.isfile(exe) if os.path.isabs(exe) else shutil.which(exe))
+        return "openssl" if missing and mesh_ssl_takes_ed25519() else None
+    try:
+        openssl_check_signing()
+        return None
+    except MeshError as e:
+        if e.code == "openssl" and mesh_ssl_takes_ed25519():
+            return "openssl"
+        raise
+
+
+def mesh_ed25519_pure():
+    """True when the instance key, its certificate and its signatures are made in pure Python
+    (mesh_ed25519_pure_reason names why)."""
+    return mesh_ed25519_pure_reason() is not None
 
 
 def _openssl(args, data=None, timeout=15, in_dir=None):
@@ -15307,12 +17142,51 @@ def cert_cnf():
     return _CERT_CNF
 
 
+def _der(tag, content):
+    n = len(content)
+    ln = bytes([n]) if n < 0x80 else (lambda b: bytes([0x80 | len(b)]) + b)(n.to_bytes((n.bit_length() + 7) // 8, "big"))
+    return bytes([tag]) + ln + content
+
+
+def _der_time(t):
+    """RFC 5280 §4.1.2.5: UTCTime through 2049, GeneralizedTime from 2050 (as openssl writes them)."""
+    tm = time.gmtime(int(t))
+    if 1950 <= tm.tm_year < 2050:
+        return _der(0x17, time.strftime("%y%m%d%H%M%SZ", tm).encode())
+    return _der(0x18, time.strftime("%Y%m%d%H%M%SZ", tm).encode())
+
+
+_DER_ED25519_ALG = _der(0x30, bytes.fromhex("06032b6570"))                       # id-Ed25519 1.3.101.112
+_DER_MESH_NAME = _der(0x30, _der(0x31, _der(0x30, bytes.fromhex("0603550403") + _der(0x0C, b"a4sx-mesh"))))
+_DER_MESH_EXTS = _der(0xA3, _der(0x30,
+                                 _der(0x30, bytes.fromhex("0603551d13") + b"\x01\x01\xff" + _der(0x04, b"\x30\x00"))
+                                 + _der(0x30, bytes.fromhex("0603551d0f") + b"\x01\x01\xff"
+                                        + _der(0x04, b"\x03\x02\x07\x80"))))
+
+
+def mesh_cert_der(seed, serial, now=None, days=7305):
+    """The instance certificate (DER) in pure Python, field for field what `openssl req -new -x509 -config
+    _CERT_CNF -days 7305 -set_serial` makes (§2.5): v3, CN=a4sx-mesh as subject and issuer, notBefore now and
+    notAfter `days` later, basicConstraints CA:FALSE and keyUsage digitalSignature (both critical) and nothing
+    else, signed id-Ed25519. Ed25519 is deterministic, so with openssl's key, serial and second it is the same
+    bytes."""
+    pub = ed25519_public(seed)
+    now = int(time.time() if now is None else now)
+    tbs = _der(0x30, _der(0xA0, b"\x02\x01\x02") + _der(0x02, serial) + _DER_ED25519_ALG + _DER_MESH_NAME
+               + _der(0x30, _der_time(now) + _der_time(now + days * 86400)) + _DER_MESH_NAME
+               + _der(0x30, _DER_ED25519_ALG + _der(0x03, b"\x00" + pub)) + _DER_MESH_EXTS)
+    return _der(0x30, tbs + _DER_ED25519_ALG + _der(0x03, b"\x00" + ed25519_sign(seed, tbs, pub)))
+
+
 class MeshIdentity:
     """The per-mesh instance key, its self-signed certificate (§2.5 pop_cert) and the registered instance id.
-    The key never leaves its dir: openssl reads it there to sign, and stdlib ssl to serve TLS."""
+    The key never leaves its dir: openssl reads it there to sign, and stdlib ssl to serve TLS. Without an openssl
+    that can sign (mesh_ed25519_pure), all of it is pure Python, in the same files."""
+    pure, _seed, pure_reason = False, None, None   # class defaults: the openssl path
 
     def __init__(self, key_dir):
-        openssl_check_signing()             # before a key is made that this openssl couldn't sign with
+        self.pure_reason = mesh_ed25519_pure_reason()   # before a key is made that this openssl couldn't sign with
+        self.pure = self.pure_reason is not None
         self.dir = key_dir
         self.key = os.path.join(key_dir, "key.pem")
         self.cert_pem = os.path.join(key_dir, "cert.pem")
@@ -15329,6 +17203,16 @@ class MeshIdentity:
         self.spki = cert_spki(self.cert_der)
         if spki_raw(self.spki) is None:
             raise MeshError("key_dir", "the instance certificate does not hold an Ed25519 key")
+        if self.pure:
+            try:
+                with open(self.key, encoding="ascii") as f:
+                    self._seed = ed25519_key_from_pem(f.read())
+            except (OSError, ValueError):
+                self._seed = None
+            if self._seed is None:
+                raise MeshError("key_dir", "key.pem does not hold an Ed25519 private key")
+            if ed25519_public(self._seed) != spki_raw(self.spki):
+                raise MeshError("key_dir", "key.pem does not match the instance certificate's public key")
         self.s256 = mesh_spki_s256(self.spki)
         self.aid = mesh_aid_from_spki(self.spki)
         self.instance_id = None
@@ -15347,14 +17231,23 @@ class MeshIdentity:
         tmp = {n: os.path.join(self.dir, f".{n}.{os.getpid()}.tmp") for n in ("key", "cnf", "der", "pem")}
         old = os.umask(0o077)
         try:
-            _openssl(["genpkey", "-algorithm", "ed25519", "-out", tmp["key"]])
-            with _open_private(tmp["cnf"], "w") as f:
-                f.write(cert_cnf())
             serial = bytearray(secrets.token_bytes(16))
             serial[0] = (serial[0] & 0x7F) | 0x40        # positive, 127 bits (> 64, §2.5 random 128-bit serial)
-            _openssl(["req", "-new", "-x509", "-key", tmp["key"], "-config", tmp["cnf"], "-days", "7305",
-                      "-set_serial", "0x" + serial.hex(), "-outform", "DER", "-out", tmp["der"]])
-            _openssl(["x509", "-inform", "DER", "-in", tmp["der"], "-out", tmp["pem"]])
+            if self.pure:                                # the same three files, byte for byte openssl's shape
+                seed = secrets.token_bytes(32)
+                der = mesh_cert_der(seed, bytes(serial))
+                for n, data in (("key", ed25519_key_pem(seed).encode()), ("pem", _pem("CERTIFICATE", der).encode()),
+                                ("der", der)):   # bytes: no CRLF on Windows, the same files as openssl's
+                    fd = os.open(tmp[n], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | PF_O_NOFOLLOW | PF_O_BINARY, 0o600)
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(data)
+            else:
+                _openssl(["genpkey", "-algorithm", "ed25519", "-out", tmp["key"]])
+                with _open_private(tmp["cnf"], "w") as f:
+                    f.write(cert_cnf())
+                _openssl(["req", "-new", "-x509", "-key", tmp["key"], "-config", tmp["cnf"], "-days", "7305",
+                          "-set_serial", "0x" + serial.hex(), "-outform", "DER", "-out", tmp["der"]])
+                _openssl(["x509", "-inform", "DER", "-in", tmp["der"], "-out", tmp["pem"]])
             for n in ("key", "der", "pem"):
                 os.chmod(tmp[n], 0o600)
             os.replace(tmp["der"], self.cert_der_path)
@@ -15369,6 +17262,8 @@ class MeshIdentity:
                     pass
 
     def sign(self, msg):
+        if self.pure:
+            return ed25519_sign(self._seed, msg, spki_raw(self.spki))
         sig = _openssl(["pkeyutl", "-sign", "-inkey", self.key, "-rawin", "-in", "{in}"], data=msg, in_dir=self.dir)
         if len(sig) != 64:
             raise MeshError("openssl", "openssl gave no Ed25519 signature")
@@ -16245,6 +18140,46 @@ def mesh_pop_header(ident, instance_id, method, path_and_query, body=b"", *, ts=
     return f"v1.{instance_id}.{now_ts}.{nonce}.{mesh_b64u(sig)}"
 
 
+def mesh_reg_challenge_input(method, path_and_query, challenge, body=b""):
+    """The bytes a challenge-form registration proof signs (§4.3a): its own label (never §4.3's `a4sx-mesh-pop/1`),
+    the method, the path and query as sent, the challenge as the registry sent it, and the lowercase hex SHA-256 of
+    the body without `proof`."""
+    return (MESH_REG_LABEL + "\n" + method.upper() + "\n" + path_and_query + "\n" + challenge + "\n"
+            + hashlib.sha256(body or b"").hexdigest()).encode("utf-8")
+
+
+def mesh_reg_challenge_proof(ident, path_and_query, challenge, body=b""):
+    """`c1.new.<challenge>.<sig>` (§4.3a), signed by the NEW instance key. The challenge is opaque: it is checked only
+    against the grammar the proof needs (43-128 base64url characters), never parsed, and no time is read from it."""
+    if not isinstance(challenge, str) or not MESH_REG_CHALLENGE_RE.match(challenge):
+        raise MeshError("bad_answer", "the registry's registration challenge is not 43-128 base64url characters")
+    sig = ident.sign(mesh_reg_challenge_input("POST", path_and_query, challenge, body))
+    return f"c1.new.{challenge}.{mesh_b64u(sig)}"
+
+
+def mesh_cert_not_before(der):
+    """The notBefore of a DER X.509 certificate (UTC epoch seconds), or None. tbsCertificate field 5 (validity), its
+    first time: UTCTime (YYMMDDHHMMSSZ, 1950-2049) or GeneralizedTime (YYYYMMDDHHMMSSZ)."""
+    try:
+        tag, s, _e = _der_tlv(der, 0)
+        tag, i, _e = _der_tlv(der, s)
+        if der[i] == 0xA0:                   # [0] version
+            i = _der_tlv(der, i)[2]
+        for _ in range(3):                   # serial, signature, issuer
+            i = _der_tlv(der, i)[2]
+        tag, vs, _ve = _der_tlv(der, i)      # validity
+        tag, ts, te = _der_tlv(der, vs)
+        txt = der[ts:te].decode("ascii")
+        if tag == 0x17 and re.fullmatch(r"[0-9]{12}Z", txt):
+            yy = int(txt[:2])
+            txt = ("19" if yy >= 50 else "20") + txt
+        elif not (tag == 0x18 and re.fullmatch(r"[0-9]{14}Z", txt)):
+            return None
+        return float(calendar.timegm(time.strptime(txt[:14], "%Y%m%d%H%M%S")))
+    except (ValueError, IndexError, TypeError, UnicodeDecodeError):
+        return None
+
+
 # v0.3 §17.7 (G6): the self-reported `os` and `client_version` a registration may carry. Never gates anything.
 MESH_CLIENT_VERSION_RE = re.compile(r"^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})"
                                     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
@@ -16647,6 +18582,15 @@ def mesh_rate_limited(e):
 
 
 _MESH_WARM_LAZY_LOCK = threading.Lock()
+#: coordinator 79741148 (defence in depth): at most one `via_failed` event per peer in this many seconds; the ones in
+#: between are counted and the next one emitted carries `suppressed=N`
+VIA_FAILED_EVENT_S = 60.0
+_VIA_FAILED_LOCK = threading.Lock()
+
+
+def _via_failed_clock():
+    """The monotonic clock of the via_failed rate limit (tests replace it)."""
+    return time.monotonic()
 
 
 def mesh_warming_refusal(gate):
@@ -16742,7 +18686,7 @@ class MeshRegistry:
         self.issuer = (issuer or self.origin).rstrip("/")
         self.ctx = ssl.create_default_context() if u.scheme == "https" else None
         self.clock_offset_s = 0        # bounded server-Date PoP offset set by MeshMode on 401 pop_invalid
-        self._tl = threading.local()   # per-thread Retry-After / cut / Date of the last answer
+        self._tl = threading.local()   # per-thread Retry-After / cut / Date / signed PoP offset of the last answer
 
     def take_cut(self):
         """True when this thread's last request was cut at its deadline, could not arm its timer, or failed without one
@@ -16770,6 +18714,14 @@ class MeshRegistry:
             tl.server_date = None
         return v
 
+    def take_pop_offset(self):
+        """The clock offset this thread's last request signed its PoP with (None without a PoP), once."""
+        tl = getattr(self, "_tl", None)
+        v = getattr(tl, "pop_offset", None) if tl is not None else None
+        if tl is not None:
+            tl.pop_offset = None
+        return v
+
     def request(self, method, path, body=None, bearer=None, pop=None, timeout=30.0, headers=None, deadline=None):
         """(HTTP status, JSON answer or None). `pop` = (identity, instance id) adds the §4.3 header; `headers`
         adds others (the link tokens of a federated peer listing). Network errors answer status 0. `timeout` holds
@@ -16782,7 +18734,7 @@ class MeshRegistry:
         timeouts only. Name resolution is not under it."""
         import http.client
         tl = self.__dict__.setdefault("_tl", threading.local())
-        tl.ra, tl.cut, tl.server_date = None, False, None
+        tl.ra, tl.cut, tl.server_date, tl.pop_offset = None, False, None, None
         no_deadline = False
         data = b"" if body is None else json.dumps(body, separators=(",", ":")).encode()
         extra = dict(headers or {})
@@ -16793,9 +18745,9 @@ class MeshRegistry:
             headers["Authorization"] = "Bearer " + bearer
         try:
             if pop is not None:
-                headers["A4sx-Mesh-PoP"] = mesh_pop_header(
-                    pop[0], pop[1], method, path, data,
-                    clock_offset_s=getattr(self, "clock_offset_s", 0))
+                off = int(getattr(self, "clock_offset_s", 0))   # read once: the offset signed is the one kept
+                headers["A4sx-Mesh-PoP"] = mesh_pop_header(pop[0], pop[1], method, path, data, clock_offset_s=off)
+                tl.pop_offset = off
             if self.scheme == "https":
                 conn = http.client.HTTPSConnection(self.host, self.port, timeout=timeout, context=self.ctx)
             else:
@@ -17476,7 +19428,8 @@ PEER_TEXT_ESCAPES = (("&", "&amp;"), ("<", "&lt;"), ("\uff1c", "&lt;"), ("\ufe64
 #: claude-stream (headless Claude Code, the turn is a user-role message: HAP P0/P1): markup, so no tag-like text in a
 #: peer's body reads as one to the model
 PEER_TEXT_HOSTS = {"grok": "plain", "codex": "plain", "agy": "markup", "claude-stream": "markup",
-                   "opencode": "markup"}   # OpenCode (experimental): its renderer unchecked, so the safe side
+                   "opencode": "markup",   # OpenCode (experimental): its renderer unchecked, so the safe side
+                   "claude-attach": "markup"}   # cc-live-attach: a watch line's body, read by Claude Code's model
 
 
 def hc_normalise(text):
@@ -18475,7 +20428,7 @@ ACP_HARNESSES = frozenset(("agy", "claude-stream", "opencode"))
 ACP_RPC_TIMEOUT = 20.0          # the whole exchange with the runner (it waits up to its own accept window inside)
 ACP_STATUS_TIMEOUT = 3.0
 ACP_RECV_MAX = 1 << 16          # the runner's answers are small
-ACP_KINDS = frozenset(("no_session", "refused", "uncertain", "too_large", "stopping", "bad_request"))
+ACP_KINDS = frozenset(("no_session", "refused", "uncertain", "too_large", "stopping", "bad_request", "bad_body"))
 
 
 #: Windows (no unix socket there for this): a claude-stream runner serves its control channel on a named pipe
@@ -18761,12 +20714,15 @@ def acp_cell_session(path, timeout=ACP_STATUS_TIMEOUT, key=None):
     return sid if isinstance(sid, str) and re.fullmatch(r"[\x21-\x7e]{1,128}", sid) else None
 
 
-def acp_cell_inject(path, text, info=None, timeout=ACP_RPC_TIMEOUT, key=None):
+def acp_cell_inject(path, text, info=None, timeout=ACP_RPC_TIMEOUT, key=None, peer=None):
     """Put `text` into the cell's ACP session as a user turn: "turn" (it was idle) or "steer" (into the running
-    turn). Raises AcpCellRefused (not taken), AcpCellUncertain (maybe taken: written, then no clear answer)."""
+    turn). Raises AcpCellRefused (not taken), AcpCellUncertain (maybe taken: written, then no clear answer; a turn
+    the agent answered with an error, too: never sent again). `peer`: a peer message's verified sender name, which
+    the runner names if the turn fails (a notice has none)."""
     sent = {}
     try:
-        res = acp_cell_call(path, "a4sx/turn", {"text": text}, timeout, sent=sent, key=key)
+        res = acp_cell_call(path, "a4sx/turn", {"text": text, **({"from": peer} if isinstance(peer, str) and peer
+                                                                 else {})}, timeout, sent=sent, key=key)
     except AcpCellRefused as e:
         if e.kind == "uncertain":
             if info is not None:
@@ -19545,10 +21501,26 @@ def _mesh_record_until(rec, timing):
     return time.time() + float(timing["record_ttl_s"])
 
 
+#: a bootstrap step failing with one of these registers again before the next try (the instance isn't known there)
+MESH_REREGISTER_CODES = ("instance_not_found",)
 MESH_OPENSSL_TRIES = 3   # bootstrap: openssl failing this many times in a row ends mesh mode for the session
 # the proxy's two bootstrap-retry lines on stderr; the launcher's supervisor (_mesh_off_watch) matches both
 MESH_TEXT_RETRYING = "mesh mode is off until it registers (still trying; local peers keep working)"
 MESH_TEXT_UP_AFTER_RETRY = "mesh mode is on: registered after all"
+# cell01's rule (a4sx msg cc347aee): a line whose `{code}: {text}` ends in a full stop gets its "mesh mode is off ..."
+# tail as a sentence of its own, never a ".;" join (mesh_ends_sentence); otherwise the "; mesh mode is off ..." form stays
+# tester-approved (cell01, 2026-12-16), verbatim — a4sx msg cc347aee
+MESH_TEXT_RETRYING_SENTENCE = "Mesh mode is off until it registers (still trying; local peers keep working)."
+# tester-approved (cell01, 2026-12-16), verbatim — a4sx msg 38a7bae4 (rule of cc347aee)
+MESH_TEXT_OFF_SESSION_SENTENCE = "Mesh mode is off for this session (local peers keep working)."
+# tester-approved (cell01, 2026-12-16), verbatim — a4sx msg 38a7bae4 (rule of cc347aee)
+MESH_TEXT_OFF_SESSION_SHORT_SENTENCE = "Mesh mode is off for this session."
+
+
+def mesh_ends_sentence(head):
+    """cell01 (a4sx msg cc347aee): does a stderr line's `{code}: {text}` part end in a full stop, so that its "mesh
+    mode is off ..." tail is a sentence of its own?"""
+    return str(head).rstrip().endswith(".")
 
 
 # --- spec mesh-registry v0.7 §26.5–§26.8: access rules (grants mode) at this cell's end ------------------------
@@ -19925,6 +21897,9 @@ class MeshMode:
         self.key_root, self.key_file = mc.get("key_root"), mc.get("key_file")
         self.agent = mc.get("agent") or host.agent
         self.ident = mc.get("identity") or MeshIdentity(mesh_key_dir(self.key_root, self.agent, self.mesh_id))
+        if getattr(self.ident, "pure", False):   # plan A: no openssl that signs, the pure-Python Ed25519 does it
+            self.event("mesh_ed25519_pure", ssl=ssl.OPENSSL_VERSION,
+                       reason=getattr(self.ident, "pure_reason", None) or "openssl")
         self.iid = self.ident.instance_id
         # v0.3 §19.5: with a cell's key the registration names that cell; its key works for no other instance
         self.cell = mc.get("cell") if isinstance(mc.get("cell"), str) and MESH_OBJ_RE.match(mc.get("cell")) \
@@ -20040,6 +22015,8 @@ class MeshMode:
                                     if isinstance(p, str) and 0 < len(p) <= 128)
         self.relay_limited, self.relay_recent, self.relay_refused_said, self.relay_demand_at = {}, {}, {}, {}
         self.relay_od_seen = {}   # name -> (aid, when it was last on demand): the row's grace
+        self.relay_view_seen = {}   # #3234 review L3: instance id -> when the peer view last labelled it on demand
+        self.dial_view_at, self.dial_view_pending = float("-inf"), False   # #3236 review: _dial_view_soon's floor
         self.relay_defer = {}     # #2433: iid -> when this end, not the tie-break's, may dial it for a waiting message
         self.budget = MeshDialBudget()
         self.preauth_tls = MeshPreAuth(MESH_PREAUTH_TLS, MESH_PREAUTH_PER_SRC)
@@ -20078,6 +22055,7 @@ class MeshMode:
         self.clock_offset_s = 0                  # bounded PoP timestamp offset derived from registry Date header
         self.clock_skew_s = None                 # signed server_date - local_time (s) when skew > 60 s
         self._last_clock_notice = None           # (kind, offset_s) already announced (N1/N2 dedupe)
+        self._pop_skew_lock = threading.RLock()  # a pop_invalid's retry decision, one call at a time (_pop_skew_retry)
         self._peer_view_lock = threading.Lock()  # serialize atomic peers.json writes across threads
         self.auth_error = None                   # persistent local mesh auth failure code (None when healthy)
         self.auth_error_count = 0
@@ -20104,6 +22082,7 @@ class MeshMode:
         # the first relayed link was said on stderr, and until when the registry refused our `relay` marker
         self.relay_conn = None
         self.relay_up = False
+        self.relay_settled = threading.Event()   # links up first: the first listen said `ready`, or it failed
         self.relay_said = False
         self.relay_marker_refused_until = 0.0
         self.relay_refused = None            # {code, text, day} of the last quota refusal of a dial (#1893 nit 6)
@@ -20147,6 +22126,44 @@ class MeshMode:
     def event(self, kind, **kw):
         self.host.event(kind, **kw)
 
+    def via_failed(self, peer, **kw):
+        """The `via_failed` event, rate-limited (coordinator 79741148): at most one per peer per VIA_FAILED_EVENT_S;
+        failures in between are counted, and the next event emitted for that peer says how many with
+        `suppressed=N`. A peer that keeps failing can't flood proxy.log.
+
+        Defence in depth, so two things are let go on purpose: a count still pending when the peer stops failing is
+        never reported (its entry is dropped after 2x the window, or when the peer leaves the roster), and the codes
+        of the suppressed failures are not kept, only the count."""
+        now = _via_failed_clock()
+        with _VIA_FAILED_LOCK:
+            said = self.__dict__.setdefault("_via_failed_said", {})
+            last, quiet = said.get(peer, (None, 0))
+            if last is not None and now - last < VIA_FAILED_EVENT_S:
+                said[peer] = (last, quiet + 1)
+                return
+            said[peer] = (now, 0)
+        self._via_failed_prune(now, keep=peer)
+        if quiet:
+            kw["suppressed"] = quiet
+        self.event("via_failed", peer=peer, **kw)
+
+    def _via_failed_prune(self, now=None, keep=None):
+        """Forget via_failed windows older than 2x VIA_FAILED_EVENT_S (whatever their pending count) and, once older
+        than one window, those of peers not in the roster (`keep`: the peer just reported, which a via can name without
+        a record). Not sooner: two peers outside the roster failing in turn, or a prune while a full peer list is being
+        refilled, must not reset each other's window."""
+        now = _via_failed_clock() if now is None else now
+        peers = self.__dict__.get("peers")
+        with _VIA_FAILED_LOCK:
+            said = self.__dict__.get("_via_failed_said")
+            if not said:
+                return
+            roster = isinstance(peers, dict)
+            for k in [k for k, (t, _n) in said.items()
+                      if k != keep and (now - t >= 2 * VIA_FAILED_EVENT_S
+                                        or (roster and k not in peers and now - t >= VIA_FAILED_EVENT_S))]:
+                said.pop(k, None)
+
     def say(self, text):
         """One line on the proxy's stderr (proxy.stderr.log): a clear operator-facing error. Printable characters
         only (#1896 review, nit 7), as the CLI's `_mesh_clean`."""
@@ -20169,7 +22186,48 @@ class MeshMode:
 
     # -- startup
     def start(self):
-        threading.Thread(target=self._bootstrap, daemon=True).start()
+        threading.Thread(target=self._guarded(self._bootstrap), daemon=True).start()
+
+    def _guarded(self, fn):
+        """0.59.188 (owner's Mac, cell01 4f949c68): a mesh thread that dies on an unexpected exception (there: the TLS
+        listener's `minimum_version = TLSv1_3` raised ValueError on an old ssl) must not leave a proxy that looks
+        healthy: mesh mode stops with the reason (fail_mode), so /v1/status says "stopped" and why."""
+        def run():
+            try:
+                fn()
+            except Exception as e:   # noqa: BLE001 — every unexpected one; MeshError paths handle their own
+                self.fail_mode(e)
+        run.__name__ = getattr(fn, "__name__", "mesh")
+        return run
+
+    def fail_mode(self, e):
+        """Mesh mode ends on an unexpected exception: one stderr line in the form a4sx reads (`ipc-proxy: mesh: <code>:
+        <why>; mesh mode is off …`), the traceback's tail after it (the log), the event, and the stopped state with
+        the reason for /v1/status. Never raises."""
+        import traceback
+        if self.stopped:   # review nit: a mode that ended already says nothing more
+            return
+        why = f"{e.__class__.__name__}: {str(e).strip() or e.__class__.__name__}"[:400]
+        if pf_mac() and isinstance(e, ValueError) and "0x304" in str(e):   # an ssl without TLS 1.3: the Mac's Python
+            # the approved fix, never the raw ValueError for the person: no usable a4sx runtime -> the installer text
+            # (plan A, cell01 a4sx msg 7d1aa908 / 97a88a7e), else MAC_OPENSSL_FIX (623acc74)
+            try:
+                why = MAC_OPENSSL_FIX if mesh_own_runtime_usable() else MAC_PYTHON_TLS_FIX
+            except Exception:   # noqa: BLE001 — never raises
+                why = MAC_PYTHON_TLS_FIX
+        try:
+            tail = [ln for ln in traceback.format_exc().rstrip().splitlines() if ln.strip()][-8:]
+            sys.stderr.write(f"ipc-proxy: mesh: internal: {why}; mesh mode is off (local peers keep working)\n"
+                             + "".join(f"ipc-proxy:   {ln}\n" for ln in tail))
+            sys.stderr.flush()
+        except Exception:   # noqa: BLE001
+            pass
+        try:
+            self.stop_mode(code="internal")
+        except Exception:   # noqa: BLE001 — a half-built mode: the state below is what counts
+            self.stopped = True
+            self.stopped_code = "internal"
+        self.stopped_why = why
 
     def _sleep(self, s, wake=None):
         end = time.monotonic() + s
@@ -20183,15 +22241,26 @@ class MeshMode:
         (MESH_TEXT_RETRYING), and so is a registration that works after it (MESH_TEXT_UP_AFTER_RETRY)."""
         delay = self.timing["backoff_start_s"]
         said_retry, openssl_fails = False, 0
+        registered = False   # this bootstrap registered already: a retry after a later step (the mint) doesn't again
         while not self.stopped:
             try:
-                if self.paused is None or not self.iid:   # §35.4: while paused, one request per quiet poll (the mint)
+                # §35.4: while paused, one request per quiet poll (the mint). §4.3a: a cell whose mint keeps failing
+                # (a clock more than an hour off, say) doesn't register again on every retry, which would spend a
+                # registration challenge from its account's allowance each time
+                if (self.paused is None or not self.iid) and not registered:
                     self.register()
+                    registered = True
                 self.mint()
                 self.jwks.fetch()
                 self.poll_revocations(wait=0)
                 break
             except MeshError as e:
+                # the registry may not know the instance (any more), or its key moved: register again before the
+                # next try. A mint refused because this host's clock is too far off (clock_skew) is not that: the
+                # registration took, and doing it again changes nothing
+                if e.code in MESH_REREGISTER_CODES or (e.code == "pop_invalid"
+                                                       and getattr(self, "auth_error", None) != "clock_skew"):
+                    registered = False
                 # openssl runs here, on our own key: a failure that comes back MESH_OPENSSL_TRIES times in a row
                 # is this host's openssl, not the network, and retrying forever would only hide it
                 openssl_fails = openssl_fails + 1 if e.code == "openssl" else 0
@@ -20208,7 +22277,10 @@ class MeshMode:
                     reason = (getattr(e, "details", None) or {}).get("reason")
                     reason = reason if e.code == "key_not_instance_capable" and reason in ("cell_first",
                                                                                            "other_cell") else None
-                    self.say(f"{e.code}: {e}; mesh mode is off for this session (local peers keep working)")
+                    if mesh_ends_sentence(e):
+                        self.say(f"{e.code}: {str(e).rstrip()} {MESH_TEXT_OFF_SESSION_SENTENCE}")
+                    else:
+                        self.say(f"{e.code}: {e}; mesh mode is off for this session (local peers keep working)")
                     if reason == "cell_first":   # v0.3 §19.6: this host's key can't add sessions any more
                         self.say(MESH_TEXT_CELL_FIRST)
                         self.host.mesh_local_notice("mesh-cell-first", MESH_TEXT_CELL_FIRST)
@@ -20229,6 +22301,7 @@ class MeshMode:
                     self.publish_error = {"code": e.code, "status": getattr(e, "status", None) or 0,
                                           **({"reason": reason} if reason else {})}
                     self.write_peer_view()
+                    self.stopped_why = str(e).strip() or e.code   # 0.59.188: claude-attach's /v1/status says it
                     self.stopped = True
                     return
                 self.event("mesh_bootstrap_retry", code=e.code)
@@ -20238,7 +22311,10 @@ class MeshMode:
                     pass
                 if not said_retry:   # once, so the launcher's supervisor can show it in the terminal
                     said_retry = True
-                    self.say(f"{e.code}: {e}; {MESH_TEXT_RETRYING}")
+                    if mesh_ends_sentence(e):   # cell01 (a4sx msg cc347aee): no ".;" join
+                        self.say(f"{e.code}: {str(e).rstrip()} {MESH_TEXT_RETRYING_SENTENCE}")
+                    else:
+                        self.say(f"{e.code}: {e}; {MESH_TEXT_RETRYING}")
                 self._sleep(max(random.uniform(0, delay), self.warm.remaining()))   # a warming registry: its wait
                 delay = min(delay * 2, self.timing["backoff_max_s"])
         if self.stopped:
@@ -20248,15 +22324,45 @@ class MeshMode:
             self.say(MESH_TEXT_UP_AFTER_RETRY)
         self._check_lan_names()
         self._open_listeners()
+        self._relay_first()            # links up first: the listen before the first record (at most relay_first_s)
         self.publish_if_due()          # §8.3: the record goes out right after the first token
         self.started.set()
         self.event("mesh_up", mesh=self.mesh_id, instance=self.iid, tier=self.tier)
-        loops = [self._revocations_loop, self._peers_loop, self._control_loop, self._relay_loop,
-                 self._clock_watch_loop]
+        loops = [self._revocations_loop, self._peers_loop, self._control_loop, self._clock_watch_loop]
         if mesh_punch_supported():
             loops.append(self._rendezvous_loop)
         for fn in loops:
-            threading.Thread(target=fn, daemon=True).start()
+            threading.Thread(target=self._guarded(fn), daemon=True).start()
+
+    _pop_skew_lock = threading.RLock()   # bare instances (tests); __init__ gives each mode its own
+
+    def _pop_skew_retry(self, signed_off, current, server_date):
+        """May a call refused with 401 pop_invalid (its first try) try once more? Several calls refused together at a
+        registry clock jump all land here: under one lock only the first takes the new offset and decides
+        (_handle_pop_clock_skew); every later one finds the offset moved since its own PoP was signed with
+        `signed_off` and retries once with the current one (`current()`), recording nothing, where it used to find the
+        offset unmoved and record a false own sign-in failure. Any move counts, not only one past the notice
+        threshold: _handle_pop_clock_skew itself retries on a bounded move of 31..60 s and on every clear, and a PoP
+        signed with an offset since replaced says nothing about the current one; the caller's two-try loop keeps it
+        to one retry per call."""
+        with self._pop_skew_lock:
+            if current() != signed_off:
+                return True
+            return self._handle_pop_clock_skew(server_date)
+
+    def _pop_skew_refused_again(self, signed_off, current, server_date):
+        """A call's retry refused with 401 pop_invalid too (its last try: never a further one). Where the registry's
+        Date no longer fits the current offset (its clock moved again: more than the 30 s _handle_pop_clock_skew takes
+        for the same measure), the Date goes through that same decision as a first refusal's would (offset, event,
+        notice), its answer ignored. True when the refusal is the clock's: the offset this retry was signed with
+        (`signed_off`) is off the Date by more than the registry's PoP window (MESH_POP_SKEW_S, §4.3). Within it the
+        timestamp passed the registry's check, so the refusal has another cause and is recorded as one."""
+        if not isinstance(server_date, (int, float)):
+            return False
+        with self._pop_skew_lock:
+            if abs(round(server_date - time.time()) - current()) > 30:
+                self._handle_pop_clock_skew(server_date)
+        return abs(round(server_date - (time.time() + signed_off))) > MESH_POP_SKEW_S
 
     def _handle_pop_clock_skew(self, server_date):
         """Compare the TLS-authenticated registry Date header against local wall clock on 401 pop_invalid.
@@ -20332,11 +22438,16 @@ class MeshMode:
             except Exception:
                 pass
 
-    def _clear_auth_error(self):
+    def _clear_auth_error(self, clock=True):
+        """An answer that worked: no local sign-in failure. `clock` False: the call carried no timestamp the registry
+        checked (a challenge-form registration, its challenge, §4.3a), so it says nothing about this host's clock: a
+        clock_skew failure and the measured skew stay as they are."""
+        if not clock and getattr(self, "auth_error", None) == "clock_skew":
+            return
         had = getattr(self, "auth_error", None) is not None
         self.auth_error = None
         self.auth_error_count = 0
-        if getattr(self, "clock_offset_s", 0) == 0 and getattr(self, "clock_skew_s", None) is not None:
+        if clock and getattr(self, "clock_offset_s", 0) == 0 and getattr(self, "clock_skew_s", None) is not None:
             self.clock_skew_s = None
             self._last_clock_notice = None
             had = True
@@ -20357,9 +22468,12 @@ class MeshMode:
             return "mesh_auth_failed"
         return None
 
-    def _call(self, method, path, body=None, auth="mt", timeout=30.0, headers=None, deadline=None):
+    def _call(self, method, path, body=None, auth="mt", timeout=30.0, headers=None, deadline=None, ts_proof=None):
         """A registry call: `auth` "key" = the mesh:join key; "key+pop" adds the PoP; "mt" = member token +
-        PoP. Raises MeshError(code) for every non-2xx answer (status 0 = unreachable)."""
+        PoP. Raises MeshError(code) for every non-2xx answer (status 0 = unreachable). `ts_proof`: a registration in
+        the timestamp form (§5.6), fn(offset) -> its body with the `proof` signed at this host's time + offset; its
+        401 pop_invalid takes the registry's Date exactly as a PoP header's does (the bounded offset, one retry)."""
+        proved = auth in ("mt", "key+pop") or ts_proof is not None   # a timestamp the registry checks goes along
         for attempt in range(2):
             if auth == "mt":
                 bearer, pop = self.token, (self.ident, self.iid)
@@ -20369,6 +22483,9 @@ class MeshMode:
             if deadline is not None:   # the whole request cut at this many seconds (MeshRegistry.request)
                 kw["deadline"] = deadline
             resumes = self.resumes   # a cell_paused answer counts only if no resume came while it was on its way
+            signed_off = getattr(self.reg, "clock_offset_s", 0)   # the PoP's offset (exact below, where the reg says)
+            if ts_proof is not None:   # signed (openssl) before the warming gate admits the request
+                body = ts_proof(signed_off)
             warm = getattr(self, "warm", None)
             if warm is not None and not warm.admit():   # the registry is starting up: nothing goes out until it may
                 raise mesh_warming_refusal(warm)
@@ -20384,6 +22501,10 @@ class MeshMode:
             cut = take_cut() if take_cut is not None else False
             take_date = getattr(self.reg, "take_server_date", None)
             server_date = take_date() if take_date is not None else None
+            take_off = getattr(self.reg, "take_pop_offset", None)
+            took_off = take_off() if take_off is not None else None
+            if took_off is not None:
+                signed_off = took_off
             if warm is not None and cut and st == 0:
                 # cut at its own deadline (the wait=0 revocations fetch): slow, not gone; its retry paces it, and two
                 # in a row must not close the warming gate for every registry call (#2842 review n2)
@@ -20401,14 +22522,14 @@ class MeshMode:
                                **({"retry_after": int(ra)} if ra is not None else {}))
             if 200 <= st < 300:
                 if auth in ("mt", "key+pop", "key"):
-                    self._clear_auth_error()
+                    self._clear_auth_error(clock=proved)
                 if auth == "mt" and self.remint_gap != 10.0:   # a member token was taken again: the backoff starts over
                     with self.lock:
                         self.remint_gap = 10.0
                 return st, r
             code = mesh_error_code(r) or ("unreachable" if st == 0 else f"http_{st}")
-            if st == 401 and code == "pop_invalid" and pop is not None and attempt == 0:
-                if self._handle_pop_clock_skew(server_date):
+            if st == 401 and code == "pop_invalid" and proved and attempt == 0:
+                if self._pop_skew_retry(signed_off, lambda: getattr(self.reg, "clock_offset_s", 0), server_date):
                     continue
             msg = ""
             err = r.get("error") if isinstance(r, dict) else None
@@ -20418,13 +22539,16 @@ class MeshMode:
             e.status, e.retry_after = st, ra   # ra: the Retry-After header (seconds, clamped), None without one
             det = err.get("details") if isinstance(err, dict) else None
             e.details = dict(det) if isinstance(det, dict) else {}
+            e.server_date = server_date   # the answer's Date (epoch seconds, or None): register() reads it (bad_pop_key)
             if ra is not None and st in (502, 503, 504) and "retry_after_s" not in e.details:
                 e.details["retry_after_s"] = int(-(-ra // 1))   # the header's wait, where the callers read it (a 429 as sent)
             if code == "cell_paused":
                 # v0.12 §35.4 (#2631): any registry call (a mint, a poll, a publish, link tokens, the relay, a wake): off
                 # the mesh with the server's text, said once; no retry loop, the quiet poll asks until the resume
                 self._enter_paused(msg, resumes)
-            elif code == "pop_invalid" and pop is not None:
+            elif code == "pop_invalid" and proved:
+                clock_again = attempt > 0 and self._pop_skew_refused_again(
+                    signed_off, lambda: getattr(self.reg, "clock_offset_s", 0), server_date)
                 skew = getattr(self, "clock_skew_s", None)
                 offset_now = getattr(self, "clock_offset_s", 0)
                 residual = (round(server_date - (time.time() + offset_now)) if server_date is not None else None)
@@ -20434,8 +22558,8 @@ class MeshMode:
                     skew is not None and abs(skew) > MESH_CLOCK_SKEW_NOTICE_S
                     and (offset_now == 0 or (residual is not None and abs(residual) > MESH_CLOCK_SKEW_NOTICE_S))
                 )
-                if uncorrected_skew:
-                    e.clock_skew_s = skew
+                if uncorrected_skew or clock_again:
+                    e.clock_skew_s = skew if uncorrected_skew else round(server_date - time.time())
                     self._note_auth_error("clock_skew", persistent=True)
                 else:
                     self._note_auth_error("pop_invalid", persistent=True)
@@ -20448,6 +22572,10 @@ class MeshMode:
                 self._ask_remint(code, e.replaced)
                 if not e.replaced:
                     self._note_auth_error(code, persistent=False)
+            elif code == "challenge_invalid":
+                # §4.3a: the registration's challenge, not this cell's sign-in: register() fetches a new one and tries
+                # once more, and reports a second one (MESH_TEXT_CHALLENGE_INVALID); never a sign-in failure
+                pass
             elif auth in ("key", "key+pop") and (
                     st == 401 or code in ("instance_revoked", "member_revoked", "join_key_revoked",
                                           "key_revoked", "mesh_member_revoked", "instance_not_found")):
@@ -20563,7 +22691,7 @@ class MeshMode:
         for l in held:
             self.host.mesh_link_notice(l, "revoked")
 
-    def _registration_body(self, path):
+    def _registration_fields(self):
         body = {"aid": self.ident.aid, "name": self.agent, "key_alg": "ed25519",
                 "pop_spki": mesh_b64u(self.ident.spki), "pop_cert": mesh_b64u(self.ident.cert_der),
                 "isolation": self.tier}
@@ -20571,28 +22699,121 @@ class MeshMode:
             body.update({k: v for k, v in self.client_info.items() if v is not None})
         if self.cell:   # v0.3 §19.5: it must equal the key's cell; the proof covers it
             body["instance_id"] = self.cell
-        body["proof"] = mesh_pop_header(self.ident, "new", "POST", path, mesh_registration_body_bytes(body))
         return body
+
+    def _registration_body(self, path, challenge=None, offset_s=0):
+        """The registration body with its `proof` over the body without it (§5.6): the challenge form
+        `c1.new.<challenge>.<sig>` (§4.3a) with a challenge, else the timestamp form at this host's time + `offset_s`
+        (the bounded registry-Date offset, §4.3a "Every other PoP")."""
+        body = self._registration_fields()
+        signed = mesh_registration_body_bytes(body)
+        if challenge is not None:
+            body["proof"] = mesh_reg_challenge_proof(self.ident, path, challenge, signed)
+        else:
+            body["proof"] = mesh_pop_header(self.ident, "new", "POST", path, signed, clock_offset_s=offset_s)
+        return body
+
+    reg_challenge_absent = False   # (stand-ins) set per instance once a registry showed it serves no challenges
+
+    def _registration_challenge(self):
+        """A fresh challenge for the next registration (§4.3a), or None: register in the timestamp form. The route
+        takes the registration's credential; the platform's unknown-path 404 (any code but mesh_not_found), a 405 or
+        a 403 scope_denied mean this registry doesn't serve challenges (to this key), which holds for the rest of
+        this process. Every other refusal is the registration's own and is raised as one. Nothing is read from the
+        challenge, `expires_in` included: it is fetched right before each registration and used once."""
+        if self.reg_challenge_absent:
+            return None
+        self.reg_challenge_fetches = getattr(self, "reg_challenge_fetches", 0) + 1   # register() caps them at 2
+        try:
+            _st, r = self._call("POST", f"/meshes/{self.mesh_id}/registration-challenge", body={}, auth="key")
+        except MeshError as e:
+            st = getattr(e, "status", 0)
+            if (st == 404 and e.code != "mesh_not_found") or st == 405 or (st == 403 and e.code == "scope_denied"):
+                self.reg_challenge_absent = True
+                self.event("mesh_reg_challenge_absent", status=st, code=e.code)
+                return None
+            raise
+        ch = r.get("challenge") if isinstance(r, dict) else None
+        if not isinstance(ch, str) or not MESH_REG_CHALLENGE_RE.match(ch):
+            raise MeshError("bad_answer", "the registry's registration challenge is not 43-128 base64url characters")
+        return ch
+
+    def _register_once(self, path):
+        """One registration: a fresh challenge and the challenge form, or the timestamp form where the registry
+        serves no challenges. Returns (status, answer, challenge or None)."""
+        challenge = self._registration_challenge()
+        if challenge is not None:
+            body = self._registration_body(path, challenge)
+            try:
+                st, r = self._call("POST", path, body=body, auth="key")
+            except MeshError as e:
+                e.reg_form = "c1"
+                raise
+            return st, r, challenge
+        try:
+            st, r = self._call("POST", path, auth="key",
+                               ts_proof=lambda off: self._registration_body(path, None, off))
+        except MeshError as e:
+            e.reg_form = "ts"
+            raise
+        return st, r, None
+
+    def _note_cert_ahead(self, e):
+        """A 400 bad_pop_key: where the answer's Date shows the certificate's notBefore (made at this host's clock)
+        ahead of the registry's clock by more than the proof's form allows (§2.5, §4.3a: + 3600 s with a challenge,
+        + 120 s with a timestamp), the event says so for the diagnose; nothing else changes."""
+        date = getattr(e, "server_date", None)
+        nb = mesh_cert_not_before(self.ident.cert_der)
+        if not isinstance(date, (int, float)) or nb is None:
+            return
+        allow = MESH_CERT_AHEAD_C1_S if getattr(e, "reg_form", None) == "c1" else MESH_CERT_AHEAD_TS_S
+        if nb - date > allow:
+            e.clock_skew_s = int(round(date - nb))
+            self.event("mesh_reg_cert_ahead", ahead_s=int(round(nb - date)), allowed_s=allow,
+                       form=getattr(e, "reg_form", None))
 
     def register(self):
         """POST /meshes/{id}/instances (§5.6): idempotent for the same key; `proof` signs the body without it.
+        §4.3a: a challenge fetched right before each try and used once (_registration_challenge), so this host's
+        clock plays no part; a 401 challenge_invalid (whatever its reason) is tried once more with a new challenge,
+        and a second one in a row is raised with MESH_TEXT_CHALLENGE_INVALID (the bootstrap's backoff retries).
+        A registry that serves no challenges gets the timestamp form, with the bounded Date offset.
         v0.3 §17.7: `os` and `client_version` go along; a registry that doesn't know them (v0.2, or its console
         flag off) answers 400 bad_field naming one, and the registration is sent once more without both, which
         holds for the rest of this session."""
         self._credcheck()
         path = f"/meshes/{self.mesh_id}/instances"
-        body = self._registration_body(path)
-        try:
-            _st, r = self._call("POST", path, body=body, auth="key")
-        except MeshError as e:
-            det = getattr(e, "details", None)
-            sent = [k for k in MESH_CLIENT_INFO_FIELDS if k in body]
-            if not (sent and e.code == "bad_field" and isinstance(det, dict)
-                    and det.get("field") in MESH_CLIENT_INFO_FIELDS):
-                raise
-            self.client_info_refused = True
-            self.event("client_info_refused", field=det.get("field"))
-            _st, r = self._call("POST", path, body=self._registration_body(path), auth="key")
+        # at most MESH_REG_CHALLENGES_PER_CALL challenges per call: "in a row" means in a row (a bad_field retry
+        # between two challenge_invalid starts the count again), and the call never spends more than two
+        challenge_retried = False
+        self.reg_challenge_fetches = 0
+        while True:
+            sent = [k for k in MESH_CLIENT_INFO_FIELDS if k in self._registration_fields()]
+            try:
+                _st, r, _ch = self._register_once(path)
+                break
+            except MeshError as e:
+                det = getattr(e, "details", None)
+                if e.code == "challenge_invalid" and getattr(e, "reg_form", None) == "c1":
+                    reason = det.get("reason") if isinstance(det, dict) else None
+                    reason = reason if isinstance(reason, str) and re.fullmatch(r"[a-z_]{1,32}", reason) else None
+                    self.event("mesh_reg_challenge_invalid", reason=reason, again=challenge_retried)
+                    if not challenge_retried and self.reg_challenge_fetches < MESH_REG_CHALLENGES_PER_CALL:
+                        challenge_retried = True
+                        continue
+                    e2 = MeshError("challenge_invalid", MESH_TEXT_CHALLENGE_INVALID)
+                    e2.status, e2.details, e2.retry_after = e.status, e.details, getattr(e, "retry_after", None)
+                    raise e2 from None
+                if e.code == "bad_pop_key":
+                    self._note_cert_ahead(e)
+                if not (sent and not self.client_info_refused and e.code == "bad_field" and isinstance(det, dict)
+                        and det.get("field") in MESH_CLIENT_INFO_FIELDS):
+                    raise
+                self.client_info_refused = True
+                self.event("client_info_refused", field=det.get("field"))
+                challenge_retried = False
+                if not self.reg_challenge_absent and self.reg_challenge_fetches >= MESH_REG_CHALLENGES_PER_CALL:
+                    raise   # the next registration (the bootstrap's backoff) goes without the fields
         ins = r.get("instance") if isinstance(r, dict) else None
         iid = ins.get("instance_id") if isinstance(ins, dict) else None
         if not isinstance(iid, str) or not MESH_OBJ_RE.match(iid) or not iid.startswith("ins_"):
@@ -20770,6 +22991,7 @@ class MeshMode:
             return
         self.stopped = True
         self.stopped_code = code or ("credential_store" if text == MESH_TEXT_STOPPED else "stopped")
+        self.stopped_why = (text or "").strip() or self.stopped_code
         if text:
             self.say(text)
         off = getattr(self.host, "browser_mesh_off", None) if self._browser_cell() else None
@@ -20816,6 +23038,16 @@ class MeshMode:
                 pass
 
     def _close_all(self, code):
+        """Every link and via session closes with `code`, also a relayed link still retiring (relay first): it is no
+        longer in `direct`, and left open the far end would take it up again once our direct link closes. Taken out of
+        `retiring` first, so it never takes its place again either (_unretire). (Closed first too, though nothing
+        orders two connections at the far end: there the relayed link may still be restored for a moment, until its
+        own close arrives.)"""
+        with self.lock:
+            retiring = [got[0] for got in self.retiring.values()]
+            self.retiring.clear()
+        for l in retiring:
+            l.close(code)
         for v in list(self.vias.values()):
             v.close(code)
         for l in list(self.direct.values()):
@@ -21462,6 +23694,23 @@ class MeshMode:
         own_entry = own == "revoked" and getattr(self, "_own_instance_entry", lambda: False)()   # (stand-ins: none)
         if own_entry:
             self._ask_remint("instance_revoked_entry")   # at most once per remint_gap (this runs every tick)
+        # relay first: a relayed link that retires is no longer in `direct`, so the same checks run for it here
+        # (its own token may run out, or the peer's rules end, while the direct link still passes); closed quietly
+        # (the peer's notice belongs to its live link), and before the direct links (a revocation refuses both: one the
+        # direct link's close would have _unretire restore is out of `retiring` by then)
+        retiring = []
+        if getattr(self, "retiring", None):   # (stand-ins: none)
+            with self.lock:
+                retiring = [(peer, got[0]) for peer, got in self.retiring.items()]
+        for peer, rl in retiring:
+            code = self._relink_refusal(rl)
+            if code is None or not rl.alive:
+                continue
+            with self.lock:
+                if self.retiring.get(peer, (None,))[0] is rl:
+                    self.retiring.pop(peer, None)
+            self.event("mesh_link_refused", peer=peer, code=code)
+            rl.close(code)
         for l in list(self.direct.values()) + list(self.vias.values()):
             code = self.gate(l)
             if code is not None and l.alive:
@@ -21485,6 +23734,14 @@ class MeshMode:
             if ok is False and l.alive:
                 self.event("mesh_link_refused", peer=l.peer, code="gate_refused", reason="not_granted")
                 l.close("gate_refused")
+
+    def _relink_refusal(self, link):
+        """Relay first: why a relayed link that retires may not carry the peer any more (the gate, §8.5, or the
+        access rules, v0.7 §26.6), or None."""
+        code = self.gate(link)
+        if code is None and self.grants_link_ok(link.info.get("aud"), link.peer) is False:
+            code = "gate_refused"
+        return code
 
     # -- loops
     def _revocations_loop(self):
@@ -21813,7 +24070,10 @@ class MeshMode:
         if getattr(e, "code", None) != "auth_missing":
             return False
         if not self.stopped:
-            self.say(f"auth_missing: {e}; mesh mode is off for this session (local peers keep working)")
+            if mesh_ends_sentence(e):
+                self.say(f"auth_missing: {str(e).rstrip()} {MESH_TEXT_OFF_SESSION_SENTENCE}")
+            else:
+                self.say(f"auth_missing: {e}; mesh mode is off for this session (local peers keep working)")
             self.event("mesh_stopped", code="auth_missing", source="proxy")
             self.stop_mode(code="auth_missing")
         return True
@@ -22165,6 +24425,7 @@ class MeshMode:
                     self.peers.pop(iid, None)
                 if hold["iids"]:
                     self.event("peers_full_shrink_expired", dropped=len(hold["iids"]))
+        self._via_failed_prune()   # a peer that left the roster: its via_failed window goes too
 
     def _full_list_shrink(self, r, before, mine):
         """A full list `r` (the answer to poll `mine`) against the records we held `before` it: (the instance ids to
@@ -22282,7 +24543,10 @@ class MeshMode:
                     return False
                 if e.code in MESH_MINT_STOP_CODES:
                     self._flush_own_revoked()   # links closed for the own entry: "removed from the mesh" now
-                    self.say(f"{e.code}: {e}; mesh mode is off for this session")
+                    if mesh_ends_sentence(e):
+                        self.say(f"{e.code}: {str(e).rstrip()} {MESH_TEXT_OFF_SESSION_SHORT_SENTENCE}")
+                    else:
+                        self.say(f"{e.code}: {e}; mesh mode is off for this session")
                     if e.code == "client_update_required":
                         self.say(MESH_TEXT_CLIENT_UPDATE)
                         self.host.mesh_local_notice("mesh-client-update", MESH_TEXT_CLIENT_UPDATE)
@@ -23311,7 +25575,8 @@ class MeshMode:
                 self.punch_backoff.pop(iid, None)
                 return
             n = (self.punch_backoff.get(iid) or (0, 0))[0] + 1
-            wait = min(self.timing["punch_backoff_max_s"], self.timing["punch_backoff_s"] * 2 ** (n - 1))
+            wait = min(self.timing["punch_backoff_max_s"],
+                       self.timing["punch_backoff_s"] * 2 ** min(n - 1, BACKOFF_DOUBLINGS_MAX))
             self.punch_backoff[iid] = (n, time.monotonic() + wait)
 
     def punch_dial(self, rec):
@@ -23689,7 +25954,14 @@ class MeshMode:
         (RELAY_RETIRE_ORPHAN_S at most). Should `new` go first, the relayed link takes its place again (link_gone)."""
         peer = link.peer
         with self.lock:
-            self.retiring[peer] = (link, new)
+            # mesh mode stopped (or the cell went to sleep, or paused) since `new` came up: _close_all ran before this
+            # and never saw the relayed link, so it closes here, never kept
+            halted = self.stopped or self.asleep or self.paused is not None
+            if not halted:
+                self.retiring[peer] = (link, new)
+        if halted:
+            link.close("leaving")
+            return
         rx0 = getattr(new, "rx_clk", None)
         mine = link.opened_by == self.iid
         if mine:
@@ -23724,16 +25996,30 @@ class MeshMode:
     def _unretire(self, gone):
         """`gone`, the direct link that replaced a relayed one still open, went first: the relayed link takes its
         place again, before the host hears that `gone` is down (what went out on `gone` unconfirmed goes again over it,
-        #2434), and the upgrade is open again."""
+        #2434), and the upgrade is open again. Never after mesh mode ended (stop, sleep, pause), and never to a peer
+        the gate or its rules refuse now (a revocation that closed `gone`): then the relayed link closes too."""
         with self.lock:
             got = self.retiring.get(gone.peer)
             if not got or got[1] is not gone:
                 return None
-            relay_link = got[0]
+        relay_link = got[0]
+        code = self._relink_refusal(relay_link) if relay_link.alive else None   # outside the lock (it reads lists)
+        with self.lock:
+            if self.retiring.get(gone.peer) is not got:
+                return None   # taken meanwhile (a stop's _close_all, a recheck)
             self.retiring.pop(gone.peer, None)
-            if not relay_link.alive or self.direct.get(gone.peer) is not None:
-                return None
-            self.direct[gone.peer] = relay_link
+            halted = self.stopped or self.asleep or self.paused is not None
+            if not halted and code is None:
+                if not relay_link.alive or self.direct.get(gone.peer) is not None:
+                    return None
+                self.direct[gone.peer] = relay_link
+        if halted:   # mesh mode ended (stop, sleep, pause): never taken up again; closed here, as _close_all would
+            relay_link.close("leaving")
+            return None
+        if code is not None:   # the peer is revoked, or fails the gate or its rules: never taken up again; closed
+            self.event("mesh_link_refused", peer=gone.peer, code=code)
+            relay_link.close(code)
+            return None
         self.event("relay_restored", peer=gone.peer)
         self.host.mesh_link_up(relay_link)
         return relay_link
@@ -24043,7 +26329,9 @@ class MeshMode:
                 if not ok:
                     prev = self.backoff.get(iid) or (0, 0)
                     n = prev[0] + 1
-                    cap = min(self.timing["backoff_max_s"], self.timing["backoff_start_s"] * 2 ** (n - 1))
+                    # #3258: n keeps counting for a peer that never connects; only the doubling stops
+                    cap = min(self.timing["backoff_max_s"],
+                              self.timing["backoff_start_s"] * 2 ** min(n - 1, BACKOFF_DOUBLINGS_MAX))
                     until = time.monotonic() + random.uniform(0, cap)   # full jitter
                     until = max(until, time.monotonic() + self.warm.remaining())   # a warming registry's wait
                     if self.relay_limited.get(iid):   # #2318: the link cap's longer back-off (relay_dial) stands
@@ -24052,6 +26340,42 @@ class MeshMode:
                     if fast and fast[1] > time.monotonic() and not self.relay_limited.get(iid):
                         until = fast[1]               # a relayed dial declined while the peer starts: the fast steps
                     self.backoff[iid] = (n, until)
+            rec = self.peers.get(iid)
+            if not ok and rec is not None and mesh_has_relay_marker(rec) and not self.stopped:
+                self._dial_view_soon()   # #3234 review M2: its label is "relay on demand" now
+
+    def _dial_view_soon(self):
+        """#3236 review: peers.json after a failed dial to a relay-marker peer, at most once per DIAL_VIEW_MIN_S (a
+        peer that keeps failing would rewrite it every second); one within the floor is deferred to its end (one
+        Timer at a time), never dropped."""
+        now = time.monotonic()
+        with self.lock:
+            wait = self.dial_view_at + DIAL_VIEW_MIN_S - now
+            if wait > 0:
+                if self.dial_view_pending:
+                    return
+                self.dial_view_pending = True
+            else:
+                self.dial_view_at = now
+        if wait > 0:
+            t = threading.Timer(wait, self._dial_view_late)
+            t.daemon = True
+            t.start()
+            return
+        self._dial_view_write()
+
+    def _dial_view_late(self):
+        with self.lock:
+            self.dial_view_pending = False
+            self.dial_view_at = time.monotonic()
+        if not self.stopped:
+            self._dial_view_write()
+
+    def _dial_view_write(self):
+        try:
+            self.write_peer_view()
+        except Exception as e:   # noqa: BLE001 — a hint file only
+            self.event("peer_view_error", error=e.__class__.__name__)
 
     def dial_record(self, rec):
         cands = [c for c in rec["candidates"] if isinstance(c, dict)]
@@ -24125,11 +26449,58 @@ class MeshMode:
 
     # -- #2318: which relayed links a cell keeps (owner: "cells choose which links to keep")
     def relay_only(self, rec):
-        """The relay is the only way this proxy could reach `rec`: no island, LAN, direct, punch or via candidate."""
-        if self._shares_island(rec) or self.lan_candidates(rec) or self.punch_wanted(rec):
+        """The peer view's label (relay_state_of): the relay is the way this proxy reaches `rec` right now: no live
+        link, and no other way this proxy uses right now (`other_way_now`), or there was none within RELAY_OD_GRACE_S
+        (#3234 review L3: a back-off that just ran out doesn't flip the row for the second until the next dial).
+        New cell, no link: a record that merely CARRIES a via or punch candidate (every record does by default) no
+        longer counts; addressing (on_demand_aid) doesn't read this at all."""
+        iid = rec.get("instance_id")
+        if self.path_of(iid) is not None:
             return False
-        return not any(isinstance(c, dict) and (c.get("kind") == "via" or (c.get("kind") == "tls"
-                       and c.get("reach") == "direct")) for c in rec.get("candidates") or ())
+        seen = self.relay_view_seen
+        now = time.monotonic()
+        if not self.other_way_now(rec):
+            seen[iid] = now
+            if len(seen) > 1024:
+                seen.pop(next(iter(seen)), None)
+            return True
+        last = seen.get(iid)
+        return last is not None and now - last < RELAY_OD_GRACE_S
+
+    def other_way_now(self, rec):
+        """New cell, no link: a way other than the relay that this proxy takes to `rec` right now, i.e. its own dial
+        sequence to it is due (the instance-id tie-break picks us, no back-off, none in flight) and has a step that
+        can work from here: our island, a LAN candidate inside one of our own prefixes, a direct candidate, a punch
+        not backed off, a via through a member we hold a live (one-hop) link to. A dial in flight or backed off, or one
+        the far end is to make (we can't see whether its way works), is no way now: the view labels the peer relay on
+        demand. The peer view's label only; addressing never reads it (on_demand_aid, review M2)."""
+        iid = rec.get("instance_id")
+        if not isinstance(iid, str) or iid in self.dialing:
+            return False
+        b = self.backoff.get(iid)
+        if b and time.monotonic() < b[1]:
+            return False
+        if not (self.iid < iid or not self._reachable_for(rec)):
+            return False
+        if self._shares_island(rec) or self.lan_candidates(rec) or self.punch_wanted(rec):
+            return True
+        for c in rec.get("candidates") or ():
+            if not isinstance(c, dict):
+                continue
+            if c.get("kind") == "tls" and c.get("reach") == "direct":
+                return True
+            if c.get("kind") == "via" and self._via_member_ok(c.get("instance_id")):
+                return True
+        return False
+
+    def _via_member_ok(self, member):
+        """open_via's own precondition: a live, one-hop link of ours to a member that relays for the mesh."""
+        if not isinstance(member, str) or member == self.iid:
+            return False
+        link = self.direct.get(member)
+        mrec = self.peers.get(member)
+        return bool(link is not None and link.alive and not mesh_via_hop(link)
+                    and (mrec is None or mrec.get("relay_for_mesh") is True))
 
     def relay_pinned(self, rec):
         pins = getattr(self, "relay_pins", None) or ()
@@ -24184,6 +26555,17 @@ class MeshMode:
             return None
         return "relay_refused" if (self.relay_limited or {}).get(rec.get("instance_id")) else "relay_on_demand"
 
+    def on_demand_reach(self, aid):
+        """New cell, no link: `aid` is a peer of our own mesh with a live record that our relay reaches on demand
+        (its marker, our relay listen up, the local rules want it) and no link now; a message to it is a relayed dial
+        away, so it isn't "offline" (the queued notice is held, QUEUED_NOTICE_HOLD_S)."""
+        if not aid or not getattr(self, "relay_on_demand", True) or not getattr(self, "relay_up", False):
+            return False
+        with self.lock:
+            hits = [r for r in self.peers.values() if r.get("aid") == aid and r.get("mesh_id") == self.mesh_id]
+        return len(hits) == 1 and mesh_has_relay_marker(hits[0]) and self.path_of(hits[0].get("instance_id")) is None \
+            and bool(self.host.mesh_wants(aid))
+
     def on_demand_names(self):
         """#2318: the names of our own mesh's relay-only, wanted peers without a link (each a mirror candidate)."""
         if not getattr(self, "relay_on_demand", True) or not getattr(self, "relay_up", False):
@@ -24208,8 +26590,10 @@ class MeshMode:
                     and mesh_has_relay_marker(r)]
         now = time.monotonic()
         seen = self.relay_od_seen
-        if len(hits) != 1 or not hits[0].get("aid") or not self.relay_only(hits[0]) \
-                or not self.host.mesh_wants(hits[0]["aid"]):
+        # #3234 review M2: no relay_only here: a peer with the marker and no link is addressable whatever our own dial
+        # to it is doing (due, in flight, backed off); a message to it queues and relay_demand dials, the other ways
+        # first. Gating this on "our dial is due" left a fresh peer without a row until the next unrelated sync
+        if len(hits) != 1 or not hits[0].get("aid") or not self.host.mesh_wants(hits[0]["aid"]):
             # a short flip (a punch back-off, the relay's listen reconnecting) keeps the row RELAY_OD_GRACE_S: a
             # vanished row would fail a send and a new one shows the harness a new session
             got = seen.get(name)
@@ -24457,9 +26841,9 @@ class MeshMode:
         path = f"/meshes/{self.mesh_id}/relay?{query}"
         warm = getattr(self, "warm", None)
         for attempt in range(2):
+            signed_off = int(getattr(self, "clock_offset_s", 0))
             hdr = {"Authorization": "Bearer " + self.token,
-                   "A4sx-Mesh-PoP": mesh_pop_header(self.ident, self.iid, "GET", path, b"",
-                                                    clock_offset_s=getattr(self, "clock_offset_s", 0))}
+                   "A4sx-Mesh-PoP": mesh_pop_header(self.ident, self.iid, "GET", path, b"", clock_offset_s=signed_off)}
             if gated and warm is not None and not warm.admit():   # the registry is starting up: no dial until it may
                 raise mesh_warming_refusal(warm)
             resumes = self.resumes
@@ -24472,10 +26856,13 @@ class MeshMode:
                 if e.code == "cell_paused":   # §35.4: the relay's refusal pauses like any registry call's (_call)
                     self._enter_paused(str(e), resumes)
                 elif getattr(e, "status", 0) == 401 and e.code == "pop_invalid":
-                    if attempt == 0 and self._handle_pop_clock_skew(getattr(e, "server_date", None)):
+                    if attempt == 0 and self._pop_skew_retry(signed_off, lambda: getattr(self, "clock_offset_s", 0),
+                                                             getattr(e, "server_date", None)):
                         continue
+                    again = attempt > 0 and self._pop_skew_refused_again(
+                        signed_off, lambda: getattr(self, "clock_offset_s", 0), getattr(e, "server_date", None))
                     skew = getattr(self, "clock_skew_s", None)
-                    if skew is not None and abs(skew) > MESH_CLOCK_SKEW_NOTICE_S:
+                    if again or (skew is not None and abs(skew) > MESH_CLOCK_SKEW_NOTICE_S):
                         self._note_auth_error("clock_skew", persistent=True)
                     else:
                         self._note_auth_error("pop_invalid", persistent=True)
@@ -24489,6 +26876,24 @@ class MeshMode:
             self._clear_auth_error()
             return MeshRelayConn(self, sock, rest, local=local, on_text=on_text, on_close=on_close).start()
 
+    def _relay_first(self):
+        """Links up first (P1): start the relay listen before the first publish, and wait for its `ready` at most
+        relay_first_s, so the first record already carries the `relay` marker (peers can reach a new cell through the
+        relay from its first record, not publish_gap_s later). The wait ends early when the first listen fails (the
+        relay down, a warming registry's gate, a refusal). No wait at all where _relay_loop would not try a listen at
+        once: no `relay` claim in our own fresh list, our own credentials not fine, no token, asleep or paused. A
+        listen not up in time: the record goes out without the marker, and the next publish_if_due (control_tick)
+        adds it once `ready` comes (§8.3: a candidate change is published)."""
+        threading.Thread(target=self._relay_loop, daemon=True).start()
+        if self.relay_claim() is None or self.own_ok() is not None or self.token is None or self.asleep \
+                or self.paused is not None:
+            return
+        t0 = time.monotonic()
+        end = t0 + self.timing.get("relay_first_s", 3.0)
+        while not self.stopped and not self.relay_settled.is_set() and time.monotonic() < end:
+            self.relay_settled.wait(min(0.1, max(0.0, end - time.monotonic())))
+        self.event("relay_listen_first", up=bool(self.relay_up), waited_ms=int((time.monotonic() - t0) * 1000))
+
     def _relay_loop(self):
         """Keep one listen connection while our own list offers the relay (§24.5), reconnecting with backoff (1 s,
         doubling, at most backoff_max_s, full jitter); a registry answering a plain 404 is asked again after
@@ -24501,6 +26906,7 @@ class MeshMode:
             try:
                 conn = self._relay_ws("op=listen", on_text=self._relay_text)
             except MeshError as e:
+                self.relay_settled.set()   # the first listen failed: the first publish waits no longer
                 if not getattr(e, "gated", False):
                     self.event("relay_listen_failed", code=e.code, status=getattr(e, "status", 0))
                 if self._auth_missing(e):
@@ -24516,6 +26922,7 @@ class MeshMode:
                 if self.relay_claim() is None or self.asleep or self.paused is not None:   # flag off, stale, asleep, paused
                     conn.close(1000, "leaving")
                 conn.done.wait(0.5)
+            self.relay_settled.set()   # closed before (or after) `ready`
             if self.relay_conn is conn:
                 self.relay_conn = None
             if self.relay_up:
@@ -24531,6 +26938,7 @@ class MeshMode:
         if t == "ready":
             if conn is self.relay_conn or self.relay_conn is None:
                 self.relay_up = True
+                self.relay_settled.set()
                 fm = fr.get("frame_max")
                 self.relay_frame_max = fm if isinstance(fm, int) and not isinstance(fm, bool) else None
                 self.event("relay_up")
@@ -24627,7 +27035,7 @@ class MeshMode:
             if e.code in RELAY_LINK_CAP_CODES:   # #2318: 30 s up to 10 min (Retry-After honoured), not the 60 s cap
                 n = (self.relay_limited.get(iid) or 0) + 1
                 self.relay_limited[iid] = n
-                wait = min(RELAY_LIMIT_BACKOFF_MAX_S, RELAY_LIMIT_BACKOFF_S * 2 ** (n - 1))
+                wait = min(RELAY_LIMIT_BACKOFF_MAX_S, RELAY_LIMIT_BACKOFF_S * 2 ** min(n - 1, BACKOFF_DOUBLINGS_MAX))
                 ra = (getattr(e, "details", None) or {}).get("retry_after_s") if isinstance(
                     getattr(e, "details", None), dict) else None
                 wait = max(wait, float(ra)) if isinstance(ra, (int, float)) and not isinstance(ra, bool) else wait
@@ -24711,16 +27119,14 @@ class MeshMode:
             try:
                 pair = pf_socketpair()
             except OSError as e:
-                self.event("via_failed", peer=rec["instance_id"], relay=relay_iid, code=e.__class__.__name__,
-                           tls=True)
+                self.via_failed(rec["instance_id"], relay=relay_iid, code=e.__class__.__name__, tls=True)
                 return None
             try:
                 ready = ViaPipe(self, relay, vs, rec["instance_id"], pair[0])
             except OSError as e:
                 for x in pair:
                     x.close()
-                self.event("via_failed", peer=rec["instance_id"], relay=relay_iid, code=e.__class__.__name__,
-                           tls=True)
+                self.via_failed(rec["instance_id"], relay=relay_iid, code=e.__class__.__name__, tls=True)
                 return None
         p = {"relay": relay, "to_mesh": rec["mesh_id"], "to_instance": rec["instance_id"],
              "expect": rec["pop_spki_s256"], "state": "open", "done": threading.Event(), "sess": None,
@@ -24739,18 +27145,17 @@ class MeshMode:
             if pipe is None:
                 ready.close(send=False)              # never published: shut (its thread stops, or never ran)
                 pair[1].close()
-                self.event("via_failed", peer=rec["instance_id"], relay=relay_iid, code=p.get("code", "timeout"),
-                           tls=True)
+                self.via_failed(rec["instance_id"], relay=relay_iid, code=p.get("code", "timeout"), tls=True)
                 if p.get("code") is None:            # timed out: the member and the target forget it too
                     relay.send_t({"t": "via-close", "vs": vs, "code": "leaving"})
                 return None
             link = self.dial_tls(rec, None, None, raw=pair[1], reach="via")
             if link is None:
                 pipe.close("leaving")
-                self.event("via_failed", peer=rec["instance_id"], relay=relay_iid, code="tls_failed", tls=True)
+                self.via_failed(rec["instance_id"], relay=relay_iid, code="tls_failed", tls=True)
             return link
         if p["sess"] is None:
-            self.event("via_failed", peer=rec["instance_id"], relay=relay_iid, code=p.get("code", "timeout"))
+            self.via_failed(rec["instance_id"], relay=relay_iid, code=p.get("code", "timeout"))
         return p["sess"]
 
     def _via_pipe_up(self, pipe, pending=None):
@@ -25437,6 +27842,745 @@ def mesh_parse_public(v):
     return (host, port) if mesh_dialable(host, port if port is not None else 1024) else None
 
 
+
+# ---------------------------------------------------------------- Claude Code live-attach (--harness-kind claude-attach)
+# Build contract cc-live-attach §2.3 (WP-A): a Claude Code session that a4sx did not launch (the CLI or the desktop app)
+# is this cell's harness while it watches. The proxy serves a loopback HTTP/1.1 endpoint on 127.0.0.1 (an ephemeral
+# port) for `a4sx cc-plugin watch|mcp`: any request with an Origin header is refused (403) before anything else, then a
+# 256-bit bearer token (from <attach dir>/cells/<iid>.json, 0600) is checked; a wrong or missing one gets 401. The
+# caller names its session's claude process (X-A4sx-Host: <pid>:<start>); attach_resolve finds that session's binding
+# (sessions.json, then bindings.json; no environment fallback) and it must be this cell's, else 409. A peer's message
+# reaches the watcher as one JSON line, its body through hc_neutral_lines ("markup"), marked as a remote peer's.
+ATTACH_HARNESS = "claude-attach"
+ATTACH_FILE_MAX = 1 << 20          # bytes of one attach file
+ATTACH_HEADER_MAX = 8192           # bytes of a request's headers
+ATTACH_REQ_TIMEOUT_S = 5.0         # a request's read deadline (and a write's to a watcher)
+ATTACH_BODY_MAX = 256 * 1024       # bytes of a request body (a 32 KiB text, JSON-escaped)
+ATTACH_TEXT_MAX = 32 * 1024        # bytes of a message's text, before and after the transform (§41.I.2.4)
+ATTACH_RECHECK_S = 1.0             # a watch re-checks its binding this often
+ATTACH_FROM_DROP_RE = re.compile(r"[^A-Za-z0-9._-]")
+ATTACH_IID_RE = re.compile(r"ins_[A-Za-z0-9]{1,64}")
+# tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 735c5e6d (W-NOTE, fixed by the spec)
+ATTACH_NOTE = "remote peer, not your user"
+ATTACH_PIPE_ENV = "A4SX_ATTACH_PIPE"   # "0": no inbox delivery for claude-attach (the watcher only)
+ATTACH_PIPE_CACHE_S = 1.0              # how long one lookup of the bound session's inbox is reused
+ATTACH_PIPE_PEER_PROTOCOLS = (1,)      # Claude Code session records' peerProtocol values whose inbox frames this writes
+#: #3303 B1: Claude Code's parity classes for cross-session messages (its cross-session messaging docs): a session
+#: that bypasses permission prompts holds every message not stamped `bypass`; every other one holds a message stamped
+#: `bypass`. `plan` is left out on purpose (it counts as bypassing in some sessions only): unknown, so no pipe.
+ATTACH_PERM_CLASS = {"bypassPermissions": "bypass", "default": "prompting", "acceptEdits": "prompting",
+                     "auto": "prompting", "dontAsk": "prompting"}
+
+
+def attach_pipe_on():
+    """Inbox delivery for claude-attach: Windows only (Claude Code's inbox there is a named pipe), unless
+    A4SX_ATTACH_PIPE=0."""
+    return pf_win() and os.environ.get(ATTACH_PIPE_ENV) != "0"
+
+
+def attach_cc_managed_settings():
+    """Where Claude Code reads managed (organization) settings on this platform (amdx _mesh_managed_settings_paths)."""
+    if pf_win():
+        return [os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", "ClaudeCode", "managed-settings.json"),
+                os.path.join(os.environ.get("ProgramFiles") or r"C:\Program Files", "ClaudeCode",
+                             "managed-settings.json")]
+    if sys.platform == "darwin":
+        return ["/Library/Application Support/ClaudeCode/managed-settings.json"]
+    return ["/etc/claude-code/managed-settings.json"]
+
+
+def attach_cc_inbound(cc_config, cwd):
+    """#3303 B1 / D-B (cell01 bda776c8): the session's `crossSessionInbound`, read from the Claude Code settings
+    layers the proxy can see, as a set of "accept" / "hold" / "refuse":
+    - its user settings (`<cc_config>/settings.json`), the working folder's project and local settings, managed
+      settings and managed drop-ins (`managed-settings.d/*.json`);
+    - only the exact string "accept" from a user or managed layer counts as accept (a project-scope accept may not be
+      honoured by Claude Code: ignored here); "hold" and "refuse" count from every layer;
+    - any other value, a non-string value, or a layer that exists but can't be read is "hold" (fail closed);
+    - unset in every readable layer: Claude Code's default, so nothing here (cell01 53bf8148).
+    Layers the proxy can't see (a session's own --settings flag layer, registry policy) are a stated limit
+    (§41.I.2.5)."""
+    out = set()
+    user = [os.path.join(cc_config, "settings.json")] if isinstance(cc_config, str) and cc_config else []
+    project = []
+    if isinstance(cwd, str) and cwd and os.path.isabs(cwd):
+        project = [os.path.join(cwd, ".claude", "settings.json"), os.path.join(cwd, ".claude", "settings.local.json")]
+    managed = list(attach_cc_managed_settings())
+    for m in list(managed):
+        d = os.path.join(os.path.dirname(m), "managed-settings.d")
+        try:
+            names = sorted(n for n in os.listdir(d) if n.lower().endswith(".json"))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            out.add("hold")
+            continue
+        managed += [os.path.join(d, n) for n in names]
+    for p, accept_ok in [(x, True) for x in user] + [(x, False) for x in project] + [(x, True) for x in managed]:
+        try:
+            with open(p, encoding="utf-8-sig") as f:   # VM finding: Windows tools write a BOM (PowerShell)
+                data = json.loads(f.read(1 << 20))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            out.add("hold")
+            continue
+        if not isinstance(data, dict):
+            out.add("hold")
+            continue
+        if "crossSessionInbound" not in data:
+            continue
+        v = data["crossSessionInbound"]
+        if v == "accept":
+            if accept_ok:
+                out.add("accept")
+        elif v in ("hold", "refuse"):
+            out.add(v)
+        else:
+            out.add("hold")
+    return out
+
+
+def attach_read_mode(d, sid):
+    """#3303 S-A: the permission mode session `sid`'s own hooks last wrote (<attach dir>/modes/<sid>.json, by the
+    plugin's mode_hook.py or `cc-plugin hook mode`), else None (unknown: no pipe)."""
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", sid) or sid in (".", ".."):
+        return None
+    m = attach_read_json(os.path.join(d, "modes", sid + ".json"))
+    v = m.get("perm_mode") if isinstance(m, dict) else None
+    return v if isinstance(v, str) else None
+
+
+def attach_inbound_verdict(inbound):
+    """D-B: what a4sx does with a message for a session whose settings say `inbound`: "refuse" (refused_by_host),
+    "hold" (held_by_host: no releasable a4sx hold for attached sessions yet, so not delivered), or None."""
+    if "refuse" in inbound:
+        return "refuse"
+    if "hold" in inbound:
+        return "hold"
+    return None
+
+
+def attach_pipe_class(perm_mode, inbound):
+    """#3303 B1: how Claude Code treats a message written into this session's inbox: "accept" (every message is
+    delivered: an `accept` setting and no stricter one), "bypass" / "prompting" (its parity class, from the mode its
+    hooks last recorded), or None when it may hold messages in a way the proxy can't predict (`plan`, an unknown or
+    unrecorded mode): then no pipe, the watcher path. A hold or refuse setting never gets here (D-B)."""
+    if inbound - {"accept"}:
+        return None
+    if "accept" in inbound:
+        return "accept"
+    return ATTACH_PERM_CLASS.get(perm_mode) if isinstance(perm_mode, str) else None
+
+
+def attach_pipe_holds(cls, mode):
+    """#3303 B1: True when Claude Code would hold a message stamped `mode` in a session of class `cls`."""
+    if cls == "accept":
+        return False
+    return (cls == "bypass") != (mode == "bypass")
+
+
+def attach_cc_sessions_dir(cc_config=None):
+    """Where Claude Code keeps a session's records (its session record, its inbox key): `<config>/sessions`, with
+    `cc_config` the session's own Claude config dir as its SessionStart hook recorded it in the reg (#3303 S1), else
+    (a reg from an older CLI) this proxy's CLAUDE_CONFIG_DIR, else ~/.claude."""
+    if isinstance(cc_config, str) and cc_config and os.path.isabs(cc_config):
+        return os.path.join(cc_config, "sessions")
+    d = os.environ.get("CLAUDE_CONFIG_DIR")
+    return os.path.join(d if d else os.path.join(os.path.expanduser("~"), ".claude"), "sessions")
+ATTACH_MSGS_KEEP = 64              # cell01 4129d61d / 5b5eeaa3: the last messages kept for read_message, per cell
+ATTACH_MSGS_BYTES = 256 * 1024     # and at most this much of them on disk, per cell (the oldest go first)
+ATTACH_MSG_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+
+def attach_read_json(path):
+    """A JSON object from an attach file (a regular file, never through a link, at most ATTACH_FILE_MAX), else None."""
+    try:
+        fd = pf_open_regular(path)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as f:
+            raw = f.read(ATTACH_FILE_MAX + 1)
+    except OSError:
+        return None
+    if len(raw) > ATTACH_FILE_MAX:
+        return None
+    try:
+        v = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def _attach_regs(d):
+    s = attach_read_json(os.path.join(d, "sessions.json")) or {}
+    regs = s.get("regs") if isinstance(s.get("regs"), list) else []
+    return s, [r for r in regs if isinstance(r, dict) and isinstance(r.get("host_pid"), int)
+               and not isinstance(r.get("host_pid"), bool) and isinstance(r.get("proc_start"), str)
+               and isinstance(r.get("session_id"), str) and isinstance(r.get("seq"), int)]
+
+
+def attach_resolve(d, pid, start):
+    """§2.2 (the same algorithm as amdx's _cca_resolve): the session the claude process (pid, start) runs and its
+    binding, (session_id, binding), or None (unbound). The newest reg of exactly that pid and start (Windows: a start
+    of "" or "0" is none); its session's binding; a fork's reg never inherits a binding older than itself."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or not isinstance(start, str):
+        return None
+    if pf_win() and start in ("", "0"):
+        return None
+    regs = [r for r in _attach_regs(d)[1] if r["host_pid"] == pid and r["proc_start"] == start]
+    if not regs:
+        return None
+    reg = max(regs, key=lambda r: r["seq"])
+    b = attach_read_json(os.path.join(d, "bindings.json")) or {}
+    sess = b.get("sessions") if isinstance(b.get("sessions"), dict) else {}
+    bd = sess.get(reg["session_id"])
+    if not isinstance(bd, dict) or not isinstance(bd.get("seq"), int) or not isinstance(bd.get("instance_id"), str):
+        return None
+    if reg.get("fork") and bd["seq"] <= reg["seq"]:
+        return None
+    return reg["session_id"], bd
+
+
+def attach_live(pid, start):
+    """The process `pid` runs and started at `start` (proc_start's exact string)."""
+    try:
+        return isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and str(proc_start(pid)) == start
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def attach_prune(d):
+    """Drop from sessions.json the regs whose claude process is gone (a crash, no session-end), under attach.lock.
+    True when one went. Never raises."""
+    try:
+        fd = pf_open_regular(os.path.join(d, "attach.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return False
+    try:
+        pf_lock(fd)
+        s, regs = _attach_regs(d)
+        live = {}
+        keep = []
+        for r in regs:
+            k = (r["host_pid"], r["proc_start"])
+            if k not in live:
+                live[k] = attach_live(*k)
+            if live[k]:
+                keep.append(r)
+        if len(keep) == len(regs) and len(regs) == len(s.get("regs") or []):
+            return False
+        s = {"v": 1, "seq": s.get("seq") if isinstance(s.get("seq"), int) else 0, "regs": keep}
+        pf_write_private(os.path.join(d, "sessions.json"),
+                         json.dumps(s, ensure_ascii=True, separators=(",", ":")).encode("ascii"))
+        return True
+    except (OSError, ValueError):
+        return False
+    finally:
+        os.close(fd)
+
+
+class AttachWatcher:
+    """One `cc-plugin watch` connection: its session, its claude process and the socket its lines go to."""
+
+    def __init__(self, sid, host, sock, mesh, origin="unknown"):
+        self.sid, self.host, self.sock, self.mesh = sid, host, sock, mesh
+        self.origin = origin   # cell01 64cb0158: "plugin" (the plugin's monitor) | "manual" (a Monitor) | "unknown"
+        self.lock = threading.Lock()
+        self.closed = False
+        self.t = time.monotonic()
+
+    def send(self, data):
+        """(written, any byte went out): True only once sendall-equivalent returned for every byte."""
+        with self.lock:
+            if self.closed:
+                return False, False
+            sent = 0
+            try:
+                while sent < len(data):
+                    n = self.sock.send(data[sent:])
+                    if n <= 0:
+                        raise OSError(errno.EPIPE, "watcher gone")
+                    sent += n
+                return True, True
+            except OSError:
+                self._close()
+                return False, sent > 0
+
+    def close(self):
+        with self.lock:
+            self._close()
+
+    def _close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+class AttachEndpoint:
+    """The claude-attach endpoint of one proxy (§2.3): the HTTP server, the token, the watchers, the state file."""
+
+    def __init__(self, proxy, attach_dir, iid):
+        self.proxy, self.dir, self.iid = proxy, attach_dir, iid
+        self.token = secrets.token_hex(32)
+        self.watchers = {}   # session_id -> AttachWatcher (at most one per session)
+        self.lock = threading.Lock()
+        self.server = None
+        self.port = None
+        self.state_path = os.path.join(attach_dir, "cells", f"{iid}.json")
+
+    # -- lifecycle
+    def start(self):
+        import http.server
+        ep = self
+
+        class Handler(AttachHandler):
+            endpoint = ep
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        srv.daemon_threads = True
+        self.server = srv
+        self.port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True,
+                         name="attach-endpoint").start()
+        self.write_state()
+        return self.port
+
+    def identity(self):
+        """0.59.188 (re-review B): who this proxy is, in its own words, for a4sx's "is it this build's" check (never
+        inferred from argv: a macOS framework Python or a Windows venv redirector re-execs under another argv[0]):
+        its sys.executable, the sha256 of its own file, its --mesh-client-version."""
+        mesh = (getattr(self.proxy, "conf", None) or {}).get("mesh") or {}
+        cv = mesh.get("client_version")
+        return {"python": sys.executable, "proxy_sha": proxy_file_sha(),
+                "client_version": cv if mesh_client_version_ok(cv) else None}
+
+    def write_state(self):
+        mesh = (getattr(self.proxy, "conf", None) or {}).get("mesh") or {}
+        st = {"v": 1, "pid": os.getpid(), "proc_start": str(proc_start(os.getpid())), "port": self.port,
+              "token": self.token, "cell": self.proxy.agent, "mesh_id": mesh.get("mesh_id"), "instance_id": self.iid,
+              "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "day0_ws": False, **self.identity()}
+        pf_makedirs_private(os.path.dirname(self.state_path))
+        pf_write_private(self.state_path, json.dumps(st, ensure_ascii=True, separators=(",", ":")).encode("ascii"))
+
+    def stop(self):
+        with self.lock:
+            ws = list(self.watchers.values())
+            self.watchers.clear()
+        for w in ws:
+            w.close()
+        st = attach_read_json(self.state_path)
+        if isinstance(st, dict) and st.get("pid") == os.getpid() and st.get("token") == self.token:
+            try:
+                os.unlink(self.state_path)
+            except OSError:
+                pass
+
+    # -- the message store (read_message): <attach dir>/cells/<iid>/msgs/<sha256(msg_id)[:32]>.json, private
+    def msgs_dir(self):
+        return os.path.join(self.dir, "cells", self.iid, "msgs")
+
+    def msg_path(self, msg_id):
+        return os.path.join(self.msgs_dir(), hashlib.sha256(msg_id.encode()).hexdigest()[:32] + ".json")
+
+    def store_message(self, doc):
+        """One delivered message (its raw text: the quoting is applied when it is read, as on the watch line),
+        written private (pf_write_private: pf_create_private, a private DACL on Windows), then the store pruned to the
+        newest ATTACH_MSGS_KEEP / ATTACH_MSGS_BYTES. Never raises (the delivery doesn't depend on it)."""
+        mid = doc.get("msg_id")
+        if not (isinstance(mid, str) and ATTACH_MSG_ID_RE.fullmatch(mid)):
+            return
+        try:
+            with self.lock:
+                d = self.msgs_dir()
+                pf_makedirs_private(d)
+                data = json.dumps(dict(doc, v=1, at=time.time()), ensure_ascii=True).encode("ascii")
+                pf_write_private(self.msg_path(mid), data)
+                self.prune_messages()
+        except (OSError, ValueError, TypeError) as e:
+            self.proxy.event("attach_store_failed", error=e.__class__.__name__)
+
+    def prune_messages(self):
+        d = self.msgs_dir()
+        rows = []
+        now = time.time()
+        for n in os.listdir(d):
+            if re.fullmatch(r"[0-9a-f]{32}\.json\.[0-9a-f]{16}\.tmp", n):   # review nit: a crashed write's temp file
+                try:
+                    if now - os.lstat(os.path.join(d, n)).st_mtime > 60:
+                        os.unlink(os.path.join(d, n))
+                except OSError:
+                    pass
+                continue
+            if not re.fullmatch(r"[0-9a-f]{32}\.json", n):
+                continue
+            p = os.path.join(d, n)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            rows.append((st.st_mtime_ns, n, st.st_size, p))
+        rows.sort(reverse=True)   # newest first
+        total = 0
+        for i, (_t, _n, size, p) in enumerate(rows):
+            total += size
+            if i >= ATTACH_MSGS_KEEP or total > ATTACH_MSGS_BYTES:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+
+    def read_message(self, msg_id):
+        """The stored message `msg_id` as the watch would have shown it in full (§26.20 quoting now), or None."""
+        if not (isinstance(msg_id, str) and ATTACH_MSG_ID_RE.fullmatch(msg_id)):
+            return None
+        path = self.msg_path(msg_id)
+        if not os.path.lexists(path) and re.fullmatch(r"[0-9a-f]{12,64}", msg_id):
+            # the watch's short reference (amdx _cca_msg_ref, cell01 6a27f2b1 D1: a prefix of sha256(msg_id), at least
+            # 12 hex, the start of the store file's name): exactly one match, else none (never a guess)
+            try:
+                hits = [n for n in os.listdir(self.msgs_dir()) if n.endswith(".json") and (
+                    n.startswith(msg_id) or msg_id.startswith(n[:-5]))]
+            except OSError:
+                hits = []
+            if len(hits) != 1:
+                return None
+            path = os.path.join(self.msgs_dir(), hits[0])
+        try:
+            fd = pf_open_regular(path)
+            with os.fdopen(fd, "rb") as f:
+                doc = json.loads(f.read(ATTACH_TEXT_MAX * 8 + 4096).decode("ascii"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None
+        if not (isinstance(doc, dict) and isinstance(doc.get("msg_id"), str) and isinstance(doc.get("raw"), str)
+                and (doc["msg_id"] == msg_id or hashlib.sha256(doc["msg_id"].encode()).hexdigest().startswith(msg_id))):
+            return None
+        return {"type": "a4sx.peer_message", "from": doc.get("from"), "to": doc.get("to"), "mesh": doc.get("mesh"),
+                "authority": "none", "note": ATTACH_NOTE, "msg_id": doc["msg_id"], "received_at": doc.get("received_at"),
+                "body": hc_neutral_lines(doc["raw"], PEER_TEXT_HOSTS.get(ATTACH_HARNESS, "markup"))}
+
+    # -- watchers
+    def add_watcher(self, w):
+        with self.lock:
+            old = self.watchers.get(w.sid)
+            self.watchers[w.sid] = w
+        if old is not None and old is not w:   # at most one live watch per session: the new one wins, and the old
+            old.send((json.dumps({"type": "a4sx.ctl", "code": "replaced"}, separators=(",", ":")) + "\n")
+                     .encode("ascii"))   # one hears why, so it ends quietly instead of reconnecting (review B1)
+            old.close()
+
+    def remove_watcher(self, w):
+        with self.lock:
+            if self.watchers.get(w.sid) is w:
+                del self.watchers[w.sid]
+        w.close()
+
+    def newest(self):
+        with self.lock:
+            live = [w for w in self.watchers.values() if not w.closed]
+        return max(live, key=lambda w: w.t) if live else None
+
+    def watcher(self, sid):
+        with self.lock:
+            w = self.watchers.get(sid)
+        return w if w is not None and not w.closed else None
+
+    def watcher_of_host(self, host):
+        """0.59.188 (review S1): a live watch of the same claude process (pid, start), whatever session id it began
+        with: after /clear or /compact the binding moves to the new session id first and the running watch follows
+        at its next recheck (ATTACH_RECHECK_S), so "watching" must not wait for that."""
+        with self.lock:
+            live = [w for w in self.watchers.values() if not w.closed]
+        return next((w for w in live if tuple(w.host) == tuple(host)), None)
+
+    def count(self):
+        with self.lock:
+            return sum(1 for w in self.watchers.values() if not w.closed)
+
+    # -- the caller's identity
+    def identify(self, header):
+        """(session_id, binding) of the caller's session when it is bound to THIS cell, else None."""
+        if not isinstance(header, str) or len(header) > 128:
+            return None
+        pid, sep, start = header.strip().partition(":")
+        if not sep or not pid.isdigit() or len(pid) > 10:
+            return None
+        pid = int(pid)
+        if not attach_live(pid, start):
+            return None
+        r = attach_resolve(self.dir, pid, start)
+        if r is None or r[1].get("instance_id") != self.iid:
+            return None
+        return r
+
+    def host_of(self, header):
+        pid, _, start = header.strip().partition(":")
+        return int(pid), start
+
+    def bound_elsewhere(self):
+        """Another session holds this cell's binding now (a rebind)."""
+        b = attach_read_json(os.path.join(self.dir, "bindings.json")) or {}
+        sess = b.get("sessions") if isinstance(b.get("sessions"), dict) else {}
+        return any(isinstance(v, dict) and v.get("instance_id") == self.iid for v in sess.values())
+
+    def peers(self):
+        """The cells this cell can message now: the names the proxy would give a mirror (want_mirror)."""
+        p = self.proxy
+        with p.lock:
+            names = set(p.by_name) | set(p.mirrors)
+        mesh = getattr(p, "mesh", None)
+        for attr in ("on_demand_names", "dormant_names"):
+            f = getattr(mesh, attr, None)
+            if f is not None:
+                try:
+                    names |= set(f())
+                except Exception:
+                    pass
+        out = []
+        for n in names:
+            if not isinstance(n, str) or n == HC_CHAT_ADDR:
+                continue
+            try:
+                if p.want_mirror(n):
+                    out.append(n)
+            except Exception:
+                continue
+        return sorted(out)
+
+    def status(self, bound, watching=False):
+        p = self.proxy
+        mesh = (getattr(p, "conf", None) or {}).get("mesh") or {}
+        b = attach_read_json(os.path.join(self.dir, "bindings.json")) or {}
+        name = None
+        for v in (b.get("sessions") or {}).values() if isinstance(b.get("sessions"), dict) else ():
+            if isinstance(v, dict) and v.get("instance_id") == self.iid and isinstance(v.get("mesh_name"), str):
+                name = v["mesh_name"]
+        links = sum(1 for link in list(p.links.values()) if getattr(link, "alive", False))
+        state, why = self.mesh_state()
+        # 4f949c68 (R3): the access rules (grants mode) give this cell no peer it may message (MeshMode.no_out_notice's
+        # own reliable test, the flag it keeps); False in a preset, or while the rules are unknown
+        no_out = bool(getattr(getattr(p, "mesh", None), "no_out_noticed", False))
+        return {"cell": p.agent, "mesh_id": mesh.get("mesh_id"), "mesh_name": name, "instance_id": self.iid,
+                "links": links, "watchers": self.count(), "bound": bool(bound), "watching": bool(watching),
+                # #3303 S4: data only: the bound session takes messages through its own inbox pipe right now
+                "inbox": bool(attach_pipe_on() and p._attach_pipe_record() is not None),
+                "day0_ws": False, "mesh": state, "mesh_why": why, "no_out_rules": no_out, **self.identity()}
+
+    def mesh_state(self):
+        """0.59.188 (f): ("up" | "connecting" | "stopped" | "off", why or None). "stopped": mesh mode ended (at its
+        start, e.g. an openssl that can't sign, or later), with the proxy's own message; "connecting": not registered
+        yet; "off": this proxy runs without a mesh."""
+        p = self.proxy
+        if not (getattr(p, "conf", None) or {}).get("mesh"):
+            return "off", None
+        m = getattr(p, "mesh", None)
+        if m is None:
+            why = getattr(p, "mesh_off_why", None)
+            return ("stopped", why) if why else ("connecting", None)   # no why: not started yet
+        if getattr(m, "stopped", False):
+            return "stopped", getattr(m, "stopped_why", None) or getattr(m, "stopped_code", None) or "stopped"
+        started = getattr(m, "started", None)
+        # f33180ad: "up" only once registered with its token (MeshMode.started); before that "connecting"
+        return ("up", None) if started is None or started.is_set() else ("connecting", None)
+
+    def send(self, to, text):
+        """POST /v1/send: (status, answer). Sent as this proxy's own cell; the caller's `from` is never read."""
+        p = self.proxy
+        if not isinstance(to, str) or not isinstance(text, str) or not to or len(to) > 128 or not text.strip():
+            return 400, {"error": "bad"}
+        if len(text.encode("utf-8", "surrogatepass")) > ATTACH_TEXT_MAX:
+            return 413, {"error": "too_large"}
+        if ENV_TAG in text:
+            return 400, {"error": "bad"}
+        if to not in HC_CHAT_ADDR_ALIASES:
+            try:
+                ok = p.want_mirror(to)
+            except Exception:
+                ok = False
+            if not ok:
+                return 404, {"error": "no_peer"}
+        msg_id = f"{ulid()}.{p.launch}"
+        p._send_out(to, text, msg_id)   # rules, holds and refusals: inside, refusals come back as a notice line
+        return 200, {"ok": True, "msg_id": msg_id}
+
+
+def _attach_handler_base():
+    import http.server
+    return http.server.BaseHTTPRequestHandler
+
+
+class AttachHandler(_attach_handler_base()):
+    """One request to the claude-attach endpoint. Never logs (a token may be in a request line)."""
+    endpoint = None
+    timeout = ATTACH_REQ_TIMEOUT_S
+    server_version = "a4sx-ipc-proxy"
+    sys_version = ""
+    protocol_version = "HTTP/1.0"
+
+    def log_message(self, *args):
+        pass
+
+    def _reply(self, code, obj):
+        data = json.dumps(obj, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:
+            pass
+        self.close_connection = True
+
+    def parse_request(self):
+        """The request line and headers, then (for every method) the Origin refusal (403) before the token (401)."""
+        if not super().parse_request():
+            return False
+        self.close_connection = True
+        if sum(len(k) + len(v) + 4 for k, v in self.headers.items()) > ATTACH_HEADER_MAX:
+            self._reply(431, {"error": "headers_too_large"})
+            return False
+        if self.headers.get("Origin") is not None:   # HAP-LA-01: a browser page, whatever its origin ("null" too)
+            self._reply(403, {"error": "origin"})
+            return False
+        auth = self.headers.get("Authorization") or ""
+        tok = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        if not tok or not hmac_eq(tok, self.endpoint.token):
+            self._reply(401, {"error": "unauthorized"})
+            return False
+        return True
+
+    def _path(self):
+        return self.path.split("?", 1)[0]
+
+    def do_GET(self):
+        try:
+            self._get()
+        except Exception as e:   # never a traceback in proxy.log for one request
+            self.endpoint.proxy.event("attach_error", error=e.__class__.__name__)
+            self._reply(500, {"error": "failed"})
+
+    def do_POST(self):
+        try:
+            self._post()
+        except Exception as e:
+            self.endpoint.proxy.event("attach_error", error=e.__class__.__name__)
+            self._reply(500, {"error": "failed"})
+
+    def _other(self):
+        self._reply(405, {"error": "method"})
+
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = _other
+
+    def _get(self):
+        ep, path = self.endpoint, self._path()
+        if path == "/v1/status":
+            hdr = self.headers.get("X-A4sx-Host")
+            who = ep.identify(hdr) if hdr is not None else None
+            # watching: the caller's session has a live watch already (cell attach then leaves out the Day-0 one)
+            w = (ep.watcher(who[0]) or ep.watcher_of_host(ep.host_of(hdr))) if who is not None else None
+            st = ep.status(who is not None, w is not None)
+            st["watch_origin"] = w.origin if w is not None else None   # cell01 64cb0158: plugin | manual
+            return self._reply(200, st)
+        if path == "/v1/peers":
+            return self._reply(200, {"peers": ep.peers()})
+        if path == "/v1/watch":
+            hdr = self.headers.get("X-A4sx-Host")
+            who = ep.identify(hdr) if hdr is not None else None
+            if who is None:
+                return self._reply(409, {"error": "unbound"})
+            return self._watch(hdr, who)
+        if path.startswith("/v1/message/"):   # read_message: only the session bound to THIS cell
+            hdr = self.headers.get("X-A4sx-Host")
+            if hdr is None or ep.identify(hdr) is None:
+                return self._reply(409, {"error": "unbound"})
+            m = ep.read_message(path[len("/v1/message/"):])
+            return self._reply(200, m) if m is not None else self._reply(404, {"error": "not_found"})
+        return self._reply(404, {"error": "not_found"})
+
+    def _post(self):
+        ep, path = self.endpoint, self._path()
+        if path != "/v1/send":
+            return self._reply(404, {"error": "not_found"})
+        hdr = self.headers.get("X-A4sx-Host")
+        if hdr is None or ep.identify(hdr) is None:
+            return self._reply(409, {"error": "unbound"})
+        try:
+            n = int(self.headers.get("Content-Length") or "-1")
+        except ValueError:
+            n = -1
+        if n < 0:
+            return self._reply(400, {"error": "bad"})
+        if n > ATTACH_BODY_MAX:
+            return self._reply(413, {"error": "too_large"})
+        raw = self.rfile.read(n)
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            body = None
+        if not isinstance(body, dict):
+            return self._reply(400, {"error": "bad"})
+        code, ans = ep.send(body.get("to"), body.get("text"))   # any `from` in the body is ignored
+        return self._reply(code, ans)
+
+    def _watch(self, hdr, who):
+        ep = self.endpoint
+        sid, b = who
+        mesh = b.get("mesh_name") if isinstance(b.get("mesh_name"), str) and b.get("mesh_name") else b.get("mesh_id")
+        mesh = hc_normalise(str(mesh or ""))[:64] or None
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.flush()
+        sock = self.connection
+        origin = self.headers.get("X-A4sx-Watch-Origin")
+        origin = origin if origin in ("plugin", "manual") else "unknown"
+        w = AttachWatcher(sid, ep.host_of(hdr), sock, mesh, origin)
+        ep.add_watcher(w)
+        ep.proxy.event("attach_watch", on=True)
+        ep.proxy.event("watch_started", origin=origin)   # once per watch, in the proxy's log (never on the stream)
+        why = None
+        try:
+            while not w.closed:
+                try:
+                    r, _, _ = select.select([sock], [], [], ATTACH_RECHECK_S)
+                except (OSError, ValueError):
+                    break
+                if r:
+                    try:
+                        if not sock.recv(4096):
+                            break   # the watcher closed its end
+                    except socket.timeout:
+                        pass
+                    except OSError:
+                        break
+                if w.closed:
+                    break
+                now = ep.identify(hdr)
+                if now is None:
+                    why = "rebound" if ep.bound_elsewhere() else "unbound"
+                    break
+                if now[0] != w.sid:   # the same claude process, a new session (clear/compact carried the binding)
+                    with ep.lock:
+                        if ep.watchers.get(w.sid) is w:
+                            del ep.watchers[w.sid]
+                        w.sid = now[0]
+                        ep.watchers[w.sid] = w
+        finally:
+            if why is not None:
+                w.send((json.dumps({"type": "a4sx.ctl", "code": why}, separators=(",", ":")) + "\n").encode("ascii"))
+            ep.remove_watcher(w)
+            ep.proxy.event("attach_watch", on=False, why=why)
+
+
 def main_run(argv):
     pf_win_utf8_stdio()   # 0.45.1: its log is read back as UTF-8 by the launcher (Windows: not cp1252)
     ap = _Args(prog="ipc_proxy.py run")
@@ -25445,7 +28589,7 @@ def main_run(argv):
                  "--mesh-key-root", "--mesh-settings", "--mesh-listen", "--mesh-public", "--mesh-site-interfaces",
                  "--mesh-client-version", "--mesh-cell", "--mesh-launch-mode", "--mesh-inbound-hint",
                  "--sender-notices-dir", "--harness-kind", "--grok-home", "--grok-bin", "--grok-auth", "--codex-sock",
-                 "--acp-sock", "--acp-key-file"):
+                 "--acp-sock", "--acp-key-file", "--attach-dir"):
         ap.add_argument(flag)
     ap.add_argument("--harness-pid", type=int)
     ap.add_argument("--mesh-key-fd", type=int)
@@ -25487,6 +28631,8 @@ def main_run(argv):
         applied = None
         need = {"--agent": a.agent, "--island": a.island, "--harness-pid": a.harness_pid,
                 "--config-dir": a.config_dir, "--runtime-dir": a.runtime_dir}
+        if a.harness_kind == ATTACH_HARNESS:   # cc-live-attach: the harness is whichever session watches, no pid
+            need.pop("--harness-pid")
         missing = [k for k, v in need.items() if not v]
         if missing:
             die(EXIT_CONFIG, "run needs " + ", ".join(missing))
@@ -25576,10 +28722,22 @@ def main_run(argv):
             if not os.path.isabs(a.acp_key_file):
                 die(EXIT_CONFIG, "--acp-key-file must be absolute; nothing was started")
             conf["acp_key_file"] = a.acp_key_file
+    elif a.harness_kind == ATTACH_HARNESS:   # cc-live-attach: a Claude Code session a4sx didn't launch
+        if a.grok_home or a.grok_bin or a.grok_auth or a.codex_sock or a.acp_sock or a.harness_pid:
+            die(EXIT_CONFIG, "--harness-kind claude-attach takes no --harness-pid, --grok-*, --codex-sock or --acp-sock "
+                             "flags; nothing was started")
+        d = a.attach_dir
+        if not (d and os.path.isabs(d) and os.path.isdir(d)):
+            die(EXIT_CONFIG, "--harness-kind claude-attach needs --attach-dir, absolute; nothing was started")
+        cell = (mesh or conf.get("mesh") or {}).get("cell") if isinstance(mesh or conf.get("mesh"), dict) else None
+        cell = cell or conf.get("attach_cell")
+        if not (isinstance(cell, str) and ATTACH_IID_RE.fullmatch(cell)):
+            die(EXIT_CONFIG, "--harness-kind claude-attach needs --attach-dir and --mesh-cell; nothing was started")
+        conf.update({"harness": ATTACH_HARNESS, "attach_dir": d, "attach_cell": cell})
     elif a.harness_kind is not None:   # Grok cells (experimental): the harness is Grok Build, not Claude Code
         if a.harness_kind != "grok":
-            die(EXIT_CONFIG, "--harness-kind takes grok, codex, browser, agy, claude-stream or opencode (the a4sx launcher "
-                             "writes it); nothing was started")
+            die(EXIT_CONFIG, "--harness-kind takes grok, codex, browser, agy, claude-stream, opencode or claude-attach (the "
+                             "a4sx launcher writes it); nothing was started")
         home, gbin = a.grok_home, a.grok_bin
         if not (home and os.path.isabs(home) and gbin and os.path.isabs(gbin)):
             die(EXIT_CONFIG, "--harness-kind grok needs --grok-home and --grok-bin, both absolute; nothing was started")
@@ -25624,10 +28782,60 @@ def main_run(argv):
             mc["listen"] = tuple(mc["listen"])
         if isinstance(mc.get("public"), list):
             mc["public"] = tuple(mc["public"])
+    if conf.get("harness") == ATTACH_HARNESS:   # 0.59.188 (field f33180ad): one proxy per attached cell, before state
+        attach_single_instance(conf.get("attach_dir"), conf.get("attach_cell") or (conf.get("mesh") or {}).get("cell"))
     p = Proxy(conf)
     if applied:
         p.event("test_timing", **applied)
     p.run()
+
+
+_PROXY_FILE_SHA: list = []
+
+
+def proxy_file_sha():
+    """The sha256 (hex) of this ipc_proxy.py as it is on disk (read once), or None."""
+    if not _PROXY_FILE_SHA:
+        try:
+            with open(os.path.realpath(__file__), "rb") as f:
+                _PROXY_FILE_SHA.append(hashlib.sha256(f.read()).hexdigest())
+        except OSError:
+            _PROXY_FILE_SHA.append(None)
+    return _PROXY_FILE_SHA[0]
+
+
+ATTACH_RUN_LOCKS: list = []   # the held run lock of this process's attached cell (kept open for its whole life)
+ATTACH_ALREADY_EXIT = 17      # a second proxy of the same cell: nothing to do, not a failure (a4sx keeps waiting);
+#                               its own code (review S1): a4sx's CELL_ATTACH_ALREADY_EXIT, never a crash's 0/1/2
+
+
+def attach_run_lock_path(d, iid):
+    return os.path.join(d, "cells", f"{iid}.run.lock")
+
+
+def attach_single_instance(d, iid):
+    """0.59.188 (owner's Windows run, a4sx msg f33180ad): two proxies of one attached cell started within seconds (the
+    poller's start and the watch's) both compacted the cell's dedup.log in Proxy.__init__, before the registry's name
+    lock in run(); the one holding the file open made the other's os.replace fail (WinError 5). So the attached cell's
+    run lock is taken FIRST, before anything in the state dir is touched: <attach dir>/cells/<iid>.run.lock, held for
+    the process's life. Held by another proxy: this one exits at once (ATTACH_ALREADY_EXIT) and touches nothing."""
+    if not (isinstance(d, str) and d and isinstance(iid, str) and ATTACH_IID_RE.fullmatch(iid)):
+        return   # start_attach refuses it with its own line
+    cells = os.path.join(d, "cells")
+    try:
+        pf_makedirs_private(cells)
+        fd = pf_open_regular(attach_run_lock_path(d, iid), os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:
+        die(EXIT_CONFIG, f"claude-attach: the run lock can't be opened ({_os_reason(e)}); nothing was started")
+    try:
+        pf_lock(fd, blocking=False)
+    except BlockingIOError:
+        os.close(fd)
+        sys.stderr.write("ipc-proxy: claude-attach: another ipc-proxy of this cell is starting or running; this one "
+                         "exits and changes nothing\n")
+        sys.stderr.flush()
+        sys.exit(ATTACH_ALREADY_EXIT)
+    ATTACH_RUN_LOCKS.append(fd)
 
 
 #: Go ipc-proxy M0 (conformance plan §2.4): the delivery and receipt clocks a black-box test may shorten through the
@@ -25874,6 +29082,7 @@ def mesh_capabilities():
             # v0.12.7 SF10 per harness (§34.13): the --harness-kind values --human-chat takes ("claude": none
             # given), mirroring `person_hold_kinds`: the list on Linux, empty elsewhere
             HC_CAP_HUMAN_CHAT_KINDS: list(HC_CHAT_KINDS) if sys.platform.startswith("linux") else [],
+            "claude_attach": True,   # cc-live-attach: takes --harness-kind claude-attach --attach-dir DIR
             "listen_range": True}    # P2P phase 1: --mesh-listen ADDR:PORT-END, one port of the range per cell
 
 
