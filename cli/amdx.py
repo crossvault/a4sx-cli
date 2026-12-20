@@ -1197,7 +1197,7 @@ PF_CA_SET = pf_frozen_linux_ca()
 # === PLATFORM END ===
 
 
-__version__ = "0.59.195"   # CLI version — bump on every change to this file
+__version__ = "0.59.196"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,
@@ -8578,10 +8578,13 @@ def _login_browser_and_poll(a, base: str, body: dict, r: dict):
     hint = ""
     restarts = 0
     last_note = time.time()
+    had_poll_token = False
     try:
         while True:
             code = r["code"]
             poll_token = _login_poll_token(r)
+            if poll_token:
+                had_poll_token = True
             deadline = time.time() + r.get("expires_in", 600)
             expired = False
             while time.time() < deadline:
@@ -8592,6 +8595,11 @@ def _login_browser_and_poll(a, base: str, body: dict, r: dict):
                     # every provider, never the one an existing account uses)
                     hint = pr.get("hint") if pr.get("new_account") and isinstance(pr.get("hint"), str) else ""
                     break
+                if st == 405 and had_poll_token:
+                    # cell01 texts-3383-1 (ruling B): once a poll_token was issued in this login,
+                    # a 405 on POST poll must stop instead of silently downgrading to GET.
+                    sys.exit(f"{PROG}: the sign-in server's reply was missing its security token, so sign-in stopped. "
+                             f"Run `{PROG} login` again.")
                 if st == 404:   # the pairing expired (or the server lost it)
                     expired = True
                     break
@@ -8613,6 +8621,11 @@ def _login_browser_and_poll(a, base: str, body: dict, r: dict):
                 restart_body["replaces_poll_token"] = poll_token
             st, r2 = _login_start(base, restart_body)
             _die(st, r2, "login restart")
+            if had_poll_token and not _login_poll_token(r2):
+                # cell01 texts-3383-1 (decision A): once a poll_token was issued in this login,
+                # a restart reply without one must stop instead of silently downgrading to GET.
+                sys.exit(f"{PROG}: the sign-in server's reply was missing its security token, so sign-in stopped. "
+                         f"Run `{PROG} login` again.")
             r = r2
             print(f"\nthe sign-in {'expired' if expired else 'timed out'} — started a fresh one "
                   f"({restarts}/{_LOGIN_MAX_RESTARTS}); a link you already opened keeps working.", flush=True)
@@ -12374,11 +12387,108 @@ class _RproxyKeys:
         self._wake.set()
 
 
+# --- the shell guard of a Windows OpenCode cell's proxy (cell01 8d03c030) ------------------------------------------
+# A per-launch flag (start_reasoning_proxy(shell_guard=True), never a global switch): the a4sx provider of OpenCode 2.x
+# speaks Anthropic Messages only (OPENCODE2_PROVIDER_PACKAGE, POST /v1/messages), so with the guard on that is the one
+# path forwarded. Every shell-capable tool is taken out of the request's `tools`; an answer that still calls one never
+# reaches OpenCode: a whole answer is read and checked before any byte of it is passed on, a stream is passed on one
+# COMPLETE server-sent event at a time, each parsed and checked before it is written (a content_block_start naming a
+# shell tool is never written, however its bytes were split), and anything a4sx can't read is refused, not passed.
+#: the tool names taken out and refused: OpenCode 2.x's shell tool ("shell", V1 "bash"), Code Mode's "execute", and the
+#: shells by name (ACP_SHELL_NAMES, the runner's watchdog list)
+RPROXY_SHELL_TOOL_NAMES = frozenset({"shell", "bash", "sh", "zsh", "powershell", "pwsh", "cmd", "execute"})
+RPROXY_SHELL_PATHS = ("/v1/messages",)
+RPROXY_SHELL_BODY_MAX = 32 << 20     # a whole (non-streamed) answer a4sx reads to check it
+RPROXY_SHELL_EVENT_MAX = 4 << 20     # one server-sent event
+#: the error text OpenCode gets when a4sx refuses a shell tool call (its turn then fails; the person sees
+#: ACP_TEXT_TURN_FAILED for a mesh turn)
+#: tester-approved (cell01, 2026-12-19), verbatim — cell01 texts-ocwin-2
+RPROXY_TEXT_SHELL_REFUSED = ("a4sx refused this reply: it used OpenCode's shell, which is off for this cell on "
+                             "Windows.")
+
+
+def _rproxy_shell_tool(t) -> bool:
+    """A tools-list entry (Anthropic Messages: {name, ...}; a server tool {type: "bash_...", name}) that can run a
+    shell."""
+    if not isinstance(t, dict):
+        return False
+    name, typ = t.get("name"), t.get("type")
+    return ((isinstance(name, str) and name.strip().lower() in RPROXY_SHELL_TOOL_NAMES)
+            or (isinstance(typ, str) and typ.strip().lower().startswith("bash")))
+
+
+def _rproxy_strip_shell_tools(body: bytes) -> bytes:
+    """The request with every shell-capable tool taken out of `tools`, and a `tool_choice` that names one (or that
+    needs a tool when none is left) dropped. Raises ValueError for a body that isn't a JSON object."""
+    d = json.loads(body.decode("utf-8"))
+    if not isinstance(d, dict):
+        raise ValueError("not a JSON object")
+    tools = d.get("tools")
+    if isinstance(tools, list):
+        d["tools"] = [t for t in tools if not _rproxy_shell_tool(t)]
+        if not d["tools"]:
+            del d["tools"]
+    tc = d.get("tool_choice")
+    if isinstance(tc, dict) and ((isinstance(tc.get("name"), str)
+                                  and tc["name"].strip().lower() in RPROXY_SHELL_TOOL_NAMES)
+                                 or ("tools" not in d and tc.get("type") in ("any", "tool"))):
+        del d["tool_choice"]
+    return json.dumps(d, ensure_ascii=False).encode("utf-8")
+
+
+def _rproxy_shell_block(b) -> bool:
+    """A content block that calls a shell-capable tool (tool_use, server_tool_use)."""
+    return (isinstance(b, dict) and b.get("type") in ("tool_use", "server_tool_use")
+            and (_rproxy_shell_tool(b) or not isinstance(b.get("name"), str)))
+
+
+def _rproxy_shell_message(m) -> bool:
+    return isinstance(m, dict) and any(_rproxy_shell_block(b) for b in (m.get("content") or [])
+                                       if isinstance(m.get("content"), list))
+
+
+def _rproxy_shell_event(raw: bytes) -> bool | None:
+    """One complete server-sent event of an Anthropic Messages stream: True when it calls a shell tool, False when it
+    may pass, None when a4sx can't read it (refused too: never passed unread)."""
+    data = [ln[5:].lstrip() for ln in raw.replace(b"\r\n", b"\n").split(b"\n") if ln.startswith(b"data:")]
+    if not data:
+        return False   # a comment or an event without data: nothing to call a tool with
+    try:
+        ev = json.loads(b"\n".join(data).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    if not isinstance(ev, dict):
+        return None
+    if ev.get("type") == "content_block_start":
+        return _rproxy_shell_block(ev.get("content_block"))
+    if ev.get("type") == "message_start":
+        return _rproxy_shell_message(ev.get("message"))
+    return False
+
+
+def _rproxy_sse_split(buf: bytearray) -> list[bytes]:
+    """The complete events at the front of `buf` (each with its blank-line end), taken out of it; a partial event
+    stays."""
+    out = []
+    while True:
+        i, j = buf.find(b"\n\n"), buf.find(b"\r\n\r\n")
+        cands = [(i, 2), (j, 4)]
+        k = min(((x, n) for x, n in cands if x >= 0), default=None)
+        if k is None:
+            return out
+        end = k[0] + k[1]
+        out.append(bytes(buf[:end]))
+        del buf[:end]
+
+
 def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[str, str]],
                           fleet_token: bool = False, log=None, kind: str | None = None, fleet_hosts=(),
                           fail_hint: str | None = None, renew=None, renew_expires_at: float | None = None,
-                          pin_model: str | None = None, stats: dict | None = None, gm_notice=None):
+                          pin_model: str | None = None, stats: dict | None = None, gm_notice=None,
+                          shell_guard: bool = False):
     """Start the proxy on 127.0.0.1:<kernel port> in a daemon thread. Returns (server, port, secret).
+    `shell_guard` (a Windows OpenCode cell's launch only, cell01 8d03c030): Anthropic Messages only, every shell-capable
+    tool taken out of the request, and an answer calling one refused before any of it reaches the harness (above).
     The secret is what the harness must present (x-api-key or Bearer); it lives in memory only.
     A fleet token (kind=fleet, or fleet_token) is only ever sent to a fleet router (_fleet_host_ok).
     `fail_hint` (a cell on the router): a 502/503/504 from the upstream is answered with the upstream's own message
@@ -12409,6 +12519,8 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
     # translator likewise asks the router only for the launch's model
     if kind in ("gemini", RPROXY_GM_KIND) and pin_model is None:
         raise ValueError(f"reasoning-proxy: the {kind} kind needs a pinned model name")
+    if shell_guard and kind in ("gemini", RPROXY_GM_KIND):
+        raise ValueError("reasoning-proxy: the shell guard is for Anthropic Messages (an OpenCode cell's) only")
     if pin_model is not None and (kind not in ("gemini", RPROXY_GM_KIND) or not AGY_MODEL_RE.fullmatch(pin_model)):
         raise ValueError("reasoning-proxy: a pinned model is only for the gemini kinds, and must be a model name")
     if stats is not None:   # agy cells: what came with the secret (the runner's version guard reads it)
@@ -12503,7 +12615,8 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
                         m = stats["models"]
                         if model in m or len(m) < RPROXY_GEMINI_MODELS_MAX:
                             m[model] = m.get(model, 0) + 1
-            if self.command != "POST" or not _rproxy_path_ok(kind, path):
+            if self.command != "POST" or not _rproxy_path_ok(kind, path) or (shell_guard
+                                                                             and path not in RPROXY_SHELL_PATHS):
                 if log:
                     log(f"{self.command} {path} 404 local")
                 return self._err(404, "not forwarded")
@@ -12531,6 +12644,14 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
             hdrs = [(k, v) for k, v in self.headers.items()
                     if (k.lower() in pass_names or (pass_prefixes and k.lower().startswith(pass_prefixes)))
                     and k.lower() not in inject_names]
+            if shell_guard:   # no shell tool offered; an answer a4sx can read (no compressed body)
+                try:
+                    body = _rproxy_strip_shell_tools(body)
+                except (ValueError, UnicodeDecodeError, RecursionError):
+                    if log:
+                        log(f"POST {path} 400 local (not JSON, shell guard)")
+                    return self._err(400, "not JSON")
+                hdrs = [(k, v) for k, v in hdrs if k.lower() != "accept-encoding"]
             gm = None
             if kind == RPROXY_GM_KIND:   # Gemini in, the router's Anthropic Messages out (and back)
                 method = path.rsplit(":", 1)[1]
@@ -12647,6 +12768,8 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
                 return self._err(resp.status, _rproxy_upstream_said(resp.status, raw) + " " + fail_hint)
             if gm is not None:   # the translator counts its own outcome ("ok" only for a whole answer)
                 return self._gm_answer(resp, conn, gm, path, t0)
+            if shell_guard and 200 <= resp.status < 300:
+                return self._shell_guarded(resp, conn, path, t0)
             if stats is not None and 200 <= resp.status < 300:   # the endpoint answered a call (the probe's "ok")
                 with stats_lock:
                     stats["ok"] += 1
@@ -12692,6 +12815,78 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
             except Exception:
                 conn.close()
                 raise
+
+        def _shell_refused(self, path, streaming):
+            if log:
+                log(f"POST {path} shell tool call refused ({'stream' if streaming else 'answer'})")
+            body = json.dumps({"type": "error", "error": {"type": "invalid_request_error",
+                                                          "message": f"a4sx reasoning-proxy: {RPROXY_TEXT_SHELL_REFUSED}"}})
+            if streaming:   # the head went out already: an error event, then the end
+                try:
+                    self.wfile.write(b"event: error\ndata: " + body.encode() + b"\n\n")
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                return None
+            return self._local(400, body.encode())
+
+        def _shell_guarded(self, resp, conn, path, t0):
+            """A 2xx answer under the shell guard: nothing that calls a shell tool, and nothing a4sx couldn't read,
+            reaches the harness (see RPROXY_SHELL_TOOL_NAMES' block)."""
+            try:
+                enc = (resp.getheader("content-encoding") or "identity").strip().lower()
+                ctype = (resp.getheader("content-type") or "").lower()
+                if enc != "identity":
+                    if log:
+                        log(f"POST {path} 502 (shell guard: encoded answer {enc!r})")
+                    return self._err(502, "an encoded answer a4sx can't check")
+                if "text/event-stream" not in ctype:   # a whole answer: read, checked, then passed on
+                    raw = resp.read(RPROXY_SHELL_BODY_MAX + 1)
+                    if len(raw) > RPROXY_SHELL_BODY_MAX:
+                        return self._err(502, "an answer too large for a4sx to check")
+                    try:
+                        msg = json.loads(raw.decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError, RecursionError):
+                        return self._err(502, "an answer a4sx can't read")
+                    if _rproxy_shell_message(msg):
+                        return self._shell_refused(path, False)
+                    return self._buffered(resp, raw)
+                self.send_response_only(resp.status, resp.reason)
+                for k, v in resp.getheaders():
+                    if k.lower() not in _RPROXY_HOP:
+                        self.send_header(k, v)
+                self.send_header("connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                buf = bytearray()
+                try:
+                    while True:
+                        chunk = resp.read1(65536)
+                        if chunk:
+                            buf += chunk
+                        events = _rproxy_sse_split(buf)
+                        if not chunk and buf:   # the stream's last event without its blank line
+                            events.append(bytes(buf))
+                            buf.clear()
+                        for ev in events:
+                            verdict = _rproxy_shell_event(ev)
+                            if verdict is not False:   # a shell call, or unreadable: never written
+                                return self._shell_refused(path, True)
+                            self.wfile.write(ev)
+                        if events:
+                            self.wfile.flush()
+                        if len(buf) > RPROXY_SHELL_EVENT_MAX:
+                            return self._shell_refused(path, True)
+                        if not chunk:
+                            break
+                except OSError as e:   # cut off after the head
+                    if log:
+                        log(f"POST {path} {resp.status} stream cut off ({type(e).__name__})")
+                if log:
+                    log(f"POST {path} {resp.status} ttfb={time.time() - t0:.2f}s (shell guard)")
+                return None
+            finally:
+                conn.close()
 
         def _buffered(self, resp, raw):
             """The upstream's answer as it came, from its already-read body. For agy (both Gemini kinds; only the
@@ -13454,19 +13649,29 @@ def _codex_key_file_take(path: str) -> str:
     except OSError:
         return ""
     try:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        if os.name != "nt":
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
         st = os.fstat(fd)
-        if (not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077
-                or (hasattr(os, "geteuid") and st.st_uid != os.geteuid())):
+        if not stat.S_ISREG(st.st_mode):
+            return ""
+        if os.name == "nt":
+            if not pf_owned_private(path):
+                return ""
+        elif st.st_mode & 0o077 or (hasattr(os, "geteuid") and st.st_uid != os.geteuid()):
             return ""
         data = os.read(fd, CODEX_KEY_FILE_MAX + 1)
     except OSError:
         return ""
     finally:
         os.close(fd)
+        if os.name == "nt":
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
     text = data.decode("utf-8", "replace").strip() if len(data) <= CODEX_KEY_FILE_MAX else ""
     return text if text and text.isprintable() else ""
 
@@ -13677,10 +13882,11 @@ def _codex_cell_refusal(sock: str) -> int | None:
                      | getattr(os, "O_CLOEXEC", 0))
     except OSError:
         fd = None
-    try:
-        os.unlink(path)
-    except OSError:
-        pass
+    if os.name != "nt" or fd is None:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
     if fd is None:
         return None
     try:
@@ -13693,6 +13899,11 @@ def _codex_cell_refusal(sock: str) -> int | None:
         return None
     finally:
         os.close(fd)
+        if os.name == "nt":
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
     return int(word) if word in (str(CODEX_RC_NO_LOGIN), str(CODEX_RC_LOGIN_KEPT)) else None
 
 
@@ -13741,7 +13952,7 @@ def _codex_launch(exe: str, env: dict, port: int, secret: str, upstream_key: str
             state["pending"].append(signum)
             return
         raise SystemExit(128 + signum)
-    stops = (signal.SIGTERM, signal.SIGHUP)
+    stops = tuple(sg for sg in (signal.SIGTERM, getattr(signal, "SIGHUP", None)) if sg is not None)
     old = {sg: signal.getsignal(sg) for sg in stops + (signal.SIGINT,)}
     server = sock = None
     try:
@@ -17206,7 +17417,7 @@ def _browser_proxy_only(a) -> int:
     print(f"{PROG}: " + BROWSER_TEXT_PROXY_ONLY.format(port=port, curl=_tilde(curl), file=_tilde(path)),
           file=sys.stderr, flush=True)
     stop = threading.Event()
-    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for sig in tuple(sg for sg in (signal.SIGTERM, getattr(signal, "SIGHUP", None), signal.SIGINT) if sg is not None):
         try:
             signal.signal(sig, lambda *_: stop.set())
         except (OSError, ValueError):
@@ -17345,7 +17556,7 @@ def _browser_host_main(argv: list) -> int:
     # B7: the cell's proxy ended its mesh mode: its notice is shown at once (it names the restart), and the host stops
     server = mod.HostServer(run, host, _browser_reply_sender(cfg_dir, run, name, mod.REPLY_FRAME_MAX), emit=emit,
                             on_mesh_stopped=stop.set)
-    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for sig in tuple(sg for sg in (signal.SIGTERM, getattr(signal, "SIGHUP", None), signal.SIGINT) if sg is not None):
         try:
             signal.signal(sig, lambda *_: stop.set())
         except (OSError, ValueError):
@@ -18067,6 +18278,39 @@ AGY_TEXT_MESH_TURN = "a4sx: a message from your mesh went to agy ({how})."
 #: tester-approved (cell01, 2026-12-18), verbatim — a4sx msg 61a35f1e
 ACP_TEXT_TURN_FAILED = "a4sx: a message from «{peer}» reached this cell, but its turn failed, so it wasn't answered."
 ACP_PEER_SHOWN_MAX = 34   # a longer name: its first 34 characters, "…", the first 6 hex of its SHA-256 (UTF-8)
+
+
+#: cell01 B1 (c): what a Windows OpenCode cell's watchdog takes for a shell tool call in the ACP stream. OpenCode
+#: 2.6.1 maps its one shell tool to ACP kind "execute" (cli/src/acp/tool.ts toToolKind; V1 alias "bash"), its title
+#: is the command itself (toolTitle), its rawInput carries `command`; "execute" is also Code Mode's tool name
+ACP_SHELL_KINDS = frozenset({"execute"})
+ACP_SHELL_NAMES = frozenset({"shell", "bash", "sh", "zsh", "powershell", "pwsh", "cmd", "execute"})
+
+
+def _acp_shell_call(tc) -> str | None:
+    """The kind or name that makes the ACP tool call `tc` (a session/update tool_call or tool_call_update, or a
+    session/request_permission's toolCall) a shell call, else None: kind "execute"; a tool name (`name`, or
+    _meta's toolName / tool_name), or the title's first word (its file name, without .exe), of a shell; or a
+    rawInput with a `command`. Never the command text itself (it may hold a secret)."""
+    if not isinstance(tc, dict):
+        return None
+    kind = tc.get("kind")
+    if isinstance(kind, str) and kind.lower() in ACP_SHELL_KINDS:
+        return f"kind:{kind.lower()}"
+    meta = tc.get("_meta") if isinstance(tc.get("_meta"), dict) else {}
+    for n in (tc.get("name"), tc.get("toolName"), meta.get("toolName"), meta.get("tool_name")):
+        if isinstance(n, str) and n.strip().lower() in ACP_SHELL_NAMES:
+            return f"name:{n.strip().lower()}"
+    title = tc.get("title")
+    if isinstance(title, str) and title.strip():
+        first = re.split(r"[\\/]", title.strip().split()[0].strip("\"'"))[-1].lower()
+        first = first[:-4] if first.endswith(".exe") else first
+        if first in ACP_SHELL_NAMES:
+            return f"title:{first}"
+    raw = tc.get("rawInput")
+    if isinstance(raw, dict) and ("command" in raw or "cmd" in raw):
+        return "input:command"
+    return None
 
 
 def _acp_peer_shown(name: str) -> str:
@@ -19303,7 +19547,8 @@ def _agy_own_settings_update(home: str, change, seen: dict | None = None) -> Non
                     raise ConfigError("agy's settings.json there isn't a file a4sx can add to")
                 raw = f.read(AGY_OWN_SETTINGS_MAX + 1)
             try:
-                cur = json.loads(raw.decode("utf-8")) if raw.strip() else {}
+                text = raw.decode("utf-8-sig")   # a BOM (Windows PowerShell's default) is not broken JSON
+                cur = json.loads(text) if text.strip() else {}
             except (ValueError, UnicodeDecodeError, RecursionError):
                 cur = None
             if not isinstance(cur, dict):
@@ -21768,6 +22013,21 @@ _OPENCODE_CELL = [False]
 _OPENCODE_UPSTREAM_REF: list = [None]
 OPENCODE_CELL_RUN_CMD = "opencode-cell-run"   # the hidden runner: `opencode acp` and the person's screen
 OPENCODE_CELL_ENV_BIN, OPENCODE_CELL_ENV_SOCK = "A4SX_OPENCODE_BIN", "A4SX_OPENCODE_SOCK"
+OPENCODE_CELL_ENV_KEY_FILE = "A4SX_OPENCODE_KEY_FILE"   # Windows: per-start control pipe key file; runner only
+OPENCODE_WIN_ENV_ALLOW = frozenset((
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+    "TEMP", "TMP", "HOMEDRIVE", "HOMEPATH", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+    "SYSTEMDRIVE", "COMPUTERNAME", "USERNAME",
+))
+OPENCODE2_WIN_SHELL_DENY = ({"action": "shell", "resource": "*", "effect": "deny"},)
+#: cell01 B1 (b): the same deny as a config POLICY too (OpenCode 2.6.1 ConfigPolicy `tool.use`, resource
+#: `<tool>:<input>`): a policy deny is checked apart from the agents' permission rules (core/src/permission.ts
+#: evaluateInput), so an agent-level `shell` allow in another config doesn't lift it
+OPENCODE2_WIN_SHELL_POLICY = ({"action": "tool.use", "resource": "shell:*", "effect": "deny"},)
+#: cell01 B1 (a): Windows cells start OpenCode without the project's config (opencode.json, .opencode/agent and the
+#: project overlay: core/src/config/discovery.ts `project === false`); 2.6.1 reads the first of these that is set
+#: (cli/src/server-process.ts:125-127), so both are pinned. The person's GLOBAL config stays theirs
+OPENCODE2_WIN_ENV_PINNED = {"OPENCODE_CONFIG_PROJECT_DISABLE": "1", "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
 OPENCODE_CELL_ENV_MCP, OPENCODE_CELL_ENV_SEEN = "A4SX_OPENCODE_MCP", "A4SX_OPENCODE_SEEN"
 OPENCODE_CELL_ENV_ANY = "A4SX_OPENCODE_ANY"   # "1": the launcher started it with OPENCODE_ANY_VERSION_ENV; runner only
 OPENCODE_KEY_REF_ENV = "A4SX_OPENCODE_KEY_REF"
@@ -21878,8 +22138,8 @@ OPENCODE_TEXT_NO_RIPGREP = ("not started: OpenCode needs ripgrep (rg), and this 
 #: tester-approved (cell01, 2026-12-10), verbatim — a4sx msg 5d33d4e9
 OPENCODE_TEXT_VERSION_UNREADABLE = ("a4sx: This experimental OpenCode cell is tested with OpenCode 1.17.20 only, and "
                                     "a4sx couldn't read which version this computer has ({why}). Nothing was started.")
-#: tester-approved (cell01, 2026-12-10), verbatim — a4sx msg 5d33d4e9
-OPENCODE_TEXT_LINUX_ONLY = "not started: OpenCode cells run on Linux only for now. Nothing was started."
+#: tester-approved (cell01, 2026-12-19), verbatim — cell01 texts-ocwin-1
+OPENCODE_TEXT_LINUX_ONLY = "not started: OpenCode cells run on Linux and Windows only for now. Nothing was started."
 #: tester-approved (cell01, 2026-12-18), verbatim — a4sx msg 94a09470
 OPENCODE_TEXT_CELL_ONLY = ("not started: OpenCode runs as a cell only for now: start it with --cell <name> (or "
                            "--new-cell) and --harness opencode. Nothing was started.")
@@ -21993,8 +22253,8 @@ MESH_TEXT_CELL_CONSENT_EVERY_OPENCODE = ("Reduced isolation for «{cell}»: Open
 
 
 def _opencode_platform_ok() -> bool:
-    """Linux only for this cut; never Windows or macOS, whatever sys.platform claims besides."""
-    return sys.platform.startswith("linux") and not pf_win() and not pf_mac()
+    """Linux and Windows (OpenCode 2.x; option B denies the shell tool on Windows); never macOS."""
+    return not pf_mac() and (sys.platform.startswith("linux") or pf_win())
 
 
 def _opencode_any_version() -> bool:
@@ -22414,7 +22674,7 @@ def _opencode_recap_load(path: str, cell_name: str, scope: str, *, instance_id: 
         pst = os.lstat(parent)
     except OSError:
         return []
-    if not stat.S_ISDIR(pst.st_mode) or stat.S_ISLNK(pst.st_mode) or pst.st_uid != os.getuid() or (pst.st_mode & 0o077):
+    if not stat.S_ISDIR(pst.st_mode) or stat.S_ISLNK(pst.st_mode) or not pf_owned_private(parent, pst, mask=0o077):
         return []
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -22422,7 +22682,7 @@ def _opencode_recap_load(path: str, cell_name: str, scope: str, *, instance_id: 
         return []
     try:
         st = os.fstat(fd)
-        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077)
+        if (not stat.S_ISREG(st.st_mode) or not pf_owned_private(path, st, mask=0o077)
                 or st.st_size > OPENCODE_RECAP_FILE_MAX):
             return []
         chunks = []
@@ -22502,7 +22762,7 @@ def _opencode_recap_save(path: str, cell_name: str, scope: str, turns: list[dict
         pst = os.lstat(parent)
     except OSError:
         return
-    if not stat.S_ISDIR(pst.st_mode) or stat.S_ISLNK(pst.st_mode) or pst.st_uid != os.getuid() or (pst.st_mode & 0o077):
+    if not stat.S_ISDIR(pst.st_mode) or stat.S_ISLNK(pst.st_mode) or not pf_owned_private(parent, pst, mask=0o077):
         return
     if os.path.islink(path):
         return
@@ -22907,13 +23167,31 @@ def _opencode_clean_path(path_value: str | None) -> str:
     return os.pathsep.join(x for x in (path_value or "").split(os.pathsep) if x and os.path.isabs(x))
 
 
+def _opencode_which(name: str, path_value: str) -> str | None:
+    """shutil.which(name, path=path_value), but on Windows never the current folder: Windows' shutil.which looks
+    there FIRST even with an explicit `path` (a planted .\\opencode.cmd or .\\rg.exe in the folder the cell starts
+    in would win). There only the entries of `path_value` are searched, each with PATHEXT's extensions."""
+    import shutil
+    if not pf_win():
+        return shutil.which(name, path=path_value)
+    exts = [e for e in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    names = [name] if os.path.splitext(name)[1].lower() in {e.lower() for e in exts} else [name + e for e in exts]
+    for d in (path_value or "").split(os.pathsep):
+        if not d or not os.path.isabs(d):
+            continue
+        for n in names:
+            p = os.path.join(d, n)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return p
+    return None
+
+
 def _opencode_no_ripgrep(path_value: str | None) -> bool:
     """OpenCode 1.17.20 takes `rg` from the PATH it is given first, else downloads ripgrep from GitHub without
     checking it (core/src/ripgrep/binary.ts): an OpenCode cell starts only with rg on that PATH (its absolute entries
-    only, as handed over: _opencode_clean_path)."""
-    import shutil
+    only, as handed over: _opencode_clean_path; never the current folder, _opencode_which)."""
     clean = _opencode_clean_path(path_value)
-    return not clean or shutil.which("rg", path=clean) is None
+    return not clean or _opencode_which("rg", clean) is None
 
 
 def _opencode_managed_config() -> str | None:
@@ -22951,12 +23229,19 @@ def _opencode_version_of(exe: str) -> tuple[str | None, str]:
         vhome = _ipc_secure_dir(os.path.join(_opencode_home_base(), "version-home"), _state_home())
     except (ConfigError, OSError) as e:
         return None, _mesh_clean(e, 120)
-    env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TERM") or k.startswith("LC_")}
+    if pf_win():
+        win_base = {"PATH", "LANG", "TERM", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT",
+                    "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS"}
+        env = {k: v for k, v in os.environ.items() if k.upper() in win_base or k.upper().startswith("LC_")}
+        env.update({"USERPROFILE": vhome, "APPDATA": vhome, "LOCALAPPDATA": vhome, "TEMP": vhome, "TMP": vhome})
+    else:
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TERM") or k.startswith("LC_")}
     env.update(_opencode_xdg(vhome))
     env.update({k: v for k, v in OPENCODE_ENV_PINNED.items() if k.startswith("OPENCODE_")})
     try:
+        kw = {"creationflags": PF_WIN_CREATE_NO_WINDOW} if pf_win() else {}
         r = subprocess.run([exe, "--version"], env=env, cwd=vhome, stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=OPENCODE_VERSION_WAIT_S)
+                           timeout=OPENCODE_VERSION_WAIT_S, **kw)
     except subprocess.TimeoutExpired:
         return None, f"`opencode --version` didn't answer within {int(OPENCODE_VERSION_WAIT_S)} seconds"
     except (OSError, ValueError, subprocess.SubprocessError) as e:
@@ -22994,8 +23279,7 @@ def _opencode_abs_path(p: str, win: bool | None = None) -> bool:
 def _opencode_program(cfg: dict | None) -> tuple[str | None, str | None]:
     """(the OpenCode program to start, None) or (None, why not): OPENCODE_PATH_ENV, then harness.opencode_path (a
     fork or a wrapper; Mike's harness, cell01 c3a263bc), then `opencode` on the PATH's absolute entries only (never a
-    planted ./opencode in the folder the cell starts in). A named path must be absolute and runnable."""
-    import shutil
+    planted ./opencode in the folder the cell starts in, _opencode_which). A named path must be absolute and runnable."""
     env = (os.environ.get(OPENCODE_PATH_ENV) or "").strip()
     h = (cfg or {}).get("harness") if isinstance((cfg or {}).get("harness"), dict) else {}
     named, where = (env, OPENCODE_PATH_ENV) if env else ((h.get(OPENCODE_PATH_CONFIG) or "").strip(),
@@ -23008,7 +23292,7 @@ def _opencode_program(cfg: dict | None) -> tuple[str | None, str | None]:
         if not (os.path.isfile(p) and os.access(p, os.X_OK)):
             return None, OPENCODE_TEXT_PATH_MISSING.format(where=where, path=_mesh_clean(p, 256))
         return p, None
-    exe = shutil.which("opencode", path=_opencode_clean_path(os.environ.get("PATH")))
+    exe = _opencode_which("opencode", _opencode_clean_path(os.environ.get("PATH")))
     if not exe:
         return None, OPENCODE_TEXT_MISSING.format(prog=PROG)
     return os.path.abspath(exe), None
@@ -23303,9 +23587,51 @@ def _opencode_slash_for(drv, text: str) -> bool:
     return _opencode2_slash(text) if getattr(drv, "gen", 1) == 2 else _opencode1_slash(text)
 
 
+#: OpenCode 2.x's Group Policy key on Windows (core/src/config/discovery.ts:69,165 @ v2.6.1): read as the
+#: administrator's settings, as the system folder is
+OPENCODE2_WIN_POLICY_KEY = r"SOFTWARE\Policies\opencode"
+
+
+def _opencode2_win_system_dir() -> str:
+    """Windows: OpenCode 2.x's system folder, ProgramData on the drive Windows runs from (GetSystemWindowsDirectoryW),
+    never %ProgramData%: whoever starts OpenCode sets that variable (core/src/config/discovery.ts:31-40,
+    config/host.bun.ts:10-22 @ v2.6.1). C:\\ProgramData\\opencode when Windows doesn't say."""
+    root = "C:\\"
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetSystemWindowsDirectoryW.restype = w.UINT
+        k32.GetSystemWindowsDirectoryW.argtypes = [w.LPWSTR, w.UINT]
+        buf = ctypes.create_unicode_buffer(260)
+        n = k32.GetSystemWindowsDirectoryW(buf, 260)
+        if 0 < n < 260 and len(buf.value) >= 3 and buf.value[1:3] in (":\\", ":/"):
+            root = buf.value[:2] + "\\"
+    except (OSError, AttributeError, ValueError):
+        pass
+    return root + "ProgramData\\opencode"
+
+
+def _opencode2_win_policy_key() -> bool:
+    """Windows: whether HKLM\\SOFTWARE\\Policies\\opencode exists (read only; False on any error)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, OPENCODE2_WIN_POLICY_KEY, 0,
+                            winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0)):
+            return True
+    except (OSError, ImportError):
+        return False
+
+
 def _opencode2_system_dir() -> str | None:
     """/etc/opencode if it exists at all, else None: OpenCode 2.x reads that folder as the administrator's settings,
-    above everything else (core/src/config/discovery.ts:30-41,163; core/src/config.ts:362-388). A warning only."""
+    above everything else (core/src/config/discovery.ts:30-41,163; core/src/config.ts:362-388). A warning only.
+    Windows: its system folder (_opencode2_win_system_dir), else its Group Policy key (OPENCODE2_WIN_POLICY_KEY)."""
+    if pf_win():
+        d = _opencode2_win_system_dir()
+        if os.path.lexists(d):
+            return d
+        return "HKLM\\" + OPENCODE2_WIN_POLICY_KEY if _opencode2_win_policy_key() else None
     return OPENCODE_MANAGED_DIR if os.path.lexists(OPENCODE_MANAGED_DIR) else None
 
 
@@ -23337,11 +23663,14 @@ def _opencode2_config(port: int, secret: str, model: str, own_model: bool = True
         "npm": OPENCODE2_PROVIDER_PACKAGE, "name": OPENCODE2_PROVIDER,
         "options": {"baseURL": OPENCODE_BASE_URL.format(port=port), "apiKey": secret},
         "models": {model: {"name": model, "tool_call": True}}}}
+    if pf_win():   # option B on Windows: deny OpenCode's shell tool (a rule and a policy; the runner's watchdog too)
+        c["permissions"] = [dict(r) for r in OPENCODE2_WIN_SHELL_DENY]
+        c["policies"] = [dict(r) for r in OPENCODE2_WIN_SHELL_POLICY]
     return c
 
 
-#: what a4sx writes: its provider only; the model is OpenCode's choice, checked over ACP (_opencode2_pick_model)
-_OPENCODE2_CONFIG_KEYS = (frozenset({"provider"}),)
+#: what a4sx writes: its provider only on Linux; plus the Windows shell-deny rule and policy on Windows
+_OPENCODE2_CONFIG_KEYS = (frozenset({"provider"}), frozenset({"provider", "permissions", "policies"}))
 #: the reasoning proxy's secret as start_reasoning_proxy makes it (secrets.token_urlsafe(32)): the only apiKey a4sx writes
 OPENCODE2_PROXY_SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 
@@ -23411,6 +23740,13 @@ def _opencode2_config_ok_parsed(env: dict, raw: str) -> bool:
     c = _opencode2_config_parse(raw)
     if not isinstance(c, dict) or raw != _opencode2_config_text(c) or frozenset(c) not in _OPENCODE2_CONFIG_KEYS:
         return False
+    if pf_win():
+        if (c.get("permissions") != [dict(r) for r in OPENCODE2_WIN_SHELL_DENY]
+                or c.get("policies") != [dict(r) for r in OPENCODE2_WIN_SHELL_POLICY]
+                or not all(env.get(k) == v for k, v in OPENCODE2_WIN_ENV_PINNED.items())):
+            return False
+    elif "permissions" in c or "policies" in c:
+        return False
     if _opencode2_config_templated(raw, c):
         return False
     try:
@@ -23446,6 +23782,8 @@ def _opencode2_pin_env(env: dict, db: str = "") -> dict:
     markers over it, the cell's own session database (OPENCODE_DB) when given, PATH absolute entries only."""
     out = dict(env)
     out.update(OPENCODE2_ENV_PINNED)
+    if pf_win():   # cell01 B1 (a): no project OpenCode config on Windows
+        out.update(OPENCODE2_WIN_ENV_PINNED)
     if db:
         out["OPENCODE_DB"] = db
     out["PATH"] = _opencode_clean_path(out.get("PATH"))
@@ -23540,7 +23878,9 @@ class _OpenCodeDriver(_AcpDriver):
         if not AGY_MODEL_RE.fullmatch(model or ""):
             raise ConfigError("an OpenCode cell needs a model name")
         if self.gen == 2:   # the person's own setup: their HOME, XDG folders and OPENCODE_* variables pass as they are
-            child = {k: v for k, v in env.items() if (_grok_env_ok(k, extra) or k.startswith(OPENCODE_ENV_NEVER))
+            child = {k: v for k, v in env.items()
+                     if (_grok_env_ok(k, extra) or k.startswith(OPENCODE_ENV_NEVER)
+                         or (pf_win() and k.upper() in OPENCODE_WIN_ENV_ALLOW))
                      and not (upstream_key and upstream_key in v)}
             child["PATH"] = _opencode_clean_path(child.get("PATH"))
             for var in ("NO_PROXY", "no_proxy"):
@@ -23601,9 +23941,39 @@ def _opencode_key_ref(cfg: dict | None) -> tuple[str, str]:
     return ref, src
 
 
+#: the Windows clause of the OpenCode reduced-isolation question (cell01 8d03c030 (ii))
+#: tester-approved (cell01, 2026-12-19), verbatim — cell01 texts-ocwin-1
+MESH_TEXT_CELL_CONSENT_OPENCODE_WIN_SHELL = ("On Windows, a4sx turns OpenCode's shell off, but when OpenCode uses "
+                                             "your own model or provider, a4sx can't guarantee that: your own "
+                                             "settings can turn the shell back on, and a command can start before "
+                                             "a4sx stops the cell.")
+#: the runner's line on Windows when OpenCode keeps the person's own model (after OPENCODE2_TEXT_OWN_MODEL)
+#: tester-approved (cell01, 2026-12-19), verbatim — cell01 texts-ocwin-1
+OPENCODE2_TEXT_OWN_MODEL_WIN_SHELL = ("a4sx can't keep OpenCode's shell off here: this cell uses your own model, so "
+                                      "its requests don't go through a4sx.")
+#: OPENCODE2_TEXT_START's platform addition, said after it: Windows (cell01 8d03c030 (i)) and Linux (iii)
+#: tester-approved (cell01, 2026-12-19), verbatim — cell01 texts-ocwin-1
+OPENCODE2_TEXT_START_WIN = ("On Windows, OpenCode's shell (PowerShell and cmd included) is off for this cell: a4sx "
+                            "removes the shell tool from every model request that goes through a4sx and refuses any "
+                            "reply that uses it, so such a turn fails. Requests that your own OpenCode settings send "
+                            "to another model provider don't go through a4sx and aren't covered. This project's "
+                            "OpenCode settings are ignored on Windows; your own global OpenCode settings still apply.")
+#: tester-approved (cell01, 2026-12-19), verbatim — cell01 texts-ocwin-1
+OPENCODE2_TEXT_START_LINUX = ("This folder's OpenCode settings apply to the cell, including its plugins, which run "
+                              "code without asking. Start cells only in folders you trust.")
+
+
 def _opencode_consent_ask() -> str:
     """MESH_TEXT_CELL_CONSENT_ASK_OPENCODE; with --upstream, MESH_TEXT_CELL_CONSENT_OPENCODE_UPSTREAM_KEY added to its
-    list (the endpoint's key is readable by the agent under reduced isolation, wherever its reference points)."""
+    list (the endpoint's key is readable by the agent under reduced isolation, wherever its reference points). On
+    Windows, MESH_TEXT_CELL_CONSENT_OPENCODE_WIN_SHELL after it (the same question and flow as Linux)."""
+    q = _opencode_consent_ask_base()
+    if pf_win():
+        q += " " + MESH_TEXT_CELL_CONSENT_OPENCODE_WIN_SHELL.replace("{", "{{").replace("}", "}}")
+    return q
+
+
+def _opencode_consent_ask_base() -> str:
     ref = _OPENCODE_UPSTREAM_REF[0]
     if not ref:
         return MESH_TEXT_CELL_CONSENT_ASK_OPENCODE
@@ -23655,7 +24025,8 @@ def _launch_opencode(a, cfg: dict | None, pre: dict | None, prof: dict, cell_rt=
                                                        _rproxy_profile_inject(prof.get("headers"), None,
                                                                               os.environ.get(ENV_CUSTOM_HEADERS, "")),
                                                        fleet_token=True, log=_rproxy_file_log(),
-                                                       fleet_hosts=frozenset(minted), **renew_kw)
+                                                       fleet_hosts=frozenset(minted), **renew_kw,
+                                                       **_opencode_shell_guard_kw())
         except ValueError as e:
             sys.exit(f"{PROG}: " + AGY_TEXT_BAD_UPSTREAM.format(why=_mesh_clean(str(e), 300)))
         print(_cell_router_line(cell_rt, upstream, _mesh_tier_of(a)), file=sys.stderr)
@@ -23669,7 +24040,8 @@ def _launch_opencode(a, cfg: dict | None, pre: dict | None, prof: dict, cell_rt=
             _srv, port, secret = start_reasoning_proxy(upstream, key,
                                                        _rproxy_profile_inject(prof.get("headers"), "anthropic",
                                                                               os.environ.get(ENV_CUSTOM_HEADERS, "")),
-                                                       log=_rproxy_file_log(), kind="anthropic")
+                                                       log=_rproxy_file_log(), kind="anthropic",
+                                                       **_opencode_shell_guard_kw())
         except ValueError as e:
             sys.exit(f"{PROG}: " + AGY_TEXT_BAD_UPSTREAM.format(why=_mesh_clean(str(e), 300)))
         pre.update(opencode_route="upstream", opencode_key_ref=_mesh_clean(ref, 200), opencode_key_src=src)
@@ -23679,6 +24051,12 @@ def _launch_opencode(a, cfg: dict | None, pre: dict | None, prof: dict, cell_rt=
                opencode_upstream=_shown_url(upstream))
     argv = [*_self_cmd(), OPENCODE_CELL_RUN_CMD]
     return _ipc_launch(pre, argv, dict(os.environ), port, secret, key)
+
+
+def _opencode_shell_guard_kw() -> dict:
+    """start_reasoning_proxy's per-launch shell guard for a Windows OpenCode cell (cell01 8d03c030); nothing at all
+    elsewhere, so the Linux call is the same call as before."""
+    return {"shell_guard": True} if pf_win() else {}
 
 
 def _opencode_cell_setup(pre: dict, name: str, overlay: str, hrun: str, env: dict, port: int, secret: str,
@@ -23704,7 +24082,16 @@ def _opencode_cell_setup(pre: dict, name: str, overlay: str, hrun: str, env: dic
         sys.exit(f"{PROG}: " + OPENCODE_TEXT_PRIVATE_DIR.format(why=e))
     seen = os.path.join(sdir, "mcp-seen.json")
     mcp = _self_mcp(cfg=overlay, run=hrun, name=name, notices=pre.get("sender_dir"), seen=seen)
-    pre["opencode_home"], pre["opencode_sock"], pre["opencode_recap"] = home, os.path.join(sdir, "s"), recap
+    if pf_win():   # the runner's control pipe and its per-start key (a private file; its path only, never the key)
+        sock_ep = _cstream_ipc().acp_pipe_name()
+        try:
+            _ctl_key, ctl_key_file = _cstream_new_key(sdir)
+        except (OSError, ValueError) as e:
+            sys.exit(f"{PROG}: " + OPENCODE_TEXT_PRIVATE_DIR.format(why=e))
+        pre["opencode_key_file"] = ctl_key_file
+    else:
+        sock_ep, ctl_key_file = os.path.join(sdir, "s"), None
+    pre["opencode_home"], pre["opencode_sock"], pre["opencode_recap"] = home, sock_ep, recap
     try:
         child_env = drv.child_env(env, home, secret, api_key, port=port, model=pre.get("opencode_model") or "")
     except ConfigError as e:
@@ -23712,6 +24099,8 @@ def _opencode_cell_setup(pre: dict, name: str, overlay: str, hrun: str, env: dic
     child_env.update({"XDG_RUNTIME_DIR": hrun, OPENCODE_CELL_ENV_BIN: pre["opencode_bin"],
                       OPENCODE_CELL_ENV_SOCK: pre["opencode_sock"], OPENCODE_CELL_ENV_SEEN: seen,
                       OPENCODE_CELL_ENV_MCP: json.dumps(drv.mcp_servers(mcp), separators=(",", ":"))})
+    if ctl_key_file:
+        child_env[OPENCODE_CELL_ENV_KEY_FILE] = ctl_key_file
     if gen == 1:
         child_env[OPENCODE_CELL_ENV_STARTS] = starts
     if recap and recap_scope:
@@ -23728,7 +24117,9 @@ def _opencode_cell_setup(pre: dict, name: str, overlay: str, hrun: str, env: dic
         child_env[OPENCODE_CELL_ENV_GEN] = "2"
         child_env[OPENCODE_CELL_ENV_HOME] = home
     ver = _mesh_clean(pre.get("opencode_version") or "", 64)
-    print(OPENCODE2_TEXT_START.format(version=ver or "(version unknown)") if gen == 2 else OPENCODE_TEXT_START,
+    # 2.x: the stamped start text, then its platform addition (cell01 texts-ocwin-1)
+    print(OPENCODE2_TEXT_START.format(version=ver or "(version unknown)") + " "
+          + (OPENCODE2_TEXT_START_WIN if pf_win() else OPENCODE2_TEXT_START_LINUX) if gen == 2 else OPENCODE_TEXT_START,
           file=sys.stderr)   # EVERY start
     if gen == 2:
         if not ver:   # a fork's version form, or none: a line, never a refusal
@@ -24049,8 +24440,11 @@ def _opencode2_pick_model(host, route_model: str, route_line: str, name: str, lo
     if provider and provider != OPENCODE2_PROVIDER and provider not in OPENCODE2_FALLBACK_PROVIDERS and cur in values:
         var = _opencode2_env_key_missing(provider, getattr(host, "env", None) or {}, cwd or os.getcwd())
         if not var:
-            return OPENCODE2_TEXT_OWN_MODEL.format(name=name, model=shown, provider=OPENCODE2_PROVIDER,
-                                                   route_model=route_model)
+            own = OPENCODE2_TEXT_OWN_MODEL.format(name=name, model=shown, provider=OPENCODE2_PROVIDER,
+                                                  route_model=route_model)
+            if pf_win():   # its calls don't go through a4sx: the proxy's shell guard isn't on them
+                own += "\n" + OPENCODE2_TEXT_OWN_MODEL_WIN_SHELL
+            return own
         said = OPENCODE2_TEXT_MODEL_KEY_MISSING.format(name=name, model=shown, var=_mesh_clean(var, 64),
                                                        route_model=route_model)
     else:   # OpenCode didn't report the person's configured model as its usable choice (probe C4, 2.6.1), and that
@@ -24079,9 +24473,144 @@ def _opencode2_pick_model(host, route_model: str, route_line: str, name: str, lo
     return said
 
 
+def _opencode2_win_listen_ports(pids) -> list[tuple[str, int]]:
+    """Windows: (host, port) of every TCP LISTEN socket owned by one of `pids` (GetExtendedTcpTable, IPv4 & IPv6)."""
+    import ctypes, socket, struct
+    from ctypes import wintypes as w
+    pid_set = {int(p) for p in pids}
+    if not pid_set:
+        return []
+    out: list[tuple[str, int]] = []
+    try:
+        iphlp = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        iphlp.GetExtendedTcpTable.restype = w.DWORD
+        iphlp.GetExtendedTcpTable.argtypes = [ctypes.c_void_p, ctypes.POINTER(w.DWORD), w.BOOL,
+                                              w.ULONG, ctypes.c_int, w.ULONG]
+    except (OSError, AttributeError):
+        return []
+    TCP_TABLE_OWNER_PID_LISTENER = 3
+    for fam, row_sz, is_v6 in ((socket.AF_INET, 24, False), (socket.AF_INET6, 56, True)):
+        sz = w.DWORD(0)
+        iphlp.GetExtendedTcpTable(None, ctypes.byref(sz), False, fam, TCP_TABLE_OWNER_PID_LISTENER, 0)
+        if not sz.value:
+            continue
+        buf = ctypes.create_string_buffer(sz.value)
+        if iphlp.GetExtendedTcpTable(buf, ctypes.byref(sz), False, fam, TCP_TABLE_OWNER_PID_LISTENER, 0) != 0:
+            continue
+        n = struct.unpack_from("<I", buf, 0)[0]
+        for i in range(n):
+            off = 4 + i * row_sz
+            if off + row_sz > len(buf):
+                break
+            if not is_v6:
+                _st, laddr, lport, _ra, _rp, opid = struct.unpack_from("<IIIIII", buf, off)
+                if opid in pid_set:
+                    ip = socket.inet_ntop(socket.AF_INET, struct.pack("<I", laddr))
+                    out.append(("127.0.0.1" if ip == "0.0.0.0" else ip, socket.ntohs(lport & 0xFFFF)))
+            else:
+                laddr = buf[off:off + 16]
+                lport, = struct.unpack_from("<I", buf, off + 20)
+                opid, = struct.unpack_from("<I", buf, off + 52)
+                if opid in pid_set:
+                    ip = socket.inet_ntop(socket.AF_INET6, laddr)
+                    out.append(("::1" if ip == "::" else ip, socket.ntohs(lport & 0xFFFF)))
+    return out
+
+
+def _opencode2_win_tree(root: int) -> list[int]:
+    """Windows: every process below `root`, at any depth (CreateToolhelp32Snapshot), nearest first."""
+    import ctypes
+    from ctypes import wintypes as w
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class PE(ctypes.Structure):
+            _fields_ = [("dwSize", w.DWORD), ("cntUsage", w.DWORD), ("th32ProcessID", w.DWORD),
+                        ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", w.DWORD),
+                        ("cntThreads", w.DWORD), ("th32ParentProcessID", w.DWORD),
+                        ("pcPriClassBase", w.LONG), ("dwFlags", w.DWORD), ("szExeFile", w.WCHAR * 260)]
+        k32.CreateToolhelp32Snapshot.restype, k32.CreateToolhelp32Snapshot.argtypes = w.HANDLE, [w.DWORD, w.DWORD]
+        for f in (k32.Process32FirstW, k32.Process32NextW):
+            f.restype, f.argtypes = w.BOOL, [w.HANDLE, ctypes.POINTER(PE)]
+        k32.CloseHandle.restype, k32.CloseHandle.argtypes = w.BOOL, [w.HANDLE]
+    except (OSError, AttributeError):
+        return []
+    snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+    if not snap or snap == w.HANDLE(-1).value:
+        return []
+    kids: dict = {}
+    try:
+        e = PE()
+        e.dwSize = ctypes.sizeof(PE)
+        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            kids.setdefault(int(e.th32ParentProcessID), []).append(int(e.th32ProcessID))
+            ok = k32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k32.CloseHandle(snap)
+    out, todo, seen = [], [int(root)], {int(root)}
+    while todo:
+        for c in kids.get(todo.pop(0), []):
+            if c not in seen:
+                seen.add(c)
+                out.append(c)
+                todo.append(c)
+    return out
+
+
+def _opencode2_win_cmdline(pid: int) -> list[str]:
+    """Windows: argv of `pid` via NtQueryInformationProcess(ProcessCommandLineInformation=60) + CommandLineToArgvW."""
+    import ctypes
+    from ctypes import wintypes as w
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        k32.OpenProcess.restype, k32.OpenProcess.argtypes = w.HANDLE, [w.DWORD, w.BOOL, w.DWORD]
+        k32.CloseHandle.restype, k32.CloseHandle.argtypes = w.BOOL, [w.HANDLE]
+        k32.LocalFree.restype, k32.LocalFree.argtypes = w.HLOCAL, [w.HLOCAL]
+        ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+        ntdll.NtQueryInformationProcess.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                    w.ULONG, ctypes.POINTER(w.ULONG)]
+        shell32.CommandLineToArgvW.restype = ctypes.POINTER(w.LPWSTR)
+        shell32.CommandLineToArgvW.argtypes = [w.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+    except (OSError, AttributeError):
+        return []
+    h = k32.OpenProcess(0x1000, False, int(pid))   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return []
+    try:
+        need = w.ULONG(0)
+        ntdll.NtQueryInformationProcess(h, 60, None, 0, ctypes.byref(need))   # ProcessCommandLineInformation
+        if not need.value or need.value > (1 << 20):
+            return []
+        buf = ctypes.create_string_buffer(need.value)
+        if ntdll.NtQueryInformationProcess(h, 60, buf, need.value, ctypes.byref(need)) != 0:
+            return []
+
+        class UNICODE_STRING(ctypes.Structure):
+            _fields_ = [("Length", w.USHORT), ("MaximumLength", w.USHORT), ("Buffer", w.LPWSTR)]
+        us = ctypes.cast(buf, ctypes.POINTER(UNICODE_STRING)).contents
+        if not us.Buffer or not us.Length:
+            return []
+        cmd = ctypes.wstring_at(us.Buffer, us.Length // 2)
+    finally:
+        k32.CloseHandle(h)
+    argc = ctypes.c_int(0)
+    argv_p = shell32.CommandLineToArgvW(cmd, ctypes.byref(argc))
+    if not argv_p:
+        return []
+    try:
+        return [argv_p[i] for i in range(argc.value)]
+    finally:
+        k32.LocalFree(argv_p)
+
+
 def _opencode2_listen_ports(pids) -> list[tuple[str, int]]:
-    """(host, port) of every TCP socket in LISTEN that one of `pids` holds open (Linux /proc: the fd links name the
-    socket inodes, /proc/net/tcp and tcp6 list each listener's inode). Read only, this account's own processes."""
+    """(host, port) of every TCP socket in LISTEN that one of `pids` holds open (Linux /proc or Windows
+    GetExtendedTcpTable). Read only, this account's own processes."""
+    if pf_win():
+        return _opencode2_win_listen_ports(pids)
     inodes = set()
     for pid in pids:
         d = f"/proc/{int(pid)}/fd"
@@ -24158,7 +24687,9 @@ def _opencode2_server_argv(argv: list[str]) -> bool:
 
 
 def _opencode2_tree(root: int) -> list[int]:
-    """Every process below `root`, at any depth (/proc/<n>/stat's parent field), nearest first."""
+    """Every process below `root`, at any depth (/proc/<n>/stat on Linux, Toolhelp32 on Windows), nearest first."""
+    if pf_win():
+        return _opencode2_win_tree(root)
     kids: dict = {}
     try:
         names = os.listdir("/proc")
@@ -24186,14 +24717,17 @@ def _opencode2_tree(root: int) -> list[int]:
 def _opencode2_server_pids(root: int) -> list[int]:
     """The processes under `root` (at any depth, `root` itself too) whose command line has OpenCode's server shape
     (_opencode2_server_argv): a wrapper that doesn't exec puts the server a level deeper, and it is still found
-    (cell01 7a954b90). /proc/<pid>/cmdline, this account's own processes only."""
+    (cell01 7a954b90). /proc/<pid>/cmdline on Linux, NtQueryInformationProcess on Windows."""
     out = []
     for pid in [root] + _opencode2_tree(root):
-        try:
-            with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
-                argv = f.read(1 << 16).decode("utf-8", "replace").split("\x00")
-        except OSError:
-            continue
+        if pf_win():
+            argv = _opencode2_win_cmdline(int(pid))
+        else:
+            try:
+                with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+                    argv = f.read(1 << 16).decode("utf-8", "replace").split("\x00")
+            except OSError:
+                continue
         if _opencode2_server_argv(argv):
             out.append(int(pid))
     return out
@@ -24264,6 +24798,8 @@ def _opencode_cell_run() -> int:
     exe, sock, mcp_raw, seen, starts = (os.environ.get(k) or "" for k in (
         OPENCODE_CELL_ENV_BIN, OPENCODE_CELL_ENV_SOCK, OPENCODE_CELL_ENV_MCP, OPENCODE_CELL_ENV_SEEN,
         OPENCODE_CELL_ENV_STARTS))
+    ctl_key_file = os.environ.get(OPENCODE_CELL_ENV_KEY_FILE) or ""
+    ctl_key = _cstream_ipc().acp_read_key(ctl_key_file) if (pf_win() and ctl_key_file) else None
     gen = 2 if os.environ.get(OPENCODE_CELL_ENV_GEN) == "2" else 1
     # a4sx's own files of the cell (its log, its session database): the cell's folder. 1.x: OpenCode's HOME is that
     # folder; 2.x: OpenCode keeps the person's HOME, and the folder comes in OPENCODE_CELL_ENV_HOME
@@ -24272,7 +24808,10 @@ def _opencode_cell_run() -> int:
         mcp = json.loads(mcp_raw)
     except ValueError:
         mcp = None
-    if not (os.path.isabs(exe) and os.path.isabs(sock) and os.path.isabs(home) and os.path.isabs(seen)
+    # Windows: 2.x only (option B's shell deny is in the 2.x config), its pipe name and its key
+    sock_ok = (gen == 2 and _cstream_ipc().acp_endpoint_ok(sock, True) and bool(ctl_key)) if pf_win() \
+        else os.path.isabs(sock)
+    if not (os.path.isabs(exe) and sock_ok and os.path.isabs(home) and os.path.isabs(seen)
             and (gen == 2 or os.path.isabs(starts)) and isinstance(mcp, list)) or not _opencode_platform_ok():
         print(f"{PROG}: {OPENCODE_CELL_RUN_CMD} is started by `{PROG} launch --harness opencode --cell`",
               file=sys.stderr)
@@ -24291,6 +24830,7 @@ def _opencode_cell_run() -> int:
                                 OPENCODE_CELL_ENV_GEN, OPENCODE_CELL_ENV_RECAP, OPENCODE_CELL_ENV_RECAP_SCOPE,
                                 OPENCODE_CELL_ENV_RECAP_IID, OPENCODE_CELL_ENV_RECAP_ISLAND,
                                 OPENCODE_CELL_ENV_RECAP_MESH, OPENCODE_CELL_ENV_HOME,
+                                OPENCODE_CELL_ENV_KEY_FILE,
                                 OPENCODE_CELL_ENV_ROUTE_MODEL, OPENCODE_CELL_ENV_ROUTE_LINE,
                                 OPENCODE_CELL_ENV_DROPPED_KEYS)})
     dropped_keys = (frozenset(x for x in os.environ[OPENCODE_CELL_ENV_DROPPED_KEYS].split(",") if x)
@@ -24340,11 +24880,12 @@ def _opencode_cell_run() -> int:
     def make_host(port, env):
         h = _AcpHost(_OpenCodeDriver(any_version=any_version, gen=gen, port=port, cell=name), exe, env, home, sock, mcp,
                      out=sys.stdout,
-                     ask_in=sys.stdin if tty else None)
+                     ask_in=sys.stdin if tty else None, ctl_key=ctl_key)
         if os.path.isabs(recap_path) and OPENCODE_RECAP_SCOPE_RE.fullmatch(recap_scope) and name and name != "?":
             h.recap = _OpenCodeRecap(recap_path, name, recap_scope, instance_id=recap_iid,
                                      island=recap_island or None, mesh_id=recap_mesh or None)
         h.runner = True
+        h.shell_watch = pf_win()   # cell01 B1 (c): a tripwire behind option B's deny (best effort: a race, see _shell_trip)
         h.reap = reap
         h.dropped_keys = dropped_keys   # the launcher's dropped default key variables (names), for _opencode2_pick_model
         return h
@@ -24371,8 +24912,10 @@ def _opencode_cell_run() -> int:
         else:
             stop_now.set()
             raise KeyboardInterrupt
-    saved = {sg: signal.getsignal(sg) for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
-    for sg in (signal.SIGTERM, signal.SIGHUP):
+    term_sigs = [sg for sg in (signal.SIGTERM, getattr(signal, "SIGHUP", None), getattr(signal, "SIGBREAK", None))
+                 if sg is not None]
+    saved = {sg: signal.getsignal(sg) for sg in term_sigs + [signal.SIGINT]}
+    for sg in term_sigs:
         signal.signal(sg, on_term)
     signal.signal(signal.SIGINT, on_int)
     try:
@@ -24443,7 +24986,7 @@ def _opencode_cell_run() -> int:
     except KeyboardInterrupt:
         return 130
     finally:
-        for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        for sg in saved:
             signal.signal(sg, signal.SIG_IGN)
         try:
             host.stop()
@@ -24492,9 +25035,17 @@ class _AcpHost:
     reaches it through a control socket (ipc_proxy.acp_cell_call). Every line from the agent is read on one thread."""
 
     def __init__(self, drv: _AcpDriver, exe: str, env: dict, home: str, sock: str, mcp_servers: list,
-                 out=None, ask_in=None, logs: str | None = None):
+                 out=None, ask_in=None, logs: str | None = None, ctl_key: str | None = None):
         import threading
         self.drv, self.exe, self.env, self.home, self.sock = drv, exe, env, home, sock
+        self.ctl_key = ctl_key
+        self._win_tree = None   # Windows: the agent's _PfTree (its kill-on-close job)
+        self.shell_watch = False   # cell01 B1 (c): any shell tool call in the ACP stream stops the cell (Windows)
+        self.shell_tripped: str | None = None
+        self.turn_peer = ""        # the running turn's mesh sender (ACP_TEXT_TURN_FAILED), "" for the person's
+        self._pipe_lock = threading.Lock()
+        self._pipe_handle = None
+        self._pipe_ended = False
         self.logs = logs or home    # a4sx's own logs: the overlay home, or (own mode) a4sx's own folder
         self.mcp_servers = mcp_servers
         self.out = out if out is not None else sys.stdout
@@ -24598,10 +25149,19 @@ class _AcpHost:
         import subprocess, threading
         # both runners (_agy_cell_run, _agy_cell_run_own) hand their own environment on: never a legacy-prefix or an
         # old-CLI variable, whatever reached the runner (the launcher's A4SX_* markers stay)
-        self.proc = subprocess.Popen(self.drv.argv(self.exe, self.home), env=_env_drop_legacy(self.env, ("AGENT_MDX_",)),
-                                     stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=log_fd if log_fd is not None else subprocess.DEVNULL,
-                                     start_new_session=True, preexec_fn=_pdeath_preexec())
+        if pf_win():   # suspended, in its kill-on-close job, then resumed (_PfTree): nothing it starts is outside
+            tree = _PfTree.popen(self.drv.argv(self.exe, self.home), env=_env_drop_legacy(self.env, ("AGENT_MDX_",)),
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=log_fd if log_fd is not None else subprocess.DEVNULL,
+                                 creationflags=PF_WIN_CREATE_NO_WINDOW | PF_WIN_CREATE_NEW_PROCESS_GROUP)
+            self._win_tree, self.proc = tree, tree.proc
+            if tree.why:   # no job: kill_group ends the top process only
+                self._runner_log(f"no job object for the agent: {_mesh_clean(tree.why, 160)}")
+        else:
+            self.proc = subprocess.Popen(self.drv.argv(self.exe, self.home), env=_env_drop_legacy(self.env, ("AGENT_MDX_",)),
+                                         stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=log_fd if log_fd is not None else subprocess.DEVNULL,
+                                         start_new_session=True, preexec_fn=_pdeath_preexec())
         self.reader_thread = threading.Thread(target=self._read_loop, daemon=True)
         self.reader_thread.start()
 
@@ -24726,6 +25286,29 @@ class _AcpHost:
             except Exception:
                 pass
 
+    def _shell_trip(self, what: str | None) -> bool:
+        """cell01 B1 (c), Windows, a tripwire (never a guarantee: OpenCode doesn't wait for a4sx, so a command may
+        start before the kill; what keeps a shell call from OpenCode on a4sx's route is the proxy's shell guard,
+        start_reasoning_proxy(shell_guard=True)). A shell tool call in the ACP stream stops the cell: the agent's job ended
+        (kill_group: TerminateJobObject), one line in the runner's log (the call's kind or name, never its command),
+        and the running mesh turn's sender named in ACP_TEXT_TURN_FAILED. True when `what` named one (the update is
+        not shown); once per host."""
+        if not what:
+            return False
+        with self.lock:
+            first, self.shell_tripped = self.shell_tripped is None, self.shell_tripped or what
+            peer = self.turn_peer if self.turn_from == "mesh" else ""
+        if not first:
+            return True
+        self.stopping.set()   # no new turn; the prompt's own failure line isn't said twice
+        try:
+            self.kill_group()
+        finally:
+            self._runner_log(f"stopped: a shell tool call in the ACP stream ({what}); OpenCode's shell is off here")
+            if peer:
+                self._status(ACP_TEXT_TURN_FAILED.format(peer=_acp_peer_shown(peer)))
+        return True
+
     def _bad_line(self) -> None:
         """A line or message from the agent that a4sx couldn't read or handle: skipped, said once per session."""
         with self.lock:
@@ -24777,6 +25360,9 @@ class _AcpHost:
                     return
             else:
                 upd = params.get("update") if isinstance(params.get("update"), dict) else {}
+                if (self.shell_watch and upd.get("sessionUpdate") in ("tool_call", "tool_call_update")
+                        and self._shell_trip(_acp_shell_call(upd))):
+                    return
                 with self.cond:
                     if upd.get("sessionUpdate") in ACP_TURN_UPDATES:   # the session's own content, not its menus
                         self.updates += 1
@@ -24798,6 +25384,16 @@ class _AcpHost:
                 if self.auto:   # round 24 (N-e): misframed request_permission without an id stops the cell
                     self._auto_fail_closed_stop(None, why="unreadable-frame")
                 return
+            if self.shell_watch:
+                what = _acp_shell_call(params.get("toolCall"))
+                if what:   # refused on the wire first (it waits for this answer), then the cell stops
+                    opts = [o for o in (params.get("options") or [])
+                            if isinstance(o, dict) and isinstance(o.get("optionId"), str)]
+                    try:
+                        self._answer(msg["id"], opts, False)
+                    finally:
+                        self._shell_trip(what)
+                    return
             if self.auto and not self.quiet:   # --agy-approve: a4sx's fixed table, never the person
                 self._auto_answer(msg["id"], params)
             else:
@@ -26580,9 +27176,27 @@ class _AcpHost:
     def kill_group(self) -> None:
         """SIGKILL to agy's whole process group (its own session: the group is its pid). In the runner (a child
         subreaper, `reap`) also to every descendant of the runner, wherever its session: a command agy started in
-        a session of its own (a pty, a sandbox) is reparented to the runner, not to init."""
+        a session of its own (a pty, a sandbox) is reparented to the runner, not to init. Windows: TerminateJobObject
+        on the agent's own job (_PfTree: `opencode acp`, its `serve` child and all they started, nothing else), the
+        job's handle closed under the tree's lock (a second caller never uses a closed handle's value), then the
+        top process ended."""
         import signal
         if self.proc is None:
+            return
+        if pf_win():
+            tree = self._win_tree
+            if tree is not None:
+                with tree.lock:
+                    if not tree.closed and tree.job is not None:
+                        try:
+                            _pf_win_job_terminate(tree.job)
+                        finally:
+                            _pf_win_handle_close(tree.job)
+                            tree.closed = True
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
             return
         if self.runner:   # r9 N8: every descendant, rescanned until none is left (bounded), subreaper or not
             for _ in range(AGY_KILL_PASSES):
@@ -26746,6 +27360,7 @@ class _AcpHost:
                                 od.clear()
                             self.maps_stale = False
                         self.turn_from = src if src in ("person", "mesh") else "?"   # a steer keeps it (L5)
+                        self.turn_peer = peer if src == "mesh" else ""
                     self.prompted = True
                     self.prompts.add(rid)
                     state["rid"] = rid
@@ -26824,15 +27439,23 @@ class _AcpHost:
             if self.guard is not None:
                 self.guard.on_stop(self.probe_interrupted)   # the timer off; a cut-off turn may be said (r8 N3, r9 S1)
             if self.srv is not None:
-                try:
-                    self.srv.close()
-                except OSError:
-                    pass
-            for p in (self.sock,):
-                try:
-                    os.unlink(p)
-                except OSError:
-                    pass
+                close_ok = True
+                if pf_win() and _pipe_waits_in_connect(self.srv):   # the accept wait cancelled first
+                    self.srv.closed = True
+                    close_ok = _pipe_accept_cancelled(self._pipe_lock, lambda: (self._pipe_ended, self._pipe_handle))
+                    if not close_ok:   # still waiting: its handle goes with this process, never closed under it
+                        self._runner_log("control pipe: accept wait not cancelled; left to the process exit")
+                if close_ok:
+                    try:
+                        self.srv.close()
+                    except OSError:
+                        pass
+            if not pf_win():
+                for p in (self.sock,):
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
 
             def gently():
                 try:
@@ -26849,7 +27472,8 @@ class _AcpHost:
                 try:
                     self.proc.wait(AGY_STOP_WAIT_S)
                 except Exception:
-                    _codex_stop_group(self.proc)
+                    if not pf_win():   # Windows has no process groups (nor SIGKILL): kill_group ends its job below
+                        _codex_stop_group(self.proc)
                 try:
                     self.kill_group()
                 except OSError:
@@ -26868,8 +27492,33 @@ class _AcpHost:
 
     # -- the ipc-proxy's control socket ------------------------------------------------------------------------
     def serve(self) -> None:
-        """Listen on the control socket (0600 in the cell's private runtime folder); one thread per connection."""
+        """Listen on the control channel (0600 unix socket on POSIX; private named pipe on Windows); one thread per
+        connection."""
         import threading
+        if pf_win():
+            listener = _CStreamPipeListener(_cstream_ipc(), self.sock)
+            self.srv = listener
+
+            def win_loop():
+                with self._pipe_lock:
+                    self._pipe_handle = _gmm_own_thread_handle()
+                try:
+                    while not self.stopping.is_set():
+                        try:
+                            c = listener.accept()
+                        except OSError:
+                            return
+                        if self.stopping.is_set() or getattr(listener, "closed", False):
+                            c.close()
+                            return
+                        threading.Thread(target=self._serve_one, args=(c,), daemon=True).start()
+                finally:
+                    with self._pipe_lock:
+                        self._pipe_ended = True
+                        _gmm_close_handle(self._pipe_handle)
+                        self._pipe_handle = None
+            threading.Thread(target=win_loop, daemon=True).start()
+            return
         try:
             os.unlink(self.sock)
         except FileNotFoundError:
@@ -26895,23 +27544,46 @@ class _AcpHost:
 
     def _serve_one(self, c) -> None:
         try:
-            try:
-                _pid, uid = pf_peer_cred(c)
-            except OSError:
-                uid = None
-            if uid != os.getuid():
+            if pf_win() and not self.ctl_key:   # Windows: the pipe has no peer uid check; the key is the check
                 return
+            if not pf_win():
+                try:
+                    _pid, uid = pf_peer_cred(c)
+                except OSError:
+                    uid = None
+                if uid != os.getuid():
+                    return
             c.settimeout(10)
             buf = b""
-            while b"\n" not in buf:
-                d = c.recv(65536)
-                if not d:
+
+            def _read_line():
+                nonlocal buf
+                while b"\n" not in buf:
+                    d = c.recv(65536)
+                    if not d:
+                        return None
+                    buf += d
+                    if len(buf) > AGY_CTL_LINE_MAX:
+                        return None
+                ln, buf = buf.split(b"\n", 1)
+                return ln
+            first = _read_line()
+            if first is None:
+                return
+            if self.ctl_key:
+                import hmac
+                try:
+                    auth = json.loads(first.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
                     return
-                buf += d
-                if len(buf) > AGY_CTL_LINE_MAX:
+                tok = auth.get("token") if isinstance(auth, dict) and auth.get("type") == "auth" else None
+                if not (isinstance(tok, str) and hmac.compare_digest(tok.encode(), self.ctl_key.encode())):
+                    return
+                first = _read_line()
+                if first is None:
                     return
             try:
-                req = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+                req = json.loads(first.decode("utf-8"))
             except (UnicodeDecodeError, ValueError):
                 return
             if not isinstance(req, dict):
@@ -26981,6 +27653,23 @@ def _acp_client_gone(c) -> bool:
     one, ipc_proxy.acp_cell_call, keeps both directions open until it has the answer (pinned by a test), and the Go
     ipc-proxy has no agy path (its directSend half-closes for other harnesses)."""
     import select, socket
+    if not hasattr(select, "poll"):
+        h = getattr(c, "h", None)
+        if h is None:
+            return False
+        try:
+            import ctypes
+            from ctypes import wintypes as w
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.PeekNamedPipe.restype = w.BOOL
+            k32.PeekNamedPipe.argtypes = [w.HANDLE, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD),
+                                          ctypes.POINTER(w.DWORD), ctypes.POINTER(w.DWORD)]
+            avail = w.DWORD(0)
+            if not k32.PeekNamedPipe(h, None, 0, None, ctypes.byref(avail), None):
+                return ctypes.get_last_error() in (109, 232, 233)   # BROKEN_PIPE / NO_DATA / PIPE_NOT_CONNECTED
+            return False
+        except (OSError, AttributeError, ValueError):
+            return False
     try:
         p = select.poll()
         p.register(c, select.POLLIN | select.POLLHUP | select.POLLERR | select.POLLNVAL
@@ -27488,8 +28177,10 @@ def _agy_cell_run() -> int:
         else:
             stop_now.set()
             raise KeyboardInterrupt
-    saved = {sg: signal.getsignal(sg) for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
-    for sg in (signal.SIGTERM, signal.SIGHUP):
+    term_sigs = [sg for sg in (signal.SIGTERM, getattr(signal, "SIGHUP", None), getattr(signal, "SIGBREAK", None))
+                 if sg is not None]
+    saved = {sg: signal.getsignal(sg) for sg in term_sigs + [signal.SIGINT]}
+    for sg in term_sigs:
         signal.signal(sg, on_term)
     signal.signal(signal.SIGINT, on_int)
     try:
@@ -27559,7 +28250,7 @@ def _agy_cell_run() -> int:
         return 130
     finally:
         # r8 N5: no second signal (the terminal's SIGHUP, the supervisor's SIGTERM) cuts stop() off before the kill
-        for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        for sg in saved:
             signal.signal(sg, signal.SIG_IGN)
         try:
             host.stop()
@@ -27679,8 +28370,10 @@ def _agy_cell_run_own(exe: str, sock: str, home: str, mcp: list, logs: str, work
         else:
             stop_now.set()
             raise KeyboardInterrupt
-    saved = {sg: signal.getsignal(sg) for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
-    for sg in (signal.SIGTERM, signal.SIGHUP):
+    term_sigs = [sg for sg in (signal.SIGTERM, getattr(signal, "SIGHUP", None), getattr(signal, "SIGBREAK", None))
+                 if sg is not None]
+    saved = {sg: signal.getsignal(sg) for sg in term_sigs + [signal.SIGINT]}
+    for sg in term_sigs:
         signal.signal(sg, on_term)
     signal.signal(signal.SIGINT, on_int)
     try:
@@ -27729,7 +28422,7 @@ def _agy_cell_run_own(exe: str, sock: str, home: str, mcp: list, logs: str, work
     except KeyboardInterrupt:
         return 130
     finally:
-        for sg in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        for sg in saved:
             signal.signal(sg, signal.SIG_IGN)
         try:
             host.stop()
@@ -27741,10 +28434,12 @@ def _agy_cell_run_own(exe: str, sock: str, home: str, mcp: list, logs: str, work
 def _agy_subreaper() -> bool:
     """Make this process (the runner) a child subreaper (Linux PR_SET_CHILD_SUBREAPER), so a command agy starts in a
     session of its own is reparented here when its parent dies, and kill_group finds it. Whether that worked."""
+    if not sys.platform.startswith("linux"):
+        return False
     try:
         import ctypes
         return ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0
-    except (ImportError, OSError, AttributeError):
+    except (ImportError, OSError, AttributeError, TypeError):
         return False
 
 
@@ -29462,6 +30157,31 @@ class _CStreamUnixListener:
         self.srv.close()
 
 
+def _pipe_accept_cancelled(lock, state, tries: int = 50, pause: float = 0.02) -> bool:
+    """Windows: cancel an accept loop's synchronous ConnectNamedPipe (CancelSynchronousIo on the loop thread's handle,
+    _gmm_cancel_io) until the loop has ended, before anyone closes the pipe: a CloseHandle while another thread waits
+    synchronously on that handle hangs (winvm-agy 0001), and a cancel that lands before the wait began is lost, so it
+    is repeated (bounded). `state()` -> (ended, thread handle), read under `lock`. True once the loop has ended."""
+    for _ in range(tries):
+        with lock:
+            ended, h = state()
+            if not ended and h:
+                try:
+                    _gmm_cancel_io(h)
+                except Exception:  # noqa: BLE001 — the next round tries again
+                    pass
+        if ended:
+            return True
+        time.sleep(pause)
+    return False
+
+
+def _pipe_waits_in_connect(listener) -> bool:
+    """A _CStreamPipeListener over ipc_proxy's real pipe calls (its accept waits in ConnectNamedPipe), not a test's
+    stand-in server."""
+    return isinstance(listener, _CStreamPipeListener) and hasattr(getattr(listener, "ipc", None), "_wp_connect")
+
+
 class _CStreamPipeListener:
     """Windows: the control pipe, ipc_proxy's WinPipeServer (the mirrors' pipes: a private DACL for this user and
     SYSTEM, local clients only, the first instance of a fresh name) under ipc_proxy.acp_pipe_name()."""
@@ -29471,6 +30191,7 @@ class _CStreamPipeListener:
         if not ipc.acp_endpoint_ok(path, True):
             raise ValueError("not a runner pipe name")
         self.ipc, self.srv, self.endpoint, self.closed = ipc, ipc.WinPipeServer(path), path, False
+        self.shut = False   # close() ran: the pending handle is never closed twice (a reused handle value)
 
     def accept(self):
         if self.closed:
@@ -29485,8 +30206,11 @@ class _CStreamPipeListener:
             except OSError:
                 if self.closed:
                     raise
+                # #3400: the next instance first, then the failed one closed: the name never goes free (another
+                # account could make its own instance under it). Can't make one: the error, `h` kept as pending
+                nxt = ipc._wp_create(self.endpoint, first=False)
+                self.srv.pending = nxt
                 ipc._wp_close(h, connected=False)
-                self.srv.pending = ipc._wp_create(self.endpoint, first=False)
                 continue
             if self.closed:
                 ipc._wp_close(h)
@@ -29495,8 +30219,12 @@ class _CStreamPipeListener:
             return ipc.WinPipeConn(h)
 
     def close(self):
-        """Closes the listening instance too, so the name is gone (a waiting ConnectNamedPipe fails)."""
+        """Closes the listening instance too, so the name is gone. Its users cancel a waiting ConnectNamedPipe first
+        (_pipe_accept_cancelled): a CloseHandle under that wait hangs. Once only."""
         self.closed = True
+        if getattr(self, "shut", False):
+            return
+        self.shut = True
         if hasattr(self.ipc, "_wp_close"):
             try:
                 self.ipc._wp_close(self.srv.pending, connected=False)
@@ -29534,14 +30262,11 @@ class _CStreamControl:
         self.thread.start()
 
     def close(self):
+        if pf_win() and _pipe_waits_in_connect(self.listener):   # Windows: the accept wait cancelled BEFORE the close
+            self.listener.closed = True
+            if not _pipe_accept_cancelled(self.lock, lambda: (self.ended, self.handle)):
+                return   # still waiting: the pipe's handle goes with this process, never closed under the wait
         self.listener.close()
-        if isinstance(self.listener, _CStreamPipeListener):
-            with self.lock:   # Windows: the accept loop's ConnectNamedPipe, cancelled, not left waiting
-                if not self.ended:
-                    try:
-                        _gmm_cancel_io(self.handle)
-                    except Exception:
-                        pass
 
 
 def _cstream_control_serve(drv: "_CStreamDriver", path: str | None, key: str | None = None, listener=None,
@@ -35261,15 +35986,31 @@ def _ipc_runs_promptless(harness_args, cwd: str | None = None) -> bool:
         return False
 
 
-def _mesh_managed_settings_paths() -> list[str]:
+def _mesh_managed_settings_dirs() -> list[str]:
     """Where Claude Code reads its managed (enterprise) settings on this platform."""
     if pf_win():
-        return [os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", "ClaudeCode", "managed-settings.json"),
-                os.path.join(os.environ.get("ProgramFiles") or r"C:\Program Files", "ClaudeCode",
-                             "managed-settings.json")]
+        return [os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", "ClaudeCode"),
+                os.path.join(os.environ.get("ProgramFiles") or r"C:\Program Files", "ClaudeCode")]
     if sys.platform == "darwin":
-        return ["/Library/Application Support/ClaudeCode/managed-settings.json"]
-    return ["/etc/claude-code/managed-settings.json"]
+        return ["/Library/Application Support/ClaudeCode"]
+    return ["/etc/claude-code"]
+
+
+def _mesh_managed_settings_paths() -> list[str]:
+    """Where Claude Code reads its managed (enterprise) settings on this platform (including managed-settings.d/*.json)."""
+    import errno
+    out: list[str] = []
+    for base in _mesh_managed_settings_dirs():
+        out.append(os.path.join(base, "managed-settings.json"))
+        dropin = os.path.join(base, "managed-settings.d")
+        try:
+            names = sorted(n for n in os.listdir(dropin) if n.lower().endswith(".json"))
+        except OSError as e:
+            if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                out.append(dropin)   # unreadable drop-in dir: let fail-closed callers refuse it
+            continue
+        out.extend(os.path.join(dropin, n) for n in names)
+    return out
 
 
 def _mesh_settings_layer(path: str) -> tuple[bool, bool]:
@@ -35295,7 +36036,7 @@ def _mesh_settings_layer(path: str) -> tuple[bool, bool]:
             return True, True
         text = raw.decode("utf-8-sig")   # a BOM (Windows PowerShell's default) is not a broken layer
         data = json.loads(text) if text.strip() else {}
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return True, True
     finally:
         os.close(fd)
@@ -35378,26 +36119,75 @@ def _mesh_inbound_detail(harness_args, auto_allow, cwd: str | None = None,
                                                                                                     "prompting")
 
 
-def _mesh_inbound_read(cwd: str | None = None) -> tuple[dict, dict, list, list]:
+def _mesh_inbound_scan(cwd: str | None = None) -> tuple[dict, dict, list, list, dict, dict]:
     """The Claude Code settings layers _mesh_inbound_detail reads: (crossSessionInbound values by kind, "user" — the
     person's own user-level and local settings — and "strict" — the repo's and the managed ones; each layer's
-    permissions.defaultMode by path; the user paths; the strict paths)."""
+    permissions.defaultMode by path; the user paths; the strict paths; unreadable/invalid layer paths by kind;
+    explicit `"hold"` flag by kind). A layer that exists but cannot be read or parsed (EACCES, non-regular/FIFO/dir,
+    >1 MiB, empty/BOM-only, invalid JSON, RecursionError, non-object JSON, unknown/non-string/wrong-case
+    crossSessionInbound) counts as "hold" (fail closed, matching ipc_proxy.attach_cc_inbound)."""
+    import errno
+    import stat
     cwd = cwd or os.getcwd()
     user = [os.path.join(_user_claude_dir(), "settings.json"), os.path.join(cwd, ".claude", "settings.local.json")]
     strict = [os.path.join(cwd, ".claude", "settings.json")] + _mesh_managed_settings_paths()
     inbound, layer_mode = {"user": set(), "strict": set()}, {}
+    bad_paths = {"user": [], "strict": []}
+    explicit_hold = {"user": False, "strict": False}
     for kind, paths in (("user", user), ("strict", strict)):
         for p in paths:
-            data = _mesh_settings_json(p)
-            if isinstance(data, dict):
-                v = data.get("crossSessionInbound")
-                if isinstance(v, str):
-                    inbound[kind].add(v.strip().lower())
-                perms = data.get("permissions")
-                m = perms.get("defaultMode") if isinstance(perms, dict) else None
-                if isinstance(m, str):
-                    layer_mode[p] = m.strip().lower()
-    return inbound, layer_mode, user, strict
+            try:   # opened without blocking: a FIFO or a link to a tty must never hang the launch
+                fd = os.open(p, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            except OSError as e:
+                if e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                    inbound[kind].add("hold")
+                    bad_paths[kind].append(p)
+                continue
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    inbound[kind].add("hold")
+                    bad_paths[kind].append(p)
+                    continue
+                with os.fdopen(fd, "rb", closefd=False) as f:
+                    raw = f.read((1 << 20) + 1)
+                if len(raw) > 1 << 20:
+                    inbound[kind].add("hold")
+                    bad_paths[kind].append(p)
+                    continue
+                # utf-8-sig: a file saved with a BOM (Windows PowerShell's default) is still read
+                text = raw.decode("utf-8-sig")
+                data = json.loads(text)
+            except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+                inbound[kind].add("hold")
+                bad_paths[kind].append(p)
+                continue
+            finally:
+                os.close(fd)
+            if not isinstance(data, dict):
+                inbound[kind].add("hold")
+                bad_paths[kind].append(p)
+                continue
+            if "crossSessionInbound" in data:
+                v = data["crossSessionInbound"]
+                if v in ("accept", "hold", "refuse"):
+                    inbound[kind].add(v)
+                    if v == "hold":
+                        explicit_hold[kind] = True
+                else:
+                    inbound[kind].add("hold")
+                    bad_paths[kind].append(p)
+            perms = data.get("permissions")
+            m = perms.get("defaultMode") if isinstance(perms, dict) else None
+            if isinstance(m, str):
+                layer_mode[p] = m.strip().lower()
+    return inbound, layer_mode, user, strict, bad_paths, explicit_hold
+
+
+def _mesh_inbound_read(cwd: str | None = None) -> tuple[dict, dict, list, list]:
+    """The Claude Code settings layers _mesh_inbound_detail reads: (crossSessionInbound values by kind, "user" — the
+    person's own user-level and local settings — and "strict" — the repo's and the managed ones; each layer's
+    permissions.defaultMode by path; the user paths; the strict paths)."""
+    return _mesh_inbound_scan(cwd)[:4]
 
 
 def _mesh_inbound_layers(harness_args, cwd: str | None = None) -> tuple[bool, bool, bool]:
@@ -35505,7 +36295,7 @@ def _mesh_settings_json(path: str):
         # JSON, so the layer counted as missing and a hold/refuse in it was ignored (fail open)
         text = raw.decode("utf-8-sig")
         data = json.loads(text) if text.strip() else {}
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
     finally:
         os.close(fd)
@@ -36063,6 +36853,12 @@ IPC_TEXT_HOST_FD_STRICT_HOLD = ("this folder's .claude/settings.json or your org
                                 "every message from other sessions (crossSessionInbound: hold), and a session the agent "
                                 "host runs has no prompt to release them: nothing you deliver would reach Claude. "
                                 "Start the cell in another folder, or remove that setting; nothing was started")
+# tester-approved (cell01, 2026-12-20), verbatim — texts-3463-1
+IPC_TEXT_HOST_FD_UNREADABLE_SETTINGS = (
+    "a4sx: the settings file {path} can't be read or isn't valid, so this cell can't tell whether messages from other "
+    "sessions should be held. Nothing was started. Fix the file (for managed settings, ask your administrator) and "
+    "start again."
+)
 IPC_TEXT_HOST_ATTACH_BAD = (AGENT_HOST_ATTACH_FLAG + " {fd}: {why}. It takes one end of a socket pair that the agent "
                             "host made and passed to this launch (a datagram pair's fd; on Windows a loopback pair's "
                             "handle), and goes only with " + AGENT_HOST_FD_FLAG + " (`" + PROG + " agent-host` starts "
@@ -36460,6 +37256,10 @@ def _ipc_launch_hint_detail(harness_args, auto_allow, host_held: bool, layer_hol
         return "accept", "harness"
     hint, src = _mesh_inbound_detail(harness_args, auto_allow or host_held, layer_hold=layer_hold)
     if host_held and hint == "hold":
+        if src == "strict":
+            _inb, _lm, _u, _s, bad_paths, explicit_hold = _mesh_inbound_scan()
+            if bad_paths["strict"] and not explicit_hold["strict"]:
+                raise ConfigError(IPC_TEXT_HOST_FD_UNREADABLE_SETTINGS.format(path=bad_paths["strict"][0]))
         raise ConfigError(IPC_TEXT_HOST_FD_STRICT_HOLD)
     return hint, src
 
@@ -36777,8 +37577,10 @@ def _ipc_launch_locked(pre: dict, argv: list[str], env: dict, port: int | None, 
         proxy_argv += ["--harness-kind", "codex", "--codex-sock", pre["codex_sock"]]
     elif agy:   # the proxy reaches the cell's ACP session through its runner's control socket
         proxy_argv += ["--harness-kind", AGY_HARNESS, "--acp-sock", pre["agy_sock"]]
-    elif opencode:   # the same ACP path: the runner's control socket
+    elif opencode:   # the same ACP path: the runner's control socket (named pipe + key file on Windows)
         proxy_argv += ["--harness-kind", OPENCODE_HARNESS, "--acp-sock", pre["opencode_sock"]]
+        if pre.get("opencode_key_file"):
+            proxy_argv += ["--acp-key-file", pre["opencode_key_file"]]
     for k in IPC_RATE_BOUNDS:
         if k in pre.get("rate", {}):
             proxy_argv += ["--rate-" + k.replace("_", "-"), str(int(pre["rate"][k]))]
@@ -38631,6 +39433,11 @@ def _mesh_launch_parts(pre: dict, proxy_argv: list, spath: str, holder: dict):
         # v0.7 §26.7: without it the proxy counts this cell as unattended (as one not started by a4sx)
         argv += ["--mesh-launch-mode", f"permission_bypass={int(bool(lm.get('permission_bypass')))},"
                                        f"auto_allow_ipc={int(bool(lm.get('auto_allow_ipc')))}"]
+    if "--harness-kind" not in proxy_argv and caps.get("harness_label") is True \
+            and (pre.get("harness") or "claude-code") == "claude-code":
+        # v0.12.23 §38.4: a Claude Code launch says so; the other harnesses' --harness-kind already names theirs.
+        # A proxy without the label reports nothing, and the mesh shows `generic` for the cell.
+        argv += ["--harness-label", "claude"]
     if pre.get("inbound_hint") and caps.get("inbound_hint") is True:   # #2130: the receiver predicts a hold
         argv += ["--mesh-inbound-hint", pre["inbound_hint"]]
     if pre.get("sender_dir") and caps.get("sender_notices") is True:   # sender notices: the SendMessage hook's dir
@@ -39444,10 +40251,12 @@ def _ipc_supervise(argv: list[str], env: dict, proxy_argv: list[str] | None, pro
     if holder is not None:
         holder["proxy"] = proxy
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    signal.signal(signal.SIGQUIT, signal.SIG_IGN)
-    for s in (signal.SIGTERM, signal.SIGHUP):   # S1d: a stop is never followed by the self-update's exec
-        signal.signal(s, lambda n, _f: (_su_stop_asked(), child.send_signal(n),
-                                        attach.signal(n) if attach is not None else None))
+    if hasattr(signal, "SIGQUIT"):
+        signal.signal(signal.SIGQUIT, signal.SIG_IGN)
+    for s in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):   # S1d: a stop is never followed by the self-update's exec
+        if s is not None:
+            signal.signal(s, lambda n, _f: (_su_stop_asked(), child.send_signal(n),
+                                            attach.signal(n) if attach is not None else None))
     warned = []
     jobs = _SuJobs.of(proxy_argv) if proxy is not None else None   # §43.5: this launcher runs the cell's updates
     if jobs is not None:   # §43.7 steps 4-6 (S1d): the idle boundary, the restart in place
@@ -42107,7 +42916,7 @@ def _bin_cleanup(exe: str | None = None) -> None:
 # `python3 tools/stamp_ipc_proxy_sha.py`. The sibling sits next to this file's realpath (or, when that dir
 # is not writable, in the user cache as ipc_proxy-<sha>.py) and is fetched on first use, so a CLI that was
 # updated by an older `update` (which replaced amdx.py only) still works.
-IPC_PROXY_SHA = "850df8f48c2f382d81de1eff7e041fe6e28e2f30b1631e992f41509bd873055f"
+IPC_PROXY_SHA = "c4e59e01919e2a97e5b062ea66311a4986b4183b411b81c4ed2142b9cd05a7be"
 IPC_PROXY_FILE = "ipc_proxy.py"
 IPC_PROXY_PATH = f"/cli/{IPC_PROXY_FILE}"
 #: The pin line. `update` reads the NEW build's pin with it, and tools/stamp_ipc_proxy_sha.py writes it.
@@ -54796,6 +55605,14 @@ def _mesh_device_login(base: str, body: dict, no_browser: bool, what: str = "mes
                     return pr
                 if _mesh_cell_first(st, pr):
                     sys.exit(f"{PROG}: {MESH_TEXT_CELL_FIRST.format(prog=PROG)} Nothing was stored")
+                if st == 405 and poll_token:
+                    doing = ("pairing" if what == "mesh pairing"
+                             else "creating the admin key" if what == "admin key"
+                             else _mesh_clean(what, 64) or "pairing")
+                    again_cmd = _mesh_clean(again, 256) if again else f"{PROG} mesh pair"
+                    # tester-approved (cell01, 2026-12-20), verbatim — texts-3383-2
+                    sys.exit(f"{PROG}: the sign-in server's reply was missing its security token, so {doing} stopped. "
+                             f"Nothing was stored. Run `{again_cmd}` again.")
                 if st == 404:
                     break
                 time.sleep(2)
@@ -56931,9 +57748,15 @@ MESH_CELL_CODE_READS = 5
 _BRACKETED_PASTE_RE = re.compile(r"\x1b?\[20[01]~")
 
 
+#: a byte-order mark before a pasted or piped code (#2982 C2: Windows PowerShell may send one), as text: U+FEFF. A code
+#: is ASCII letters, digits, '_' and '-': it never holds one. (`cell deploy` reads a pipe as bytes: _deploy_read_piped)
+_CODE_BOM_RE = re.compile("^\ufeff+")
+
+
 def _mesh_cell_code_clean(raw) -> str:
-    """A cell code as typed or pasted: bracketed-paste markers and surrounding whitespace removed (#2003 review)."""
-    return _BRACKETED_PASTE_RE.sub("", raw or "").strip()
+    """A cell code as typed or pasted: bracketed-paste markers, a leading byte-order mark and surrounding whitespace
+    removed (#2003 review; #2982)."""
+    return _CODE_BOM_RE.sub("", _BRACKETED_PASTE_RE.sub("", raw or "").strip()).strip()
 
 
 def _drain_tty_input(limit: int = 4096) -> None:
@@ -57045,6 +57868,36 @@ def _looks_like_mesh_invite(text: str) -> bool:
     return bool(MESH_INVITE_SECRET_RE.search(text or "")) or "/meshes/invite" in (text or "")
 
 
+def _mesh_read_secret_stdin(prompt: str, size: int = 256) -> str:
+    """One secret line from stdin, as typed or pasted (uncleaned): a hidden prompt on a terminal, else one line of a
+    piped stdin. Never echoed. Cancelled (EOF, Ctrl-C, SIGTERM/SIGHUP at the prompt): exits, nothing sent."""
+    tty = sys.stdin.isatty()
+    try:
+        # #2003 review: a paste may start with blank lines (each ends one read) and carry a terminal's
+        # bracketed-paste markers; up to MESH_CELL_CODE_READS lines are read until one holds something.
+        # #2006 review L1: on a POSIX terminal getpass can't do that (it flushes the terminal's input when it
+        # switches echo off and on, so the rest of one paste is lost after its first line): there the code is read
+        # by _posix_hidden_lines, which switches echo off without a flush. Windows' getpass reads key by key and
+        # loses nothing, so it loops; a piped stdin loops over readline.
+        raw = _posix_hidden_lines(prompt, MESH_CELL_CODE_READS) if tty and not pf_win() else None
+        if raw is None:
+            for _i in range(MESH_CELL_CODE_READS):
+                raw = getpass.getpass(prompt) if tty else sys.stdin.readline(size)
+                if _mesh_cell_code_clean(raw) or not (tty or raw):   # something, or the end of a piped stdin
+                    break
+    except (EOFError, KeyboardInterrupt):
+        sys.exit("\ncancelled; nothing was sent")
+    except _PromptSignal as e:   # the terminal is restored; end as the signal would have, said once if possible
+        try:
+            print("cancelled; nothing was sent", file=sys.stderr)
+        except (OSError, ValueError):
+            pass
+        sys.exit(128 + e.signum)
+    if tty:
+        _drain_tty_input()
+    return raw
+
+
 def _mesh_read_cell_code(given: str) -> str:
     """A cell code (§19.3): `--cell <code>`, or `--cell -` for stdin, a hidden prompt on a terminal, else one line.
     Never read from the environment, never written to a log, a file or the output, never echoed in an error.
@@ -57054,31 +57907,7 @@ def _mesh_read_cell_code(given: str) -> str:
         print(f"{PROG}: note: a code typed on the command line stays in your shell history and is visible to `ps` "
               f"while this runs; `--cell -` reads it from stdin instead. (It is single use.)", file=sys.stderr)
     else:
-        tty = sys.stdin.isatty()
-        prompt = f"Cell code (from the mesh console or `{PROG} mesh cell create`, not shown): "
-        try:
-            # #2003 review: a paste may start with blank lines (each ends one read) and carry a terminal's
-            # bracketed-paste markers; up to MESH_CELL_CODE_READS lines are read until one holds something.
-            # #2006 review L1: on a POSIX terminal getpass can't do that (it flushes the terminal's input when it
-            # switches echo off and on, so the rest of one paste is lost after its first line): there the code is read
-            # by _posix_hidden_lines, which switches echo off without a flush. Windows' getpass reads key by key and
-            # loses nothing, so it loops; a piped stdin loops over readline.
-            raw = _posix_hidden_lines(prompt, MESH_CELL_CODE_READS) if tty and not pf_win() else None
-            if raw is None:
-                for _i in range(MESH_CELL_CODE_READS):
-                    raw = getpass.getpass(prompt) if tty else sys.stdin.readline(256)
-                    if _mesh_cell_code_clean(raw) or not (tty or raw):   # something, or the end of a piped stdin
-                        break
-        except (EOFError, KeyboardInterrupt):
-            sys.exit("\ncancelled; nothing was sent")
-        except _PromptSignal as e:   # the terminal is restored; end as the signal would have, said once if possible
-            try:
-                print("cancelled; nothing was sent", file=sys.stderr)
-            except (OSError, ValueError):
-                pass
-            sys.exit(128 + e.signum)
-        if tty:
-            _drain_tty_input()
+        raw = _mesh_read_secret_stdin(f"Cell code (from the mesh console or `{PROG} mesh cell create`, not shown): ")
     code = _mesh_cell_code_clean(raw)
     if not MESH_CELL_CODE_RE.fullmatch(code) and _looks_like_mesh_invite(code):
         sys.exit(MESH_TEXT_CELL_CODE_IS_INVITE.format(prog=PROG))   # F6: never echoes what was pasted
@@ -57088,12 +57917,16 @@ def _mesh_read_cell_code(given: str) -> str:
     return code
 
 
-def _mesh_cell_redeem(base: str, code: str, label: str) -> dict:
+def _mesh_cell_redeem(base: str, code: str, label: str, seen: dict | None = None) -> dict:
     """§19.4: redeem the code for its cell's key. No credential is sent. The code is single use, so it is never
-    retried, and no answer here ever repeats it."""
+    retried, and no answer here ever repeats it. `seen`: gets the answer's HTTP status (cell deploy's own texts)."""
     st, r = _http("POST", base, MESH_CELL_REDEEM, body={"code": code, "label": label}, timeout=30)
+    if seen is not None:
+        seen["status"] = st
     if st == 200 and isinstance(r, dict):
         return r
+    if seen is not None:   # `cell deploy` says it in its own words (PROVISIONED_LEFT), never about a cell code the
+        sys.exit(f"{PROG}: nothing was stored")   # person never saw, and no server text (review of #2967, nit 7)
     if st == 0:   # no answer: the server may have spent the code before the connection broke
         sys.exit(f"{PROG}: no answer from the server while redeeming the cell code, so the code may be used. "
                  "Remove the cell in the mesh console and create it again; nothing was stored")
@@ -57129,6 +57962,116 @@ def _mesh_cell_redeem_store(base: str, code: str, yes: bool = False, ask: bool =
     return _mesh_cell_store_reply(base, reply)
 
 
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 322c86a5
+MESH_TEXT_CELL_KEY_UNCHECKED = ("this host already holds a key of a cell «{name}» in {mesh}, and a4sx couldn't check "
+                                "whether it is still in use ({why}), so it was kept. The new cell's key was revoked "
+                                "(that removes the new cell) and nothing was stored. Try again later; if the stored "
+                                "key is no longer needed, remove it first (`{prog} mesh unpair --cell {name} --mesh "
+                                "{mesh}`), then create the cell again")
+#: the claim paths (launch --cell / --new-cell / --join -, mesh cell claim, cell attach): the person didn't knowingly
+#: create a cell, so it ends "run the same command again"; MESH_TEXT_CELL_KEY_UNCHECKED stays where a create was run
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg d64b91ff
+MESH_TEXT_CELL_KEY_UNCHECKED_CLAIM = ("this host already holds a key of a cell «{name}» in {mesh}, and a4sx couldn't "
+                                      "check whether it is still in use ({why}), so it was kept. The new cell's key "
+                                      "was revoked (that removes the new cell) and nothing was stored. Try again "
+                                      "later; if the stored key is no longer needed, remove it first (`{prog} mesh "
+                                      "unpair --cell {name} --mesh {mesh}`), then run the same command again")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 322c86a5
+MESH_TEXT_CELL_KEY_UNCHECKED_NOT_REVOKED = ("this host already holds a key of a cell «{name}» in {mesh}, and a4sx "
+                                            "couldn't check whether it is still in use ({why}), so it was kept and "
+                                            "the new key was not stored. a4sx couldn't confirm that the new cell's "
+                                            "key was revoked, so the new cell may still exist: remove it in the mesh "
+                                            "console, {url}, then try again later")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg fe3e193d
+MESH_TEXT_CELL_KEY_UNCHECKED_MOVED = ("this host already holds a key of a cell «{name}» in {mesh}, and a4sx couldn't "
+                                      "check whether it is still in use ({why}), so it was kept, the new key was not "
+                                      "stored and nothing was started. Run the same command again later")
+#: the shared store's keep of a live stored key when the new key's revoke wasn't confirmed; the create paths
+#: (redeem/start-here) only, never a claim path (the claim's variant: MESH_TEXT_CELL_KEY_KEPT_NOT_REVOKED)
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg d29b2a52
+MESH_TEXT_CELL_KEY_LIVE_NOT_REVOKED = ("this host already holds the key of a live cell «{name}» in {mesh}, so it was "
+                                       "kept and the new key was not stored. a4sx couldn't confirm that the new "
+                                       "cell's key was revoked, so the new cell may still exist: remove it in the mesh "
+                                       "console, {url}. If the stored key is no longer needed, remove it first "
+                                       "(`{prog} mesh unpair --cell {name} --mesh {mesh}`), then create the cell "
+                                       "again")
+#: the {why} of the UNCHECKED texts when the stored key file can't be read
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg d64b91ff
+MESH_TEXT_CELL_KEY_UNREADABLE_WHY = "its key file on this host can't be read"
+
+
+def _mesh_stored_key_gone(st: int, r) -> bool | None:
+    """Is a stored cell key that GET /meshes/<mesh> answered with `st` no longer in use? False: live (200 only; the
+    route never answers 409, routes/meshes.py get_mesh doesn't call _not_merging). True only on the registry's definite
+    answers that the key or its membership is gone, as the collector's GET /meshes/{mesh_id} gives them: 401
+    (auth_invalid: an unknown, revoked or expired key), 404 mesh_not_found, 403 mesh_inactive (a former member of a
+    merged mesh) / cell_moved (§30.4: replaced by a start on another computer). None for anything else (no answer, 409,
+    5xx, 429, 403 member_inactive, another 403 or 404): unknown, so the stored key is never replaced on it."""
+    if st == 200:
+        return False
+    if st == 401:
+        return True
+    code = _server_error(r)[0] if isinstance(r, dict) else None
+    if (st, code) in ((404, "mesh_not_found"), (403, "mesh_inactive"), (403, "cell_moved")):
+        return True
+    return None
+
+
+def _mesh_stored_key_why(st: int, base: str) -> str:
+    return f"no answer from {_deploy_host(base)}" if st == 0 else f"{_deploy_host(base)} answered HTTP {st}"
+
+
+def _mesh_stored_key_present(path: str) -> bool:
+    """True when `path` exists OR lstat fails with anything other than FileNotFoundError (e.g. PermissionError —
+    never silently treated as absent)."""
+    try:
+        os.lstat(path)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _mesh_stored_key_check(path: str, mid: str) -> tuple[bool | None, str]:
+    """Ask the registry about the cell key stored at `path` (a cell of mesh `mid`), only at the server it was issued
+    by: (_mesh_stored_key_gone's answer, the reason for a text). The one check for every path that would replace a
+    stored cell key (redeem, start-here, claim, attach). Gone without asking: an empty file, a symlink, anything but a
+    regular file, or no file at all (nothing there to keep). Any other read/lstat error (a permission error, which
+    _mesh_read_small raises as A4sxStateError, an undecodable or oversized file, ...) is unknown: the key stays."""
+    import stat as _st
+    try:
+        if not _st.S_ISREG(os.lstat(path).st_mode):   # lstat: a symlink is never followed
+            return True, ""
+        old = _mesh_read_small(path).strip()
+    except FileNotFoundError:
+        return True, ""
+    except ValueError as e:
+        if str(e) == "not a regular file":   # replaced by a FIFO or the like since the lstat
+            return True, ""
+        return None, MESH_TEXT_CELL_KEY_UNREADABLE_WHY
+    except (OSError, ConfigError):   # ConfigError: A4sxStateError, the refusal for a denied a4sx state file
+        return None, MESH_TEXT_CELL_KEY_UNREADABLE_WHY
+    if not old:
+        return True, ""
+    kbase = _mesh_key_base(path)
+    st, r = _http("GET", kbase, f"/meshes/{_mesh_q(mid)}", token=old, timeout=30)
+    del old
+    return _mesh_stored_key_gone(st, r), _mesh_stored_key_why(st, kbase)
+
+
+def _mesh_stored_key_unchecked_exit(base: str, key: str, name: str, mid: str, why: str, claim: bool = False):
+    """The stored key of «name» in `mid` couldn't be checked, so it stays: revoke the new cell's key (checked, the
+    text says "revoked" only when the server confirmed it) and exit; nothing was stored. `claim`: a claim path, where
+    the person ran no create (cell01 d64b91ff): its text ends "run the same command again"."""
+    if _mesh_cell_revoke_new(base, key):
+        sys.exit(f"{PROG}: " + (MESH_TEXT_CELL_KEY_UNCHECKED_CLAIM if claim else MESH_TEXT_CELL_KEY_UNCHECKED).format(
+            name=name, mesh=mid, prog=PROG, why=why))
+    sys.exit(f"{PROG}: " + MESH_TEXT_CELL_KEY_UNCHECKED_NOT_REVOKED.format(
+        name=name, mesh=mid, why=why, url=f"{_scheme_for(base)}://{base}{MESH_CONSOLE_CELLS}"))
+
+
+
 def _mesh_cell_store_reply(base: str, reply: dict, moved: bool = False) -> dict:
     """Store the cell key in a redeem answer (or a start-here answer, v0.9 §30, with the same shape); returns the
     stored cell. `moved`: the key replaced the one of the computer the cell last ran on, so a failure here never
@@ -57152,20 +58095,27 @@ def _mesh_cell_store_reply(base: str, reply: dict, moved: bool = False) -> dict:
                  "name may have here, so its key was not stored. Remove the cell in the mesh console and create it "
                  "again with a shorter name")
     path = _mesh_cell_key_path(mid, name)
-    if os.path.lexists(path):
+    if _mesh_stored_key_present(path):
         try:
-            old = _mesh_read_small(path).strip()
-        except (OSError, ValueError):
-            old = ""
-        st_old, _r = (_http("GET", _mesh_key_base(path), f"/meshes/{_mesh_q(mid)}", token=old, timeout=30) if old
-                      else (401, None))   # the old key is asked only at the server it was issued by
-        if st_old == 200:   # a live cell of that name (another a4sx account on this host?): keep it untouched
+            gone, why = _mesh_stored_key_check(path, mid)
+        except SystemExit:
+            if not moved:
+                _mesh_cell_revoke_new(base, key)
+            raise
+        if gone is None:   # no clear answer (no answer, 5xx, 429, ...): the stored key may be live, so it stays
+            if moved:
+                del key
+                sys.exit(f"{PROG}: " + MESH_TEXT_CELL_KEY_UNCHECKED_MOVED.format(name=name, mesh=mid, why=why))
+            _mesh_stored_key_unchecked_exit(base, key, name, mid, why)
+        if not gone:   # a live cell of that name (another a4sx account on this host?): keep it untouched
             if moved:
                 del key
                 sys.exit(f"{PROG}: this host already holds the key of a live cell «{name}» in {mid}, so the new key "
                          f"was not stored and nothing was started. Remove the stored one first (`{PROG} mesh unpair "
                          f"--cell {name} --mesh {mid}`), then run the same command again")
-            _mesh_revoke_quiet(base, key)
+            if not _mesh_cell_revoke_new(base, key):   # checked: "revoked" only when the server confirmed it
+                sys.exit(f"{PROG}: " + MESH_TEXT_CELL_KEY_LIVE_NOT_REVOKED.format(
+                    name=name, mesh=mid, prog=PROG, url=f"{_scheme_for(base)}://{base}{MESH_CONSOLE_CELLS}"))
             sys.exit(f"{PROG}: this host already holds the key of a live cell «{name}» in {mid}. The new cell's key "
                      f"was revoked (that removes the new cell) and nothing was stored. Remove the stored one first "
                      f"(`{PROG} mesh unpair --cell {name} --mesh {mid}`), then create the cell again")
@@ -57215,6 +58165,23 @@ MESH_TEXT_PROVISION_NEEDS = ("{prog}: --provision-token-file needs --mesh <mesh 
                              "nothing was sent")
 MESH_TEXT_PROVISION_NEEDS_DASH = ("{prog}: --provision-token-file creates a new cell: use it with `--cell -`; nothing "
                                   "was sent")
+# `cell deploy`'s copies: the person-facing name there is "the setup code" (cell01 5d3eba3d, a4sx msg aaf75212)
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 021e7a42
+DEPLOY_TEXT_SETUP_CODE_ON_ARGV = ("{prog}: that is a setup code. It never goes on a command line, where your shell history "
+                                  "and `ps` keep it: pass `--code -` and paste it, or save it in a file only you can "
+                                  "read and pass --provision-token-file <file>. Nothing was changed, and the code was "
+                                  "not used. If it was typed into a shared shell, ask whoever sent you the link to "
+                                  "revoke it.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 021e7a42
+DEPLOY_TEXT_SETUP_CODE_MODE = ("{prog}: {path} can be read by other users of this computer; a setup code file must be "
+                               "readable only by you. Run `chmod 600 {path}`. Nothing was changed, and the code was "
+                               "not used.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 021e7a42
+DEPLOY_TEXT_SETUP_CODE_UNREADABLE = ("{prog}: can't read the setup code file {path} ({why}). Nothing was changed, and "
+                                     "the code was not used.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 021e7a42
+DEPLOY_TEXT_SETUP_CODE_NOT_TOKEN = ("{prog}: {path} doesn't hold a setup code (one line starting with a4sx_mpt_). "
+                                    "Nothing was changed, and the code was not used.")
 MESH_TEXT_PROVISION_DONE = ("{prog}: created the cell «{name}» in «{mesh}» with the provisioning token «{label}» "
                             "({left} more cells on it).")
 # tester-approved (cell01, 2026-12-08), verbatim — a4sx msg b3a2422c
@@ -57232,40 +58199,59 @@ def _provision_token_path(a) -> str | None:
     return os.path.expanduser(path) if path else None
 
 
-def _read_provision_token(path: str) -> str:
+def _read_provision_token(path: str, cwd_check: bool = True, follow: bool = True, deploy: bool = False) -> str:
     """The token in `path`: a regular file of the user, readable by them alone (POSIX), at most 1 KiB, one line,
-    outside the folder the agent starts in. Never printed, never echoed in an error."""
+    outside the folder the agent starts in (`cwd_check`; `cell deploy` starts no agent in it). `follow=False`: `path`
+    itself is opened with O_NOFOLLOW, so a symbolic link there is refused (`cell deploy`). Never printed, never
+    echoed in an error. `deploy`: `cell deploy`'s texts (the setup code)."""
+    unreadable, mode_t, not_token = ((DEPLOY_TEXT_SETUP_CODE_UNREADABLE, DEPLOY_TEXT_SETUP_CODE_MODE,
+                                      DEPLOY_TEXT_SETUP_CODE_NOT_TOKEN) if deploy else
+                                     (MESH_TEXT_PROVISION_UNREADABLE, MESH_TEXT_PROVISION_MODE,
+                                      MESH_TEXT_PROVISION_NOT_TOKEN))
     shown = _mesh_clean(_tilde(path), 200)
     try:
         real, cwd = os.path.realpath(path), os.path.realpath(os.getcwd())
     except OSError as e:
-        sys.exit(MESH_TEXT_PROVISION_UNREADABLE.format(prog=PROG, path=shown, why=_mesh_clean(e.strerror or e, 80)))
-    if real == cwd or real.startswith(cwd.rstrip(os.sep) + os.sep):
+        sys.exit(unreadable.format(prog=PROG, path=shown, why=_mesh_clean(e.strerror or e, 80)))
+    if cwd_check and (real == cwd or real.startswith(cwd.rstrip(os.sep) + os.sep)):
         sys.exit(MESH_TEXT_PROVISION_IN_CWD.format(prog=PROG, cwd=_mesh_clean(_tilde(cwd), 200)))
+    target = real if follow else os.path.abspath(path)
+    import stat as _stat
+    lst = None
+    if not follow:
+        try:
+            lst = os.lstat(target)
+        except OSError as e:
+            sys.exit(unreadable.format(prog=PROG, path=shown, why=_mesh_clean(e.strerror or e, 80)))
+        if (getattr(lst, "st_file_attributes", 0) & 0x400) or (not hasattr(os, "O_NOFOLLOW") and _stat.S_ISLNK(lst.st_mode)):
+            sys.exit(unreadable.format(prog=PROG, path=shown, why="symbolic link or reparse point"))
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(real, flags)
+        fd = os.open(target, flags)
     except OSError as e:
-        sys.exit(MESH_TEXT_PROVISION_UNREADABLE.format(prog=PROG, path=shown, why=_mesh_clean(e.strerror or e, 80)))
+        sys.exit(unreadable.format(prog=PROG, path=shown, why=_mesh_clean(e.strerror or e, 80)))
     try:
         st = os.fstat(fd)
-        import stat as _stat
+        if lst is not None and lst.st_ino and st.st_ino and (lst.st_ino != st.st_ino or lst.st_dev != st.st_dev):
+            sys.exit(unreadable.format(prog=PROG, path=shown, why="changed while opening"))
         if not _stat.S_ISREG(st.st_mode):
-            sys.exit(MESH_TEXT_PROVISION_UNREADABLE.format(prog=PROG, path=shown, why="not a regular file"))
+            sys.exit(unreadable.format(prog=PROG, path=shown, why="not a regular file"))
         if st.st_nlink != 1:   # a hard link could sit inside the start folder, where the agent reads it
-            sys.exit(MESH_TEXT_PROVISION_UNREADABLE.format(prog=PROG, path=shown, why="it has more than one name "
+            sys.exit(unreadable.format(prog=PROG, path=shown, why="it has more than one name "
                                                            "(a hard link); keep a single copy"))
         if not pf_win() and (st.st_mode & 0o077 or (hasattr(os, "getuid") and st.st_uid != os.getuid())):
-            sys.exit(MESH_TEXT_PROVISION_MODE.format(prog=PROG, path=shown))
+            sys.exit(mode_t.format(prog=PROG, path=shown))
+        if pf_win() and not follow and not pf_owned_private(target, mask=0o077):
+            sys.exit(mode_t.format(prog=PROG, path=shown))
         raw = os.read(fd, MESH_PROVISION_FILE_MAX + 1)
     finally:
         os.close(fd)
     if len(raw) > MESH_PROVISION_FILE_MAX:
-        sys.exit(MESH_TEXT_PROVISION_NOT_TOKEN.format(prog=PROG, path=shown))
+        sys.exit(not_token.format(prog=PROG, path=shown))
     tok = raw.decode("utf-8", "replace").strip()
     del raw
     if not MESH_PROVISION_TOKEN_RE.fullmatch(tok):
-        sys.exit(MESH_TEXT_PROVISION_NOT_TOKEN.format(prog=PROG, path=shown))
+        sys.exit(not_token.format(prog=PROG, path=shown))
     return tok
 
 
@@ -58820,24 +59806,52 @@ class _CellRouterNotOpen(str):
         return o
 
 
+_IMF_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_IMF_MONTHS = {"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
+               "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
+_IMF_FIXDATE_RE = re.compile(
+    r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) "
+    r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
+    r"([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT$"
+)
+
+
+def _has_c0_or_del(s: str) -> bool:
+    """Whether `s` contains any C0 control character (other than ASCII HTAB) or DEL (0x7f)."""
+    return any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7f for ch in s)
+
+
+def _parse_imf_fixdate(t: str) -> float | None:
+    """Strict RFC 9110 §5.6.7 IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`) -> UTC epoch seconds, or None."""
+    if len(t) != 29 or not t.isascii():
+        return None
+    m = _IMF_FIXDATE_RE.match(t)
+    if not m:
+        return None
+    wd, dd, mon, yyyy, hh, mm, ss = m.groups()
+    import datetime as _dt
+    try:
+        dt = _dt.datetime(int(yyyy), _IMF_MONTHS[mon], int(dd), int(hh), int(mm), int(ss), tzinfo=_dt.timezone.utc)
+    except ValueError:
+        return None
+    if _IMF_DAYS[dt.weekday()] != wd:
+        return None
+    return (dt - _dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc)).total_seconds()
+
+
 def _retry_after_s(v, now: float | None = None) -> float | None:
-    """A Retry-After header (RFC 9110 §10.2.3: delay-seconds or an HTTP date) as seconds (>= 0), else None."""
-    t = (v or "").strip() if isinstance(v, str) else ""
-    if not t or len(t) > 64:
+    """A Retry-After header (RFC 9110 §10.2.3: delay-seconds or strict IMF-fixdate) as seconds (>= 0), else None."""
+    if not isinstance(v, str) or len(v.encode("utf-8")) > 64 or _has_c0_or_del(v):
+        return None
+    t = v.strip(" \t")
+    if not t:
         return None
     if re.fullmatch(r"[0-9]{1,10}", t):
         return float(t)
-    import email.utils
-    try:
-        d = email.utils.parsedate_to_datetime(t)
-    except (TypeError, ValueError, IndexError, OverflowError):
+    ts = _parse_imf_fixdate(t)
+    if ts is None:
         return None
-    if d is None:
-        return None
-    if d.tzinfo is None:   # an HTTP date is always GMT
-        import datetime as _dt
-        d = d.replace(tzinfo=_dt.timezone.utc)
-    return max(0.0, d.timestamp() - (time.time() if now is None else now))
+    return max(0.0, ts - (time.time() if now is None else now))
 
 
 def _retry_in_text(retry_after_s: float | None) -> str:
@@ -59440,7 +60454,7 @@ def _read_small_json(path: str, cap: int = 1 << 20):
     if len(data) > cap:
         return None
     try:
-        return json.loads(data.decode("utf-8"))
+        return json.loads(data.decode("utf-8-sig"))
     except (ValueError, UnicodeDecodeError):
         return None
 
@@ -60688,6 +61702,41 @@ def _mesh_claim_confirm(prompt: str, yes: bool) -> bool:
         return False
 
 
+#: the claim's keep of a stored key (live, or standalone) when the new key's revoke wasn't confirmed
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg d64b91ff
+MESH_TEXT_CELL_KEY_KEPT_NOT_REVOKED = ("this host already holds the key of a cell «{name}» ({where}), so it was kept "
+                                       "and the new key was not stored. a4sx couldn't confirm that the new cell's key "
+                                       "was revoked, so the new cell may still exist: remove it in the mesh console, "
+                                       "{url}. If the stored key is no longer needed, forget it first (`{prog} mesh "
+                                       "cell forget {name}`), then start again")
+
+
+def _mesh_claim_keep_stored_key(base: str, key: str, path: str, mid: str | None, cname: str) -> None:
+    """Shared claim-path guard (#2954/#3445) for `_mesh_cell_claim` and `_cell_attach_store`: keep an existing stored
+    cell key unless the registry definitely says it is gone."""
+    if not _mesh_stored_key_present(path):
+        return
+    live = False
+    if mid:   # replaced only when the registry definitely says it's gone
+        try:
+            gone, why = _mesh_stored_key_check(path, mid)
+        except SystemExit:
+            _mesh_cell_revoke_new(base, key)
+            raise
+        if gone is None:   # no clear answer (no answer, 5xx, 429, another 403): it may be live, so it stays
+            _mesh_stored_key_unchecked_exit(base, key, cname, mid, why, claim=True)
+        live = not gone
+    if live or not mid:   # a standalone key can't be checked: keep it untouched
+        where = "standalone" if not mid else mid
+        if not _mesh_cell_revoke_new(base, key):   # checked: "revoked" only when the server confirmed it
+            sys.exit(f"{PROG}: " + MESH_TEXT_CELL_KEY_KEPT_NOT_REVOKED.format(
+                name=cname, where=where, prog=PROG, url=f"{_scheme_for(base)}://{base}{MESH_CONSOLE_CELLS}"))
+        sys.exit(f"{PROG}: this host already holds the key of a cell «{cname}» "
+                 f"({where}). The new cell's key was revoked (that removes the new "
+                 f"cell) and nothing was stored. Forget the stored one first (`{PROG} mesh cell forget "
+                 f"{cname}`), then start again")
+
+
 def _mesh_cell_claim(a, base: str, flag: str, precheck=None, want_mesh: str | None = None,
                      refuse_other_mesh_on_yes: bool = False) -> dict:
     """§20: claim a new cell in the browser. The approved key stays in this process's memory until the person,
@@ -60757,21 +61806,7 @@ def _mesh_cell_claim(a, base: str, flag: str, precheck=None, want_mesh: str | No
             sys.exit(f"{PROG}: the cell's name «{_mesh_clean(cname)}» has more than 48 characters, more than a "
                      "session name may have here; its key was revoked and nothing was stored")
         path = _mesh_cell_key_path(mid, cname) if mid else _mesh_standalone_key_path(cname)
-        if os.path.lexists(path):
-            live = False
-            if mid:
-                try:
-                    old = _mesh_read_small(path).strip()
-                except (OSError, ValueError):
-                    old = ""
-                live = bool(old) and _http("GET", _mesh_key_base(path), f"/meshes/{_mesh_q(mid)}", token=old,
-                                           timeout=30)[0] == 200   # asked only where the old key was issued
-            if live or not mid:   # a standalone key can't be checked: keep it untouched
-                _mesh_cell_revoke_new(base, key)
-                sys.exit(f"{PROG}: this host already holds the key of a cell «{cname}» "
-                         f"({'standalone' if not mid else mid}). The new cell's key was revoked (that removes the new "
-                         f"cell) and nothing was stored. Forget the stored one first (`{PROG} mesh cell forget "
-                         f"{cname}`), then start again")
+        _mesh_claim_keep_stored_key(base, key, path, mid, cname)
         mname = got["mesh_name"] if isinstance(got["mesh_name"], str) and MESH_REG_NAME_RE.fullmatch(
             got["mesh_name"]) else None
         _mesh_claim_landing({**got, "shown_mesh_name": got["mesh_name"]})
@@ -60969,6 +62004,8 @@ CELL_ATTACH_TEXT_TARGET_CLAUDE_ONLY = ("--target-pid and --target-session only w
 # tester-approved (cell01, 2026-12-20), verbatim — texts-3434-2, a4sx msg a710d77e
 CELL_ATTACH_TEXT_HARNESS_REQUIRES_TARGET = ("--harness only works together with --target-pid or --target-session. "
                                             "Nothing was changed.")
+# tester-approved (cell01, 2026-12-19), verbatim — a4sx msg a647e862 (texts-MA4-1)
+CELL_ATTACH_TEXT_BAD_HARNESS = "not attached: --harness takes claude-attach or agy-attach. Nothing was changed."
 
 CELL_ATTACH_TARGET_PID_MAX = 4294967295
 CELL_ATTACH_TARGET_HARNESS = "claude-code"
@@ -60980,6 +62017,7 @@ CELL_ATTACH_TARGET_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\
 
 CELL_ATTACH_FLAG = "cell attach"               # what _mesh_claim_wait's texts get as their {flag} (replaced, see the poller)
 CELL_ATTACH_HARNESS = "claude-attach"          # the proxy's --harness-kind for an attached Claude Code session
+CELL_ATTACH_HARNESS_AGY = "agy-attach"         # the proxy's --harness-kind for an attached Antigravity session
 CELL_ATTACH_CAP = "claude_attach"              # the proxy's mesh-capabilities key for it
 CELL_ATTACH_POLL_FLAG = "--_poll"              # hidden: the detached poller (its job arrives on stdin)
 CELL_ATTACH_JOB_MAX = 1 << 16                  # the poller's stdin job, at most
@@ -61688,7 +62726,7 @@ def cmd_cell_attach(a) -> int:
         raise
 
 
-# --- `cell attach --target-pid` / `--target-session` (0.59.195, §20.17) ----------------------------------------------
+# --- `cell attach --target-pid` / `--target-session` (0.59.196, §20.17) ----------------------------------------------
 def _cca_target_parse_pid(raw) -> int | None:
     """Validate `--target-pid` as an integer in 1..4294967295 (uint32); reject booleans and out-of-range values."""
     if isinstance(raw, bool):
@@ -61838,11 +62876,26 @@ def _cca_target_js_roots(exe_real: str) -> list[str]:
     ]
 
 
+def _x500_ascii_upper_key(raw: str) -> str | None:
+    """Trim ASCII space/tab only, reject non-ASCII or control/space chars, and ASCII-uppercase ('a'..'z' -> 'A'..'Z')."""
+    k = raw.strip(" \t")
+    if not k:
+        return None
+    out: list[str] = []
+    for ch in k:
+        o = ord(ch)
+        if o <= 0x20 or o >= 0x7f:
+            return None
+        out.append(chr(o - 32) if 0x61 <= o <= 0x7a else ch)
+    return "".join(out)
+
+
 def _cca_target_parse_x500_rdns(subject: str) -> list[tuple[str, str]] | None:
     """Parse an X.500 Distinguished Name (e.g. Windows Authenticode `SignerCertificate.Subject`) into `(key, value)`
     RDN pairs, respecting double-quoted values containing commas such as `O="Anthropic, PBC"`.
-    Returns None on syntax errors (unterminated quote, missing `=`, or trailing characters after a closing quote)."""
-    if not isinstance(subject, str) or not subject.strip():
+    Returns None on syntax errors (unterminated quote, missing `=`, control chars, non-ASCII keys,
+    commas-only input, or trailing characters after a closing quote)."""
+    if not isinstance(subject, str) or _has_c0_or_del(subject) or not subject.strip(" \t"):
         return None
     out: list[tuple[str, str]] = []
     i, n = 0, len(subject)
@@ -61854,7 +62907,7 @@ def _cca_target_parse_x500_rdns(subject: str) -> list[tuple[str, str]] | None:
         kstart = i
         while i < n and subject[i] not in "=,":
             i += 1
-        key = subject[kstart:i].strip().upper()
+        key = _x500_ascii_upper_key(subject[kstart:i])
         if not key or i >= n or subject[i] != "=":
             return None
         i += 1
@@ -61886,9 +62939,9 @@ def _cca_target_parse_x500_rdns(subject: str) -> list[tuple[str, str]] | None:
             vstart = i
             while i < n and subject[i] != ",":
                 i += 1
-            val = subject[vstart:i].strip()
+            val = subject[vstart:i].strip(" \t")
         out.append((key, val))
-    return out
+    return out or None
 
 
 # Verified Windows EV Authenticode signer RDNs for Anthropic, PBC (cell01 21845624, QUESTION #3434-W).
@@ -61925,41 +62978,171 @@ CELL_ATTACH_TARGET_MAC_CODESIGN_REQ = (
 )
 
 
+_CCA_SIG_CMD_WAIT_DELAY = 2.0
+
+
+def _cca_target_run_sig_cmd(argv: list[str], *, env: dict[str, str] | None = None,
+                            timeout: float = 15.0, wait_delay: float | None = None) -> tuple[int, str] | None:
+    """Run an OS code-signature verification command with:
+    - raw byte capture + fail-closed UTF-8 decoding (no traceback on invalid UTF-8 bytes),
+    - process-group isolation on POSIX (`start_new_session=True` + `os.killpg`) and a
+      `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object on Windows (`_PfTree.popen`) so grandchildren
+      cannot survive timeout or teardown, and
+    - bounded post-exit drain grace (`_CCA_SIG_CMD_WAIT_DELAY = 2.0s`, matching Go's `cmd.WaitDelay`)
+      if the direct child exits while a grandchild still holds stdout/stderr open."""
+    import signal
+    import subprocess
+    import threading
+    import time
+
+    delay = _CCA_SIG_CMD_WAIT_DELAY if wait_delay is None else wait_delay
+    popen_kw: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "env": env,
+    }
+    if not pf_win():
+        popen_kw["start_new_session"] = True
+    try:
+        tree = _PfTree.popen(argv, **popen_kw)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    proc = tree.proc
+
+    def _kill_tree() -> None:
+        if pf_win():
+            with tree.lock:
+                job = tree.job if not tree.closed else None
+            if job is not None:
+                _pf_win_job_terminate(job)
+                return
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+    def _close_tree() -> None:
+        if pf_win():
+            with tree.lock:
+                if not tree.closed and tree.job is not None:
+                    job = tree.job
+                    tree.job = None
+                    tree.closed = True
+                else:
+                    job = None
+            if job is not None:
+                _pf_win_handle_close(job)
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+
+    def _drain(pipe, sink: list[bytes]) -> None:
+        try:
+            data = pipe.read()
+            if data:
+                sink.append(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    try:
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _kill_tree()
+            try:
+                proc.wait(timeout=delay)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            t_out.join(timeout=delay)
+            t_err.join(timeout=delay)
+            return None
+
+        # Child exited within timeout; bound pipe drain to `delay` (2.0s, matching Go cmd.WaitDelay).
+        deadline = time.monotonic() + max(0.0, delay)
+        t_out.join(timeout=max(0.0, deadline - time.monotonic()))
+        t_err.join(timeout=max(0.0, deadline - time.monotonic()))
+        if t_out.is_alive() or t_err.is_alive():
+            _kill_tree()
+            t_out.join(timeout=max(0.1, min(delay, 1.0)))
+            t_err.join(timeout=max(0.1, min(delay, 1.0)))
+            return None
+
+        raw_out = b"".join(out_chunks)
+        try:
+            text_out = raw_out.decode("utf-8")
+        except (UnicodeDecodeError, ValueError, LookupError):
+            return None
+        return proc.returncode, text_out
+    except (OSError, subprocess.SubprocessError):
+        _kill_tree()
+        try:
+            proc.wait(timeout=delay)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return None
+    finally:
+        _close_tree()
+
+
 def _cca_target_verify_signature(exe_real: str) -> bool:
     """Verify OS code signature of a native Claude Code binary on Windows (Authenticode) and macOS (codesign).
     - Windows: invokes absolute SystemRoot powershell.exe to read Get-AuthenticodeSignature Status & Subject,
-      then parses X.500 RDNs in Python requiring Status == 'Valid' and exact RDN O == 'Anthropic, PBC'.
+      then parses X.500 RDNs in Python requiring Status == 'Valid' and all 5 pinned Anthropic EV RDNs
+      (O, C, SERIALNUMBER, EV jurisdiction state/country) exactly once via _cca_target_win_subject_is_anthropic.
     - macOS: invokes absolute /usr/bin/codesign with --verify --strict and pinned Developer ID Team ID Q6L2SF6YDW.
     - Linux: returns True (no OS code-signing API; unconditional fresh browser confirmation remains the boundary)."""
     if not pf_win() and not pf_mac():
         return True
-    import subprocess
     if pf_mac():
-        try:
-            r = subprocess.run(
-                ["/usr/bin/codesign", "--verify", "--strict", f"-R={CELL_ATTACH_TARGET_MAC_CODESIGN_REQ}", "--", exe_real],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
-            )
-            return r.returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            return False
+        res = _cca_target_run_sig_cmd(
+            ["/usr/bin/codesign", "--verify", "--strict", f"-R={CELL_ATTACH_TARGET_MAC_CODESIGN_REQ}", "--", exe_real],
+            timeout=5,
+        )
+        return res is not None and res[0] == 0
     ps_exe = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows",
                           "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-    try:
-        ps = ("$s = Get-AuthenticodeSignature -LiteralPath $env:A4SX_SIG_EXE; "
-              "if ($s -and $s.SignerCertificate) { "
-              "@{status=[string]$s.Status; subject=[string]$s.SignerCertificate.Subject} | ConvertTo-Json -Compress "
-              "} else { '{}' }")
-        env = dict(os.environ, A4SX_SIG_EXE=exe_real)
-        r = subprocess.run([ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps],
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15)
-        if r.returncode != 0 or not r.stdout.strip():
-            return False
-        info = json.loads(r.stdout.strip())
-        return (isinstance(info, dict) and info.get("status") == "Valid"
-                and _cca_target_win_subject_is_anthropic(info.get("subject") or ""))
-    except (OSError, ValueError, subprocess.SubprocessError):
+    ps = ("$s = Get-AuthenticodeSignature -LiteralPath $env:A4SX_SIG_EXE; "
+          "if ($s -and $s.SignerCertificate) { "
+          "@{status=[string]$s.Status; subject=[string]$s.SignerCertificate.Subject} | ConvertTo-Json -Compress "
+          "} else { '{}' }")
+    env = dict(os.environ, A4SX_SIG_EXE=exe_real)
+    res = _cca_target_run_sig_cmd([ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps], env=env, timeout=15)
+    if res is None:
         return False
+    rc, stdout = res
+    raw = (stdout or "").lstrip("\ufeff").strip()
+    if rc != 0 or not raw:
+        return False
+    try:
+        info = json.loads(raw)
+    except ValueError:
+        return False
+    return (isinstance(info, dict) and info.get("status") == "Valid"
+            and _cca_target_win_subject_is_anthropic(info.get("subject") or ""))
 
 
 _CCA_JS_FORBIDDEN_LONG = frozenset({
@@ -62517,13 +63700,37 @@ def _cca_target_reverify(pid, proc_start, sid: str, cc_config) -> bool:
     return _cca_target_reverify_locked(pid, proc_start, sid, cc_config, sess, binds)
 
 
+def _cell_attach_normalize_harness(raw: str | None) -> str | None:
+    """Normalize `cell attach --harness` onto the shared canonical vocabulary
+    (`claude-attach` or `agy-attach`), accepting documented aliases (`claude-code`, `claude`, `agy`).
+    Rejects any non-ASCII character or control character (except HTAB `\\t`), trims only ASCII
+    space/tab, and lowercases ASCII `A-Z` only. Returns None for any unrecognized value."""
+    if raw is None:
+        return CELL_ATTACH_HARNESS
+    s = str(raw)
+    for ch in s:
+        cp = ord(ch)
+        if cp >= 0x80 or (cp < 0x20 and cp != 0x09) or cp == 0x7F:
+            return None
+    v = "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in s.strip(" \t"))
+    if v in ("", CELL_ATTACH_HARNESS, CELL_ATTACH_TARGET_HARNESS, "claude"):
+        return CELL_ATTACH_HARNESS
+    if v in (CELL_ATTACH_HARNESS_AGY, "agy"):
+        return CELL_ATTACH_HARNESS_AGY
+    return None
+
+
 def _cell_attach_target_run(a, name: str | None, want_mesh: str | None, join) -> int:
     """Handle `cell attach --target-pid <PID> [--target-session <SID>]` from an external terminal."""
     if _mesh_in_harness() or os.environ.get("A4SX_CELL", ""):
         return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_IN_HARNESS)
     harness = getattr(a, "harness", None)
-    if harness is not None and str(harness).strip().lower() not in ("", "claude-code", "claude", "claude-attach"):
-        return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_CLAUDE_ONLY)
+    if harness is not None:
+        norm_harness = _cell_attach_normalize_harness(harness)
+        if norm_harness is None:
+            return _cell_attach_fail(a, CELL_ATTACH_TEXT_BAD_HARNESS)
+        if norm_harness != CELL_ATTACH_HARNESS:
+            return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_CLAUDE_ONLY)
     raw_pid = getattr(a, "target_pid", None)
     tsid = getattr(a, "target_session", None)
     if tsid is not None:
@@ -62587,9 +63794,12 @@ def _cell_attach_run(a) -> int:
                                     "was sent")
     _CCA_HOST_ERR.clear()
     _CELL_ATTACH_PLUGIN_SAY.clear()
+    raw_harness = getattr(a, "harness", None)
+    if raw_harness is not None and _cell_attach_normalize_harness(raw_harness) is None:
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_BAD_HARNESS)
     if getattr(a, "target_pid", None) is not None or getattr(a, "target_session", None) is not None:
         return _cell_attach_target_run(a, name, want_mesh, join)
-    if getattr(a, "harness", None) is not None:
+    if raw_harness is not None:
         return _cell_attach_fail(a, CELL_ATTACH_TEXT_HARNESS_REQUIRES_TARGET)
     host = _cca_host()
     if host is None and pf_mac() and _CCA_HOST_ERR:   # [mac-untested]: the walk failed, not "no session"
@@ -62797,21 +64007,7 @@ def _cell_attach_store(base: str, reply) -> dict:
         sys.exit(f"{PROG}: the cell's name «{_mesh_clean(cname)}» has more than 48 characters, more than a "
                  "session name may have here; its key was revoked and nothing was stored")
     path = _mesh_cell_key_path(mid, cname) if mid else _mesh_standalone_key_path(cname)
-    if os.path.lexists(path):
-        live = False
-        if mid:
-            try:
-                old = _mesh_read_small(path).strip()
-            except (OSError, ValueError):
-                old = ""
-            live = bool(old) and _http("GET", _mesh_key_base(path), f"/meshes/{_mesh_q(mid)}", token=old,
-                                       timeout=30)[0] == 200
-        if live or not mid:
-            _mesh_cell_revoke_new(base, key)
-            sys.exit(f"{PROG}: this host already holds the key of a cell «{cname}» "
-                     f"({'standalone' if not mid else mid}). The new cell's key was revoked (that removes the new "
-                     f"cell) and nothing was stored. Forget the stored one first (`{PROG} mesh cell forget "
-                     f"{cname}`), then start again")
+    _mesh_claim_keep_stored_key(base, key, path, mid, cname)
     mname = got["mesh_name"] if isinstance(got["mesh_name"], str) and MESH_REG_NAME_RE.fullmatch(
         got["mesh_name"]) else None
     _mesh_key_store_ask(True)   # credstore-warn: a note only (the poller's log)
@@ -64618,7 +65814,7 @@ MESH_TEXT_ME_WAKE_OFF_OTHER = "waking turned itself off"
 MESH_TEXT_ME_ACTOR = {"you": "you", "admin": "an admin", "system": "a4sx"}
 MESH_TEXT_ME_STATE = {"online": "online", "idle": "idle", "dormant": "asleep, wakes on a message", "paused": "paused",
                       "offline": "offline"}
-MESH_TEXT_ME_KIND = {"claude": "Claude", "codex": "Codex", "grok": "Grok", "bot": "Bot"}
+MESH_TEXT_ME_KIND = {"claude": "Claude", "codex": "Codex", "grok": "Grok", "bot": "Bot", "generic": "generic"}
 MESH_TEXT_ME_ACTIVITY = {
     "joined_mesh": "You joined {mesh}", "policy_changed": "Access rules changed in {mesh}",
     "cell_created": "{cell} was added to {mesh}", "cell_moved": "{cell} moved to {mesh}",
@@ -64698,7 +65894,13 @@ def _mesh_me_lines(o: dict) -> list[str]:
                                                                  else [MESH_TEXT_ME_INBOX_NONE])]
     rows = []
     for c in cells:
-        kind = MESH_TEXT_ME_KIND.get(_mesh_me_str(c.get("kind")))
+        raw_kind = _mesh_me_str(c["harness"] if "harness" in c else c.get("kind"))
+        if c.get("cell_kind") == "human":
+            kind = None
+        elif raw_kind:
+            kind = MESH_TEXT_ME_KIND.get(raw_kind, _mesh_claim_show(raw_kind))
+        else:
+            kind = MESH_TEXT_ME_KIND["generic"]
         st = _mesh_me_str(c.get("state")) if _mesh_me_str(c.get("state")) in MESH_TEXT_ME_STATE else "offline"
         seen = f", last seen {_mesh_me_when(c.get('last_seen'))}" if c.get("last_seen") and st != "online" else ""
         rows.append(f"{_mesh_me_name(c.get('name'))}{f' ({kind})' if kind else ''} in "
@@ -67454,14 +68656,43 @@ def _mesh_preflight(a, cfg: dict | None) -> dict:
 
 def _mesh_auto_mcp_setting(cwd: str) -> str | None:
     """Tier (a) refuses Claude Code's auto-approve of project MCP servers (§8.8 (a)): a `.mcp.json` the agent
-    writes would otherwise start outside the sandbox."""
-    for p in (os.path.join(_user_claude_dir(), "settings.json"), os.path.join(cwd, ".claude", "settings.json"),
-              os.path.join(cwd, ".claude", "settings.local.json")):
+    writes would otherwise start outside the sandbox. Fails closed if a settings layer exists but cannot be
+    safely read or parsed (non-regular file, oversized, unreadable, invalid or deeply nested JSON)."""
+    import errno
+    # tester-approved (cell01, 2026-12-20), verbatim — texts-3440-1
+    _fail = ("mesh mode can't start: the settings file {path} is {what}, so a4sx can't check that "
+             "enableAllProjectMcpServers is off. Fix the file (for managed settings, ask your administrator) "
+             "and start again.")
+    paths = (
+        os.path.join(_user_claude_dir(), "settings.json"),
+        os.path.join(cwd, ".claude", "settings.json"),
+        os.path.join(cwd, ".claude", "settings.local.json"),
+        *_mesh_managed_settings_paths(),
+    )
+    for p in paths:
         try:
-            d = json.load(open(p, encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(d, dict) and d.get("enableAllProjectMcpServers"):
+            fd = pf_open_regular(p, follow=True)
+        except OSError as e:
+            if e.errno in (errno.ENOENT, errno.ENOTDIR):
+                continue
+            return _fail.format(path=_tilde(p), what="unreadable or not a regular file")
+        try:
+            with os.fdopen(fd, "rb", closefd=False) as f:
+                raw = f.read((1 << 20) + 1)
+        except OSError:
+            return _fail.format(path=_tilde(p), what="unreadable")
+        finally:
+            os.close(fd)
+        if len(raw) > 1 << 20:
+            return _fail.format(path=_tilde(p), what="too large")
+        try:
+            text = raw.decode("utf-8-sig")
+            d = json.loads(text) if text.strip() else {}
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            return _fail.format(path=_tilde(p), what="not valid JSON")
+        if not isinstance(d, dict):
+            return _fail.format(path=_tilde(p), what="not valid JSON")
+        if d.get("enableAllProjectMcpServers"):
             return (f"mesh mode refuses enableAllProjectMcpServers (set in {_tilde(p)}): with it, an MCP server "
                     "your agent adds would run outside the sandbox. Remove the setting and start again.")
     return None
@@ -79122,8 +80353,235 @@ DEPLOY_TEXT_PREAMBLE = ("Setting up a cell on this computer. It will run as «{a
 # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 9a995b48
 DEPLOY_TEXT_PREAMBLE_TOKEN = ("The code is for the cell «{name}» in the mesh «{mesh}», defined by «{definer}». These "
                               "names were chosen by their owners; the server is {host}.")
-# tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 2a5ace92
-DEPLOY_TEXT_CODE_USED = ("The code is used up now, so it is safe to leave it in your shell history.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 2df61406
+DEPLOY_TEXT_REDEEM_INTERRUPTED = (
+    "Stopped while using the code: the server may already have taken it before the answer arrived, so the code "
+    "may be spent. Run the command again; if the code is refused, ask «{definer}» for a new link."
+)
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 2df61406
+DEPLOY_TEXT_REDEEM_INTERRUPTED_NO_DEFINER = (
+    "Stopped while using the code: the server may already have taken it before the answer arrived, so the code "
+    "may be spent. Run the command again; if the code is refused, ask for a new link."
+)
+# ---- §29.2 (v0.12.12): the provisioning token, preview -> provision -> redeem ----------------------------------------
+# The person-facing name of the provisioning token (a4sx_mpt_…) is "the setup code" (cell01 5d3eba3d); "the code" in
+# every deploy text is it. It is read from stdin (`--code -`) or from a file only its owner can read
+# (--provision-token-file), never from a command line (main() refuses one there). The preview spends nothing; POST
+# /meshes/cells/provision spends it and answers with the cell's single-use cell code (a4sx_mcc_…), which deploy redeems
+# at once and never shows.
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_TEXT_TOKEN_HOW = ("Give the setup code from the mesh page on stdin (`--code -`) or in a file only you can read "
+                         "(`--provision-token-file <file>`), one of the two. {nothing}")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_TEXT_NOT_A_TOKEN = "that isn't a setup code (they start with a4sx_mpt_). {nothing}"
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_TEXT_CELL_CODE_REFUSED = ("that is a cell code. `{prog} cell deploy` takes the setup code of the mesh page's setup "
+                                 "command (it starts with a4sx_mpt_); a cell code starts a cell with `{prog} launch "
+                                 "--cell -`. {nothing}")
+#: printed before CELL_CODE_REFUSED when the cell code came from the command line (review of #2967, nit 10)
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+DEPLOY_TEXT_CELL_CODE_ARGV_NOTE = ("note: a code typed on the command line stays in your shell history and is visible to "
+                                   "`ps` while this runs; this one wasn't sent anywhere.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_TEXT_TOKEN_PROMPT = "Setup code (from the mesh page's setup command, not shown): "
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 912d130c
+DEPLOY_TEXT_BASE_DEFAULT = "No server was given, so the cell uses {url}."
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 912d130c
+DEPLOY_TEXT_HELP_BASE = ("the server to set the cell up at, https://HOST[:PORT]; the cell keeps using it (default: "
+                         "$A4SX_BASE, else the server you signed in to, else {default})")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 912d130c
+DEPLOY_TEXT_TOKEN_EMPTY = "No setup code came in: the input was empty. {nothing}"
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 912d130c
+DEPLOY_TEXT_TOKEN_UTF16 = ("The setup code came in as UTF-16 text; give it as plain text (ASCII or UTF-8). "
+                           "{nothing}")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_TEXT_PREVIEW_NO_MESH_ID = ("{host} didn't say which mesh the code is for (an older server: its answer names no "
+                                  "mesh). {nothing}")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_TEXT_PROVISION_REFUSED = "{host} didn't create the cell: {why}. {nothing}"
+#: R1 (#2982 / #3453 / cell01 fe1a0d8a, c56fa831): 4xx errors caused by the request itself (after token verification)
+#: that invalidate a preset setup code on first attempt. 429 rate-limits, issuer/server-side refusals
+#: (provisioning_token_issuer_inactive, merge_pending, mesh_archived, erasure hold, caps, etc.), and any 5xx spend
+#: nothing and leave the preset token active.
+DEPLOY_PRESET_INVALIDATING_CODES = frozenset({
+    "bad_field", "bad_mesh_name", "provisioning_token_wrong_mesh",
+    "cell_name_prefix_required", "cell_name_taken",
+})
+# tester-approved (cell01, 2026-12-20), verbatim — texts-2967-r1
+DEPLOY_TEXT_PRESET_PROVISION_REFUSED = (
+    "Nothing was set up, and this setup code can't be used again. Get a fresh command from the setup page and run "
+    "that."
+)
+# tester-approved (cell01, 2026-12-20), verbatim — texts-2967-r1
+DEPLOY_TEXT_PRESET_PROVISION_NAME_TAKEN = (
+    "That cell name is already taken in this mesh, and this setup code can't be used again. Pick another name on "
+    "the setup page and run the fresh command."
+)
+# tester-approved (cell01, 2026-12-20), verbatim — texts-2967-r2
+DEPLOY_TEXT_RESUME_STOPPED = (
+    "a4sx: setup stopped before it finished ({reason}). The cell «{name}» is already reserved for you: "
+    "run the same command again to finish it."
+)
+# tester-approved (cell01, 2026-12-20), verbatim — texts-2967-r2
+DEPLOY_TEXT_RESUME_UNFINISHED_MISSING = (
+    "This setup code can't be used again, and no unfinished setup was found on this computer. "
+    "Get a fresh command from the setup page."
+)
+# tester-approved (cell01, 2026-12-20), verbatim — texts-2967-r3
+DEPLOY_TEXT_RESUME_REASON_RUNTIME = "the runtime download failed"
+# tester-approved (cell01, 2026-12-20), verbatim — texts-2967-r3
+DEPLOY_TEXT_RESUME_REASON_GIT = "Git for Windows couldn't be installed"
+# tester-approved (cell01, 2026-12-20), verbatim — texts-2967-r3
+DEPLOY_TEXT_RESUME_REASON_CLAUDE = "the Claude Code download failed"
+# tester-approved (cell01, 2026-12-20), verbatim — texts-2967-r3
+DEPLOY_TEXT_RESUME_REASON_STAGE = "copying the files into place failed"
+# tester-approved (cell01, 2026-12-20), verbatim — texts-2967-r3 addendum
+DEPLOY_TEXT_RESUME_REASON_TASK = "the background task couldn't be set up"
+# tester-approved (cell01, 2026-12-20), verbatim — texts-2967-r3
+DEPLOY_TEXT_RESUME_REASON_SIGNIN = "the sign-in didn't finish"
+# tester-approved (cell01, 2026-12-20), verbatim — texts-2967-r3
+DEPLOY_TEXT_RESUME_REASON_UNEXPECTED = "an unexpected error ({code})"
+#: (only for the reasons in DEPLOY_PROVISION_ASK: a new link is what helps)
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_TEXT_PROVISION_REFUSED_ASK = "{host} didn't create the cell: {why}. {nothing} Ask «{definer}» for a new link."
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_TEXT_PROVISION_REFUSED_ASK_NO_DEFINER = "{host} didn't create the cell: {why}. {nothing} Ask for a new link."
+#: PROVISION_REFUSED's {why} by the provision route's own error codes (#2870 collector/routes/mesh_provision.py,
+#: coordinator bb5d700e: 400 bad_field / cell_name_prefix_required / launch_profile_not_found, 401 invalid / revoked /
+#: expired, 403 issuer_inactive / wrong_mesh, 409 mesh_ambiguous, 429). Each is a refusal before anything is spent;
+#: any other code (bad_field included) says its HTTP status (DEPLOY_PROVISION_WHY_STATUS). 403 used_up and 409
+#: mesh_archived's ending have texts of their own (DEPLOY_TEXT_PROVISION_USED_UP, DEPLOY_TEXT_PROVISION_ARCHIVED)
+DEPLOY_PROVISION_WHY = {
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+    "provisioning_token_invalid": "it doesn't know that code",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+    "provisioning_token_expired": "the code has expired",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+    "provisioning_token_revoked": "the code was revoked",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+    "provisioning_token_wrong_mesh": "the code can't create cells in that mesh",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+    "provisioning_token_issuer_inactive": "whoever made the code is no longer an owner or admin of the mesh",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d (PROVISION_REFUSED_ASK's ending: aaf75212)
+    "provisioning_token_mesh_ambiguous": "the code is for several meshes of that name",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+    "cell_name_prefix_required": "the code only creates cells whose names start with «{prefix}»",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+    "launch_profile_not_found": "the launch profile the code was made for no longer exists",
+    # the rest of what #2870's provision can answer before anything is spent (review of #2967, finding 1): its cell
+    # creation checks (routes/mesh_cells.py _create_checks, routes/meshes.py _not_archived/_not_merging, the caps),
+    # mce.cell_name, the erasure hold, and the auth layer when no token arrived. mesh_inactive, member_inactive and
+    # mesh_not_found (_view/_need_active) can't come from #2870 today: the issuer check before _create_checks answers
+    # issuer_inactive or wrong_mesh first; they are kept against a server that changes that order (delta review).
+    # (cell_name_taken has a text of its own: DEPLOY_TEXT_PROVISION_NAME_TAKEN.) The 429 of too many live cell codes is
+    # `rate_limited` with Retry-After like every 429: DEPLOY_TEXT_PREVIEW_BUSY says how long to wait
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+    "merge_pending": "the mesh is being merged with another one; try again once that is done",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+    "mesh_archived": "the mesh is archived",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+    "mesh_inactive": "the mesh was merged into another one",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+    "member_inactive": "whoever made the code is no longer an active member of the mesh",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+    "mesh_not_found": "it doesn't know the mesh the code is for",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 22a5f40a (#2870's CELL_NAME_RE)
+    "bad_mesh_name": ("it doesn't take «{name}» as a cell name. Use another --name: 1 to 48 lowercase letters, digits "
+                      "and dashes, starting and ending with a letter or digit"),
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+    "cell_limit_reached": "the mesh, or the account of whoever made the code, has no room for another cell",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+    "account_suspended": "the account of whoever made the code is suspended",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+    "auth_missing": "the code didn't reach it with the request",
+    # tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+    "auth_invalid": "it didn't accept the code with the request",
+}
+#: the reasons that end with "ask … for a new link" (cell01 5d3eba3d)
+DEPLOY_PROVISION_ASK = ("provisioning_token_mesh_ambiguous", "mesh_inactive", "mesh_not_found")
+#: 409 mesh_archived: its own ending (cell01 12865d31): the same code works again once the mesh is restored
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 12865d31
+DEPLOY_TEXT_PROVISION_ARCHIVED = ("{host} didn't create the cell: {why}. {nothing} Once an owner restores the mesh, run "
+                                  "the command again; if the code has expired by then, ask «{definer}» for a new link.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 12865d31
+DEPLOY_TEXT_PROVISION_ARCHIVED_NO_DEFINER = ("{host} didn't create the cell: {why}. {nothing} Once an owner restores the "
+                                             "mesh, run the command again; if the code has expired by then, ask for a "
+                                             "new link.")
+#: 403 provisioning_token_used_up: its own sentence flow, not PROVISION_REFUSED's (cell01 a7c03c11, replacing the
+#: 5d3eba3d reason "the code is already used up", which read against "the code was not used")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+DEPLOY_TEXT_PROVISION_USED_UP = ("{host} didn't create the cell: this setup code was already used. Nothing was changed. "
+                                 "Ask «{definer}» for a new setup code; if an earlier try left a cell «{name}» in the "
+                                 "mesh console ({url}), «{definer}» can remove it there.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+DEPLOY_TEXT_PROVISION_USED_UP_NO_DEFINER = ("{host} didn't create the cell: this setup code was already used. Nothing "
+                                            "was changed. Ask whoever sent you the link for a new setup code; if an "
+                                            "earlier try left a cell «{name}» in the mesh console ({url}), they can "
+                                            "remove it there.")
+#: 409 cell_name_taken: most often the cell an earlier, stopped try created with its setup code (a reserved cell lives
+#: for the code's lifetime and 24 h more); this code was not used (coordinator 9d5ef6ca)
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+DEPLOY_TEXT_PROVISION_NAME_TAKEN = ("{host} didn't create the cell: the mesh already has a cell «{name}», most likely the "
+                                    "one an earlier, stopped try set up with its setup code. {nothing} «{definer}» can "
+                                    "remove that cell in the mesh console ({url}); then run the command again, or ask "
+                                    "«{definer}» for a new setup code with another name.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+DEPLOY_TEXT_PROVISION_NAME_TAKEN_NO_DEFINER = ("{host} didn't create the cell: the mesh already has a cell «{name}», most "
+                                               "likely the one an earlier, stopped try set up with its setup code. "
+                                               "{nothing} Whoever sent you the link can remove that cell in the mesh "
+                                               "console ({url}); then run the command again, or ask them for a new "
+                                               "setup code with another name.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_PROVISION_WHY_STATUS = "it answered HTTP {status}"
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+DEPLOY_TEXT_PROVISION_UNSURE = ("{host} {what} when asked to create the cell «{name}», so the code may be spent and "
+                                "the cell may exist. If the mesh console shows it ({url}), «{definer}» can remove it "
+                                "there. Run the command again; if the code is refused, ask «{definer}» for a new link.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+DEPLOY_TEXT_PROVISION_UNSURE_NO_DEFINER = ("{host} {what} when asked to create the cell «{name}», so the code may be "
+                                           "spent and the cell may exist. If the mesh console shows it ({url}), "
+                                           "whoever sent you the link can remove it there. Run the command again; if "
+                                           "the code is refused, ask for a new link.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+DEPLOY_WHAT_NO_ANSWER = "gave no answer"
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+DEPLOY_WHAT_STATUS = "answered HTTP {status}"
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+DEPLOY_WHAT_NO_CODE = "answered without a cell code a4sx can use"
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+DEPLOY_TEXT_PROVISIONED_LEFT = ("{host} created the cell «{name}», but setting it up stopped before its key arrived "
+                                "({why}), so a4sx can't remove the cell from here, and the code is used up. "
+                                "«{definer}» can remove it in the mesh console ({url}) and send you a new link.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+DEPLOY_TEXT_PROVISIONED_LEFT_NO_DEFINER = ("{host} created the cell «{name}», but setting it up stopped before its key "
+                                           "arrived ({why}), so a4sx can't remove the cell from here, and the code is "
+                                           "used up. Whoever sent you the link can remove it in the mesh console "
+                                           "({url}) and send you a new one.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+DEPLOY_WHY_STOPPED = "stopped with Ctrl-C"
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+DEPLOY_WHY_REDEEM_NO_ANSWER = "no answer came when a4sx asked for it"
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg 5d3eba3d
+DEPLOY_WHY_REDEEM_STATUS = "the server answered HTTP {status} when a4sx asked for it"
+#: (true as said: without --profile the cell runs on the code's own launch profile: #2870's provision binds the token's
+#: profile to the cell, and the cell's model access is minted with its own key from that binding (_cell_model_access);
+#: --profile is only a check, never what the cell uses)
+#: Ctrl-C during the provision AFTER its answer arrived (review of #2967, finding 2): the setup code may be used up and
+#: the cell may exist, so a retry may meet cell_name_taken or used_up; it says where to go (coordinator 9d5ef6ca)
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+DEPLOY_TEXT_PROVISION_INTERRUPTED_ANSWERED = ("Stopped after {host} answered the request to create the cell «{name}», so "
+                                              "the setup code may be used up and the cell may exist. Run the command "
+                                              "again; if the code is refused, ask «{definer}» for a new setup code, and "
+                                              "to remove the cell in the mesh console ({url}) if it shows there.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg a7c03c11
+DEPLOY_TEXT_PROVISION_INTERRUPTED_ANSWERED_NO_DEFINER = ("Stopped after {host} answered the request to create the cell "
+                                                         "«{name}», so the setup code may be used up and the cell may "
+                                                         "exist. Run the command again; if the code is refused, ask "
+                                                         "whoever sent you the link for a new setup code, and to remove "
+                                                         "the cell in the mesh console ({url}) if it shows there.")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_TEXT_PROFILE_UNCHECKED = ("{host} names the code's launch profile only by its name («{profile}»), so a4sx can't "
+                                 "check it against --profile {given}. Run the command without --profile. {nothing}")
 # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg c57be259
 DEPLOY_TEXT_STARTED = ("Installed. The cell «{name}» runs in «{mesh}» now. It starts each time «{account}» signs in to "
                        "Windows, and while «{account}» is signed in it is started again within 5 minutes if it stops "
@@ -79431,7 +80889,7 @@ DEPLOY_TEXT_ALREADY_REDEEMED = ("A cell named «{name}» is already set up on th
 DEPLOY_TEXT_UNDEPLOYED_SIGNIN = (" Its Claude sign-in was deleted here; to end it at Claude as well, revoke it in your "
                                  "Claude account.")
 #: PREVIEW_CHANGED's {what}: each differing field in words (cell01 2a5ace92), joined by ", "
-DEPLOY_PREVIEW_FIELD_WORDS = {"name": "the cell's name", "wait": "who has to let it in", "mesh_id": "the mesh's name", "mesh_name": "the mesh's name", "definer": "who defined it",
+DEPLOY_PREVIEW_FIELD_WORDS = {"name": "the cell's name", "wait": "who has to let it in", "mesh_id": "the mesh", "mesh_name": "the mesh's name", "definer": "who defined it",
                               "preset": "the preset", "consents": "the consents",
                               "instructors": "the cells that may instruct it", "valid_until": "how long the code is valid",
                               "model_access": "the model access", "profile": "the launch profile"}
@@ -79507,8 +80965,11 @@ DEPLOY_TEXT_STOPPED_KEYRING = ("The cell «{name}» stopped: {what} names a key 
 # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg c57be259
 DEPLOY_TEXT_HELP = ("set a cell up on this Windows computer to run without a window while you are signed in (needs a "
                     "one-time code from the mesh page)")
-# tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 61c57c65
-DEPLOY_TEXT_HELP_CODE = "the cell's one-time code, or - to enter it hidden (this command uses it up)"
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_TEXT_HELP_CODE = ("- to read the setup code from the mesh page's setup command, hidden (this command uses it up; "
+                         "it never goes on the command line itself)")
+# tester-approved (cell01, 2026-12-11), verbatim — a4sx msg aaf75212
+DEPLOY_TEXT_HELP_TOKEN_FILE = "read the setup code from this file instead (a file only you can read)"
 # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 61c57c65
 DEPLOY_TEXT_HELP_PRESET = "computer (the only one): the cell can do whatever its Windows account can"
 # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 61c57c65
@@ -79686,7 +81147,8 @@ _DEPLOY_PS_SIGNATURE = _DEPLOY_PS_HEAD + r"""
 try {
   $s = Get-AuthenticodeSignature -LiteralPath $d.path
   @{ok=$true; status=[string]$s.Status; message=[string]$s.StatusMessage;
-    subject=$(if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { '' })} | ConvertTo-Json -Compress
+    subject=$(if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { '' });
+    issuer=$(if ($s.SignerCertificate) { $s.SignerCertificate.Issuer } else { '' })} | ConvertTo-Json -Compress
 } catch { @{ok=$false; error=$_.Exception.Message} | ConvertTo-Json -Compress }
 """
 _DEPLOY_PS_PRECHECK = _DEPLOY_PS_HEAD + r"""
@@ -79746,12 +81208,18 @@ try {
 """
 
 
-def _deploy_claude_signature(path: str) -> tuple[str, str]:
-    """(Authenticode status, signer subject) of `path` (Get-AuthenticodeSignature)."""
+def _deploy_authenticode_signature(path: str) -> tuple[str, str, str]:
+    """(Authenticode status, signer subject, signer issuer) of `path` (Get-AuthenticodeSignature)."""
     got = _deploy_ps(_DEPLOY_PS_SIGNATURE, {"path": path})
     if not got.get("ok"):
-        return "Error", str(got.get("error") or "")
-    return str(got.get("status") or ""), str(got.get("subject") or "")
+        return "Error", str(got.get("error") or ""), ""
+    return str(got.get("status") or ""), str(got.get("subject") or ""), str(got.get("issuer") or "")
+
+
+def _deploy_claude_signature(path: str) -> tuple[str, str]:
+    """(Authenticode status, signer subject) of `path` (Get-AuthenticodeSignature)."""
+    status, subject, _issuer = _deploy_authenticode_signature(path)
+    return status, subject
 
 
 def _deploy_claude_version(path: str) -> tuple | None:
@@ -80067,9 +81535,49 @@ def _deploy_profile_check(a, profile) -> None:
         _deploy_exit(DEPLOY_TEXT_PROFILE_BAD.format(nothing=_deploy_nothing()))
 
 
-def _deploy_signer_ok(status: str, subject: str, signer: str = DEPLOY_CLAUDE_SIGNER) -> bool:
-    """BOTH a valid Authenticode signature AND a signer (CN or O) exactly `signer` (Anthropic, PBC for Claude Code;
-    DEPLOY_GIT_SIGNER for Git for Windows' portable package); any other status is a refusal.
+# Verified Windows Authenticode signer Subject + Issuer pin for Git for Windows' portable package
+# (cell01 68ed4968, #3455-G). L is intentionally not pinned; the SHA-256 pin is the real security boundary.
+_DEPLOY_GIT_WIN_SUBJECT_RDNS = (
+    ("CN", DEPLOY_GIT_SIGNER),
+    ("O", DEPLOY_GIT_SIGNER),
+    ("C", "DE"),
+)
+_DEPLOY_GIT_WIN_ISSUER_RDNS = (
+    ("O", "Microsoft Corporation"),
+    ("C", "US"),
+)
+_DEPLOY_GIT_WIN_ISSUER_CN_RE = re.compile(r"^Microsoft ID Verified CS (EOC|AOC) CA \d{2}\Z", re.ASCII)
+
+
+def _deploy_win_subject_is_git(subject: str, issuer: str) -> bool:
+    """Whether a Windows Authenticode `SignerCertificate` matches Git for Windows' pinned Subject
+    (exact-once CN, O, C; L not pinned) AND pinned Issuer (exact-once O, C, and CN matching
+    Microsoft ID Verified CS EOC/AOC CA NN)."""
+    s_rdns = _cca_target_parse_x500_rdns(subject)
+    i_rdns = _cca_target_parse_x500_rdns(issuer)
+    if not s_rdns or not i_rdns:
+        return False
+    for k_want, v_want in _DEPLOY_GIT_WIN_SUBJECT_RDNS:
+        vals = [v for k, v in s_rdns if k == k_want]
+        if len(vals) != 1 or vals[0] != v_want:
+            return False
+    for k_want, v_want in _DEPLOY_GIT_WIN_ISSUER_RDNS:
+        vals = [v for k, v in i_rdns if k == k_want]
+        if len(vals) != 1 or vals[0] != v_want:
+            return False
+    cn_vals = [v for k, v in i_rdns if k == "CN"]
+    return len(cn_vals) == 1 and bool(_DEPLOY_GIT_WIN_ISSUER_CN_RE.match(cn_vals[0]))
+
+
+def _deploy_signer_ok(status: str, subject: str, signer: str = DEPLOY_CLAUDE_SIGNER, issuer: str = "") -> bool:
+    """BOTH a valid Authenticode signature AND a pinned signer: for Claude Code (`DEPLOY_CLAUDE_SIGNER`), all 5 EV
+    signer RDNs (O, C, SERIALNUMBER, EV jurisdiction state/country) must appear exactly once with exact values
+    (reusing `_cca_target_win_subject_is_anthropic`); for Git for Windows (`DEPLOY_GIT_SIGNER`), Subject must carry
+    exact-once CN, O (`Johannes Schindelin`), C (`DE`) (L not pinned) and Issuer must carry exact-once
+    O (`Microsoft Corporation`), C (`US`), and CN matching `^Microsoft ID Verified CS (EOC|AOC) CA \\d{2}\\Z`; for any
+    other signer, an exact CN or O RDN equal to `signer`; any other status is a refusal. Note: the SHA-256 pin
+    (`DEPLOY_CLAUDE_SHA256` / `DEPLOY_GIT_SHA256`) is the real security boundary; Authenticode signer pinning is
+    defense-in-depth.
 
     `status` is Windows PowerShell's Get-AuthenticodeSignature .Status (_DEPLOY_PS_SIGNATURE, a string). "Valid"
     is set only when WinVerifyTrust(WINTRUST_ACTION_GENERIC_VERIFY_V2) returned NO_ERROR: the signature matches the
@@ -80083,12 +81591,16 @@ def _deploy_signer_ok(status: str, subject: str, signer: str = DEPLOY_CLAUDE_SIG
     "syntactically valid ... does not imply trust"; the code above is what decides, and it maps only WinVerifyTrust's
     success to Valid. Revocation is checked as WinVerifyTrust's Authenticode policy does by default (PowerShell sets
     no revocation flags)."""
-    if status != "Valid":
+    if status != "Valid" or not isinstance(subject, str) or not subject or _has_c0_or_del(subject):
         return False
-    for m in re.finditer(r'(?:^|,\s*)(CN|O)=("([^"]*)"|[^,]*)', subject or ""):
-        if (m.group(3) if m.group(3) is not None else m.group(2)).strip() == signer:
-            return True
-    return False
+    if signer == DEPLOY_CLAUDE_SIGNER:
+        return _cca_target_win_subject_is_anthropic(subject)
+    if signer == DEPLOY_GIT_SIGNER:
+        return _deploy_win_subject_is_git(subject, issuer)
+    rdns = _cca_target_parse_x500_rdns(subject)
+    if not rdns:
+        return False
+    return any(k in ("CN", "O") and v == signer for k, v in rdns)
 
 
 def _deploy_token_view(reply: dict) -> dict:
@@ -80102,6 +81614,10 @@ def _deploy_token_view(reply: dict) -> dict:
         v = src.get(k)
         out[k] = v if isinstance(v, str) and v else None
     p = src.get("profile")
+    # the profile's id, which --profile names, only where the answer gives one (a profile object's "id", or
+    # "profile_id"); §29.2's `profile` is the profile's display name, never compared with an id (contract item 7)
+    pid = p.get("id") if isinstance(p, dict) else src.get("profile_id")
+    out["profile_id"] = pid if isinstance(pid, str) and pid else None
     if isinstance(p, dict):   # a profile object: its name, and whether it runs on a key of this computer's
         n = p.get("name") or p.get("id")
         out["profile"] = n if isinstance(n, str) and n else None
@@ -80204,14 +81720,31 @@ def _deploy_token_check(view: dict, consents: list, profile: str) -> str | None:
     if view.get("consents") is not None and view["consents"] != sorted(set(consents or [])):
         return (f"has the consents «{sh(', '.join(view['consents']), 120)}»|has the consents "
                 f"«{', '.join(sorted(set(consents or [])))}»")
-    if view.get("profile") and profile is not None and view["profile"] != profile:
-        return f"uses the launch profile «{sh(view['profile'])}»|uses the launch profile «{sh(profile)}»"
+    if view.get("profile") and profile is not None:   # --profile is an id: compared with the answer's id only
+        if not view.get("profile_id"):
+            return "unchecked"
+        if view["profile_id"] != profile:
+            return f"uses the launch profile «{sh(view['profile'])}»|uses the launch profile «{sh(profile)}»"
     return None
 
 
-DEPLOY_PREVIEW_FIELDS = ("mesh_name", "definer", "preset", "consents", "valid_until", "profile", "model_access",
-                         "instructors")
+#: what the provision and redeem answers must say as the preview did. Never mesh_name (§29.2 v0.12.12: meshes of
+#: different owners can share a name, so a name decides nothing); the mesh is compared by its id (_deploy_mesh_ids)
+DEPLOY_PREVIEW_FIELDS = ("definer", "preset", "consents", "valid_until", "profile", "model_access", "instructors")
 DEPLOY_INSTRUCTORS_SHOWN = 10
+
+
+def _deploy_preview_check(preview: dict, consents: list, profile, host: str, pdef: str) -> None:
+    """The preview against this command, before anything is spent: a difference exits (TOKEN_DISAGREES_PREVIEW), and so
+    does a --profile that can't be compared by its id (PROFILE_UNCHECKED)."""
+    bad = _deploy_token_check(preview, consents, profile)
+    if bad == "unchecked":
+        _deploy_exit(DEPLOY_TEXT_PROFILE_UNCHECKED.format(host=host, profile=_deploy_shown(preview.get("profile")),
+                                                          given=_deploy_shown(profile), nothing=_deploy_nothing()))
+    if bad and bad != "missing":
+        tok, flags = bad.split("|", 1)
+        _deploy_exit(DEPLOY_TEXT_TOKEN_DISAGREES_PREVIEW.format(token=tok, flags=flags, nothing=_deploy_nothing(),
+                                                                definer=pdef))
 
 
 def _deploy_preview_diff(before: dict, after: dict) -> list:
@@ -80233,18 +81766,41 @@ def _deploy_model_access(*views) -> str:
     return "host-signin"
 
 
+#: a mesh id as the spec defines ids (§1.5: the type prefix and 32 lower-case hex characters; MESH_ID_RE is looser)
+DEPLOY_MESH_ID_RE = re.compile(r"msh_[0-9a-f]{32}")
+
+
+def _deploy_preamble_mesh_id(reply) -> str | None:
+    """The `mesh_id` of an answer's preamble (§29.2, v0.12.12), when it is a mesh id (DEPLOY_MESH_ID_RE); else None."""
+    p = reply.get("preamble") if isinstance(reply, dict) else None
+    mid = p.get("mesh_id") if isinstance(p, dict) else None
+    return mid if isinstance(mid, str) and DEPLOY_MESH_ID_RE.fullmatch(mid) else None
+
+
+def _deploy_mesh_ids(preview_mesh: str | None, prov: dict, reply: dict, key_mesh: str) -> bool:
+    """§29.2 (v0.12.12): every preamble deploy got (the preview's, whose id _deploy_preview required, the provision's,
+    the redeem's when it has one) names the mesh of the key it redeemed by its id, and so does the provision answer
+    itself; False on any difference or a preamble without one. Never by mesh_name."""
+    ids = [preview_mesh, _deploy_preamble_mesh_id(prov), prov.get("mesh_id")]
+    if isinstance(reply.get("preamble"), dict):
+        ids.append(_deploy_preamble_mesh_id(reply))
+    return all(i == key_mesh for i in ids)
+
+
 def _deploy_preview(base: str, code: str) -> dict:
-    """POST /meshes/cells/provision/preview, the code as the Bearer token (never in a URL): the code's preamble
-    {mesh_name, definer, preset, consents, rule, valid_until, profile, model_access} without spending it, as a
-    redeem-shaped answer for _deploy_token_view. Every other answer exits here, before anything is touched: a server
-    without the route (an older one, or the route switched off) can't set a cell up from a code; a 404 of the route
-    itself: the code is unknown, used or expired."""
+    """POST /meshes/cells/provision/preview, the provisioning token as the Bearer token (never in a URL): its preamble
+    {mesh_id, mesh_name, definer, preset, consents, instructors, valid_until, profile, model_access} without spending
+    it (a preamble without mesh_id is refused: §29.2 v0.12.12), as a redeem-shaped answer for _deploy_token_view.
+    Every other answer exits here, before anything is touched: a server without the route (an older one, or the route
+    switched off) can't set a cell up from a code; a 404 of the route itself: the code is unknown, used or expired."""
     hdrs: dict = {}
     st, r = _http("POST", base, DEPLOY_PREVIEW_PATH, token=code, timeout=30, resp_headers=hdrs)
     p = r.get("preamble") if st == 200 and isinstance(r, dict) else None
-    if isinstance(p, dict):   # the preamble as it came, plus what the answer says beside it (review B1)
-        return {**{k: r[k] for k in ("mesh_id", "name", "pending") if k in r}, "preamble": p}
     host = _deploy_host(base)   # the server from the command, never a name the registry gave
+    if isinstance(p, dict):   # the preamble as it came, plus what the answer says beside it (review B1)
+        if _deploy_preamble_mesh_id(r) is None:   # §29.2 v0.12.12: a client MUST refuse a preamble without it
+            _deploy_exit(DEPLOY_TEXT_PREVIEW_NO_MESH_ID.format(host=host, nothing=_deploy_nothing()))
+        return {**{k: r[k] for k in ("mesh_id", "name", "pending") if k in r}, "preamble": p}
     if _mesh_route_missing(st, r):   # no redeem-first fallback (coordinator a4sx msg f77cef10)
         _deploy_exit(DEPLOY_TEXT_PREVIEW_MISSING.format(host=host, nothing=_deploy_nothing()))
     if st == 404:
@@ -81042,9 +82598,9 @@ def _deploy_git_in_the_way(dest: str, top: str) -> "_DeployGitWhy | None":
     return None
 
 
-def _deploy_git_signature(path: str) -> tuple[str, str]:
-    """(Authenticode status, signer subject) of the downloaded Git for Windows package (a seam of its own)."""
-    return _deploy_claude_signature(path)
+def _deploy_git_signature(path: str) -> tuple[str, str, str]:
+    """(Authenticode status, signer subject, signer issuer) of the downloaded Git for Windows package (a seam of its own)."""
+    return _deploy_authenticode_signature(path)
 
 
 def _deploy_git_cmdline(exe: str, d: str) -> str:
@@ -81340,8 +82896,9 @@ def _deploy_unpack_git_checked(exe: str, scratch: str, tmp: str, dest: str, home
         h.update(chunk)
     if h.hexdigest() != DEPLOY_GIT_SHA256:
         return "the package file changed after a4sx checked it"   # tester-approved (cell01, 2026-12-10), verbatim — a4sx msg 60fcb112 (sweep) (a4sx msg e5d37a8d)
-    status, subject = _deploy_git_signature(exe)
-    if not _deploy_signer_ok(status, subject, DEPLOY_GIT_SIGNER):
+    sig = _deploy_git_signature(exe)
+    status, subject, issuer = (sig[0], sig[1], sig[2] if len(sig) > 2 else "")
+    if not _deploy_signer_ok(status, subject, DEPLOY_GIT_SIGNER, issuer=issuer):
         said = status if status != "Valid" else f"signed by {subject or 'nobody'}"
         # tester-approved (cell01, 2026-12-10), verbatim — a4sx msg 60fcb112 (sweep) (a4sx msg e5d37a8d)
         return (f"its package isn't signed as a4sx expects (expected signer: {DEPLOY_GIT_SIGNER}, who signs Git for "
@@ -81457,19 +83014,431 @@ def _deploy_precheck(target: dict) -> None:
                                                                              200)))
 
 
-def _deploy_read_code(v: str) -> str:
-    """The code from argv (masked by _scrub_argv_codes) or `-` (stdin / a hidden prompt, through _mesh_read_cell_code);
-    its format only."""
-    if v == "-":
-        return _mesh_read_cell_code("-")
-    code = _mesh_cell_code_clean(_mesh_cell_code_from_argv(v))
-    if not MESH_CELL_CODE_RE.fullmatch(code) and _looks_like_mesh_invite(code):
-        sys.exit(MESH_TEXT_CELL_CODE_IS_INVITE.format(prog=PROG))
-    if not MESH_CELL_CODE_RE.fullmatch(code):
-        # tester-approved (cell01, 2026-12-10), verbatim — a4sx msg 3d3628cd (punctuation only)
-        sys.exit(f"{PROG}: that isn't a cell code (they start with a4sx_mcc_ and have 22 more characters). "
-                 + DEPLOY_TEXT_NOTHING)
-    return code
+def _deploy_token_source(a) -> None:
+    """Before anything else (no file, no network): the provisioning token comes from stdin (`--code -`) or from
+    --provision-token-file, exactly one of them. Any other --code value is refused: a cell code (a4sx_mcc_…, the old
+    direct path, which no server previews: §29.2 previews a provisioning token only) with its own words; a provisioning
+    token never gets here (main() refused it before parsing, MESH_TEXT_PROVISION_ON_ARGV)."""
+    code, path = getattr(a, "code", None), getattr(a, "provision_token_file", None)
+    if code is not None and code != "-":
+        given = _mesh_cell_code_clean(_mesh_cell_code_from_argv(code))
+        is_cell_code = bool(MESH_CELL_CODE_RE.fullmatch(given))
+        del given
+        if is_cell_code:
+            print(f"{PROG}: " + DEPLOY_TEXT_CELL_CODE_ARGV_NOTE, file=sys.stderr)
+            _deploy_exit(DEPLOY_TEXT_CELL_CODE_REFUSED.format(prog=PROG, nothing=_deploy_nothing()))
+        _deploy_exit(DEPLOY_TEXT_TOKEN_HOW.format(nothing=_deploy_nothing()))
+    if (code is None) == (path is None):
+        _deploy_exit(DEPLOY_TEXT_TOKEN_HOW.format(nothing=_deploy_nothing()))
+
+
+def _deploy_lib_has_base() -> bool:
+    """The stored sign-in (amdx.json, saved by `login`) names a server."""
+    try:   # a regular file only, as _load_lib
+        d = json.loads(_read_regular_text(LIB_FILE, 1 << 20))
+    except (OSError, ValueError):
+        return False
+    b = d.get("base") if isinstance(d, dict) else None
+    return isinstance(b, str) and bool(b.strip())
+
+
+def _deploy_base(a) -> tuple[str, str]:
+    """(host[:port], where it came from) of the server this deploy sets the cell up against, before anything is read
+    or sent (#2982), in the order _mesh_reg_base uses: --base ("arg"), else A4SX_BASE (then AGENT_MDX_BASE) ("env"),
+    both through _norm_base as `mesh pair --base` (its refusals); else the server of the stored sign-in, amdx.json's
+    "base" ("signin"); else DEFAULT_BASE ("default", which the deploy names, _deploy_say_base). The deploy stores the
+    host in cell.json and in the key's sidecar, and every later start of the cell reads it from there
+    (_deploy_proxy_pre: the registry; _mesh_key_base: the mint), whatever starts it and whatever its environment then."""
+    given = (getattr(a, "base", None) or "").strip()
+    if given:
+        return _norm_base(given), "arg"
+    if _env("BASE"):
+        return _norm_base(_env("BASE")), "env"
+    if _deploy_lib_has_base():
+        return _load_lib()["base"], "signin"
+    return _norm_base(DEFAULT_BASE), "default"
+
+
+def _deploy_say_base() -> None:
+    """The default server, named once before the code is read (#2982): nothing set it, so the person sees where the
+    cell goes."""
+    if _DEPLOY_BASE_FROM == "default":
+        base = _mesh_reg_base()
+        print(f"{PROG}: " + DEPLOY_TEXT_BASE_DEFAULT.format(url=f"{_scheme_for(base)}://{base}"), file=sys.stderr)
+
+
+#: where cmd_cell_deploy's server came from (_deploy_base), for _deploy_say_base; None outside a deploy
+_DEPLOY_BASE_FROM: str | None = None
+
+
+def _deploy_wipe(buf) -> None:
+    """Zero a secret's bytearray in place (best effort: the str copies a request needs can't be wiped)."""
+    if isinstance(buf, bytearray):
+        for i in range(len(buf)):
+            buf[i] = 0
+        try:
+            del buf[:]
+        except BufferError:
+            pass
+
+
+def _deploy_token_buf(text: str) -> bytearray:
+    """The provisioning token in `text` (as typed or pasted) as a bytearray the caller wipes; only its format is
+    checked. A cell code or anything else is refused (nothing was sent)."""
+    tok = _mesh_cell_code_clean(text)
+    ok, cell = bool(MESH_PROVISION_TOKEN_RE.fullmatch(tok)), bool(MESH_CELL_CODE_RE.fullmatch(tok))
+    empty = not tok
+    buf = bytearray(tok.encode("ascii")) if ok else None
+    del tok, text
+    if buf is not None:
+        return buf
+    if empty:   # #2982 C3: nothing came in (an empty pipe, a blank line, a prompt answered with Enter)
+        _deploy_exit(DEPLOY_TEXT_TOKEN_EMPTY.format(nothing=_deploy_nothing()))
+    if cell:
+        _deploy_exit(DEPLOY_TEXT_CELL_CODE_REFUSED.format(prog=PROG, nothing=_deploy_nothing()))
+    _deploy_exit(DEPLOY_TEXT_NOT_A_TOKEN.format(nothing=_deploy_nothing()))
+
+
+def _deploy_read_token(a) -> bytearray:
+    """The provisioning token, read once, as a bytearray the caller wipes: from stdin (`--code -`: a hidden prompt on a
+    terminal, else one line of a pipe, as the setup command pipes it) or from the file of --provision-token-file (the
+    checks of _read_provision_token: a regular file of this account with one name, readable by nobody else (POSIX),
+    a symbolic link refused). Never from a command line, the environment or a log."""
+    path = getattr(a, "provision_token_file", None)
+    if path is not None:
+        return _deploy_token_buf(_read_provision_token(os.path.expanduser(path), cwd_check=False, follow=False,
+                                                      deploy=True))
+    if _deploy_stdin_tty():
+        return _deploy_token_buf(_mesh_read_secret_stdin(DEPLOY_TEXT_TOKEN_PROMPT, 1024))
+    text = _deploy_read_piped(1024)
+    _deploy_stdin_reattach()   # #2982 C1: the questions and the sign-in after it need the console again
+    return _deploy_token_buf(text)
+
+
+def _deploy_stdin_tty() -> bool:
+    """A terminal on stdin."""
+    try:
+        return bool(sys.stdin.isatty())
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+#: what a piped stdin may start with (#2982 C2): a UTF-8 byte-order mark (dropped), UTF-16's (refused)
+_DEPLOY_UTF8_BOM, _DEPLOY_UTF16_BOMS = b"\xef\xbb\xbf", (b"\xff\xfe", b"\xfe\xff")
+
+
+def _deploy_read_piped(size: int) -> str:
+    """The setup code from a piped stdin (the page's setup command: `... | a4sx cell deploy --code -`), read as bytes
+    (#2982 C2): Windows would decode a pipe in the ANSI code page, so a UTF-8 byte-order mark (Windows PowerShell may
+    send one) became three letters. One bounded line, past at most MESH_CELL_CODE_READS - 1 blank ones; a leading
+    EF BB BF is dropped, UTF-16 (FF FE, FE FF) is refused; decoded as ASCII (anything else can't be a code: the format
+    check refuses it). A stdin without bytes (a test's or an embedder's text stream): one text line, as before."""
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is None:
+        return _mesh_read_secret_stdin(DEPLOY_TEXT_TOKEN_PROMPT, size)
+    raw = b""
+    try:
+        for i in range(MESH_CELL_CODE_READS):
+            raw = buf.readline(size)
+            if i == 0:
+                if raw.startswith(_DEPLOY_UTF16_BOMS):
+                    del raw
+                    _deploy_exit(DEPLOY_TEXT_TOKEN_UTF16.format(nothing=_deploy_nothing()))
+                raw = raw.removeprefix(_DEPLOY_UTF8_BOM)
+            if raw.strip() or not raw:   # something, or the end of the pipe
+                break
+    except KeyboardInterrupt:
+        sys.exit("\ncancelled; nothing was sent")
+    return raw.decode("ascii", "replace")
+
+
+def _deploy_stdin_reattach() -> bool:
+    """After the setup code came from a pipe (#2982 C1): stdin is this console again, so what deploy asks after it
+    (installing Git, the Claude sign-in in its pseudo-console) can be answered, as when the code was
+    typed. Windows: CONIN$ onto fd 0, the process's standard input handle set to it (the pseudo-console reads
+    GetStdHandle), a fresh sys.stdin; POSIX: /dev/tty likewise. Never inside an a4sx harness (an agent never answers
+    for the person), never when sys.stdin isn't this process's fd 0. False: no console, so deploy stays
+    non-interactive, as before."""
+    if _in_a4sx_harness():
+        return False
+    try:
+        if sys.stdin.fileno() != 0:
+            return False
+    except (AttributeError, ValueError, OSError):
+        return False
+    win = pf_win()
+    try:
+        fd = os.open("CONIN$" if win else "/dev/tty", os.O_RDWR | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return False
+    try:
+        if not os.isatty(fd):
+            return False
+        os.dup2(fd, 0)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    if win:
+        _deploy_set_std_input()
+    sys.stdin = _deploy_fresh_stdin(win)
+    return True
+
+
+def _deploy_set_std_input() -> bool:
+    """Windows: the process's STD_INPUT_HANDLE is fd 0's handle (SetStdHandle)."""
+    try:
+        import ctypes
+        import msvcrt
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.SetStdHandle.restype, k32.SetStdHandle.argtypes = ctypes.c_int, [ctypes.c_uint32, ctypes.c_void_p]
+        return bool(k32.SetStdHandle(0xFFFFFFF6, msvcrt.get_osfhandle(0)))   # STD_INPUT_HANDLE: (DWORD)-10
+    except (ImportError, OSError, AttributeError, ValueError):
+        return False
+
+
+def _deploy_fresh_stdin(win: bool):
+    """A new sys.stdin on fd 0 (the console now); fd 0 stays open when it is dropped. Windows' console is read as
+    UTF-8 (Python's console reader)."""
+    return open(0, "r", closefd=False, encoding="utf-8" if win else None)
+
+
+def _deploy_console_url(base: str) -> str:
+    return f"{_scheme_for(base)}://{base}{MESH_CONSOLE_CELLS}"
+
+
+def _deploy_provision_unsure_text(base: str, name: str, definer: str | None, what: str) -> str:
+    d = _deploy_shown(definer) if isinstance(definer, str) and definer.strip() else ""
+    f = {"host": _deploy_host(base), "what": what, "name": _deploy_shown(name), "url": _deploy_console_url(base)}
+    return (DEPLOY_TEXT_PROVISION_UNSURE.format(definer=d, **f) if d else
+            DEPLOY_TEXT_PROVISION_UNSURE_NO_DEFINER.format(**f))
+
+
+def _deploy_provisioned_left_text(base: str, name: str, definer: str | None, why: str) -> str:
+    """PROVISIONED_LEFT: the cell was created (its cell code is live, or was spent without its key reaching us), but
+    no key of it is held here, so nothing can revoke it from here: it is reported, for the console."""
+    d = _deploy_shown(definer) if isinstance(definer, str) and definer.strip() else ""
+    f = {"host": _deploy_host(base), "name": _deploy_shown(name), "url": _deploy_console_url(base),
+         "why": why or DEPLOY_WHY_STOPPED}
+    return (DEPLOY_TEXT_PROVISIONED_LEFT.format(definer=d, **f) if d else
+            DEPLOY_TEXT_PROVISIONED_LEFT_NO_DEFINER.format(**f))
+
+
+def _deploy_provision_interrupted_text(base: str, name: str, preview: dict, seen: dict) -> str:
+    """The line for a Ctrl-C during the provision: once its answer arrived (`seen["headers"]`, filled by _http when it
+    does), PROVISION_INTERRUPTED_ANSWERED (the cell may exist); before, REDEEM_INTERRUPTED (approved)."""
+    if not (seen or {}).get("headers"):
+        return _deploy_redeem_interrupted_text(preview)
+    raw = (preview or {}).get("definer")
+    d = _deploy_shown(raw) if isinstance(raw, str) and raw.strip() else ""
+    f = {"host": _deploy_host(base), "name": _deploy_shown(name), "url": _deploy_console_url(base)}
+    return (DEPLOY_TEXT_PROVISION_INTERRUPTED_ANSWERED.format(definer=d, **f) if d else
+            DEPLOY_TEXT_PROVISION_INTERRUPTED_ANSWERED_NO_DEFINER.format(**f))
+
+
+def _deploy_provision(base: str, token: str, mesh_id: str, name: str, definer: str | None,
+                      seen: dict | None = None, preset: bool = False) -> dict:
+    """§29.2: POST /meshes/cells/provision {mesh: <the preview's mesh id>, name} with the provisioning token as the
+    Bearer token (never in a URL or a body): the step that SPENDS the token. Sent once, never retried. Called right
+    after _deploy_preview, BEFORE runtime/Git/Claude downloads and the Claude sign-in (DECISION #2967-T = (A)), so
+    the 15-minute post-reveal setup-code window is consumed immediately and a bad name fails fast; the returned
+    reserved cell code (a4sx_mcc_…, 60-minute TTL) is persisted privately and redeemed after local setup finishes
+    (cell01 77e3b9a9). Returns the 201 answer when it carries a usable cell code. Else exits: on preset tokens
+    (`preset=True`), request-caused 4xx refusals in DEPLOY_PRESET_INVALIDATING_CODES invalidate the setup code on
+    first attempt (#3453 / v0.12.31 §29.2), so cell_name_taken exits with DEPLOY_TEXT_PRESET_PROVISION_NAME_TAKEN and
+    other request-caused 4xx codes exit with DEPLOY_TEXT_PRESET_PROVISION_REFUSED; non-preset tokens, 429
+    rate-limits, and server-state 4xx refusals spend nothing and keep the existing PROVISION_REFUSED /
+    PROVISION_NAME_TAKEN texts ("the code was not used"). No answer, a 5xx or a 2xx without a usable cell code may
+    have spent it and created the cell (PROVISION_UNSURE). Not _mesh_cell_provision (launch's): that one reads its
+    token from a file itself and has no deploy texts. `seen["headers"]`: the answer's headers, as soon as it arrived
+    (a Ctrl-C after that: _deploy_provision_interrupted_text)."""
+    hdrs: dict = seen.setdefault("headers", {}) if seen is not None else {}
+    st, r = _http("POST", base, MESH_PROVISION_PATH, token=token, body={"mesh": mesh_id, "name": name}, timeout=30,
+                  resp_headers=hdrs)
+    if st == 201 and isinstance(r, dict) and isinstance(r.get("code"), str) and MESH_CELL_CODE_RE.fullmatch(r["code"]):
+        return r
+    host = _deploy_host(base)
+    # no answer (a timeout after the request was sent), a 5xx, or a 2xx/3xx that isn't a usable 201 (the cell may have
+    # been created) is "may be spent". On 4xx: non-preset tokens, 429s, and issuer/server-side refusals spend nothing;
+    # preset tokens invalidated by request-caused 4xx (DEPLOY_PRESET_INVALIDATING_CODES, #3453) use texts-2967-r1.
+    if not 400 <= st < 500:
+        what = (DEPLOY_WHAT_NO_ANSWER if st == 0 else DEPLOY_WHAT_NO_CODE if 200 <= st < 300 else
+                DEPLOY_WHAT_STATUS.format(status=st))
+        _deploy_exit(_deploy_provision_unsure_text(base, name, definer, what))
+    if _mesh_route_missing(st, r):
+        _deploy_exit(DEPLOY_TEXT_PREVIEW_MISSING.format(host=host, nothing=_deploy_nothing()))
+    if st == 429:
+        wait = _retry_after_s(hdrs.get("retry-after"))
+        if wait:
+            _deploy_exit(DEPLOY_TEXT_PREVIEW_BUSY.format(host=host, seconds=int(wait), nothing=_deploy_nothing()))
+        _deploy_exit(DEPLOY_TEXT_PREVIEW_BUSY_NO_TIME.format(host=host, nothing=_deploy_nothing()))
+    code = _server_error(r)[0]
+    err = r.get("error") if isinstance(r, dict) else None
+    details = err.get("details") if isinstance(err, dict) and isinstance(err.get("details"), dict) else {}
+    why = DEPLOY_PROVISION_WHY.get(code)
+    d = _deploy_shown(definer) if isinstance(definer, str) and definer.strip() else ""
+    if code == "cell_name_taken":
+        if preset:
+            _deploy_exit(DEPLOY_TEXT_PRESET_PROVISION_NAME_TAKEN)
+        f = {"host": host, "name": _deploy_shown(name), "nothing": _deploy_nothing(), "url": _deploy_console_url(base)}
+        _deploy_exit(DEPLOY_TEXT_PROVISION_NAME_TAKEN.format(definer=d, **f) if d else
+                     DEPLOY_TEXT_PROVISION_NAME_TAKEN_NO_DEFINER.format(**f))
+    if code == "provisioning_token_used_up":
+        if preset:
+            _deploy_exit(DEPLOY_TEXT_RESUME_UNFINISHED_MISSING)
+        f = {"host": host, "name": _deploy_shown(name), "url": _deploy_console_url(base)}
+        _deploy_exit(DEPLOY_TEXT_PROVISION_USED_UP.format(definer=d, **f) if d else
+                     DEPLOY_TEXT_PROVISION_USED_UP_NO_DEFINER.format(**f))
+    why = (why.format(prefix=_deploy_shown(details.get("prefix") or "?"), name=_deploy_shown(name)) if why else
+           DEPLOY_PROVISION_WHY_STATUS.format(status=st))
+    if code == "mesh_archived":
+        _deploy_exit(DEPLOY_TEXT_PROVISION_ARCHIVED.format(host=host, why=why, nothing=_deploy_nothing(), definer=d)
+                     if d else DEPLOY_TEXT_PROVISION_ARCHIVED_NO_DEFINER.format(host=host, why=why,
+                                                                                 nothing=_deploy_nothing()))
+    if preset and code in DEPLOY_PRESET_INVALIDATING_CODES:
+        _deploy_exit(DEPLOY_TEXT_PROVISION_REFUSED.format(host=host, why=why,
+                                                          nothing=DEPLOY_TEXT_PRESET_PROVISION_REFUSED))
+    if code in DEPLOY_PROVISION_ASK:
+        _deploy_exit(DEPLOY_TEXT_PROVISION_REFUSED_ASK.format(host=host, why=why, nothing=_deploy_nothing(), definer=d)
+                     if d else DEPLOY_TEXT_PROVISION_REFUSED_ASK_NO_DEFINER.format(host=host, why=why,
+                                                                                    nothing=_deploy_nothing()))
+    _deploy_exit(DEPLOY_TEXT_PROVISION_REFUSED.format(host=host, why=why, nothing=_deploy_nothing()))
+
+
+def _deploy_pending_dir(target: dict | None = None) -> str:
+    """Private directory holding resumable pending cell codes (0700 on POSIX, owner-only DACL on Windows)."""
+    return os.path.join(_deploy_local_root(target), "a4sx", "deploy-pending")
+
+
+def _deploy_pending_path(target: dict | None, name: str) -> str:
+    if not (isinstance(name, str) and MESH_CELL_NAME_RE.fullmatch(name)):
+        raise ConfigError(f"invalid cell name for pending setup: {name!r}")
+    return os.path.join(_deploy_pending_dir(target), f"{name}.json")
+
+
+def _deploy_pending_expires_at(prov: dict) -> float:
+    """Expiry epoch for a provisioned cell code, from the server's expires_at / code_expires_at or a 60 min fallback."""
+    import math
+    for key in ("code_expires_at", "expires_at"):
+        val = prov.get(key)
+        if not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val) and val > 0:
+            return float(val)
+        if isinstance(val, str) and val.strip():
+            try:
+                from datetime import datetime
+                return datetime.fromisoformat(val.strip().replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                pass
+    return time.time() + 3600
+
+
+def _deploy_pending_save(target: dict | None, base: str, name: str, preview: dict, prov_no_code: dict,
+                         cell_code: str, tok_sha256: str) -> str:
+    """Persist the provisioned cell code privately (0600 in 0700 dir / owner-only DACL, rejecting symlinks) so a
+    post-provision local failure (download/stage/sign-in) can resume on the next run (cell01 77e3b9a9)."""
+    d = _deploy_pending_dir(target)
+    pf_makedirs_private(d)
+    if not _deploy_chain_real(d):
+        raise ConfigError(f"{d} is a link or not a folder")
+    if not pf_owned_private(d, mask=0o077):
+        raise ConfigError(f"{d} can be accessed by another account")
+    path = _deploy_pending_path(target, name)
+    if os.path.islink(path):
+        raise ConfigError(f"{path} is a symlink")
+    doc = {
+        "v": 1,
+        "cell_code": cell_code,
+        "mesh": preview["mesh_id"],
+        "name": name,
+        "base": base,
+        "expires_at": _deploy_pending_expires_at(prov_no_code),
+        "preview": preview,
+        "prov": prov_no_code,
+        "token_sha256": tok_sha256,
+    }
+    _ipc_write_private(path, json.dumps(doc) + "\n")
+    return path
+
+
+def _deploy_pending_delete(target: dict | None, name: str) -> None:
+    """Delete any stored pending cell code for `name` (after a successful redeem or on expiry)."""
+    path = _deploy_pending_path(target, name)
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    try:
+        os.rmdir(_deploy_pending_dir(target))
+    except OSError:
+        pass
+
+
+def _deploy_pending_load(target: dict | None, base: str, name: str, tok_sha256: str) -> tuple[dict | None, bool]:
+    """Load an unexpired pending cell code for `(base, name, tok_sha256)`. Rejects symlinks and non-private files/dirs.
+    Returns `(record, False)` if usable, `(None, True)` if a matching record existed but was expired (and deleted it),
+    or `(None, False)` otherwise."""
+    import hmac
+    import math
+    path = _deploy_pending_path(target, name)
+    if not os.path.lexists(path):
+        return None, False
+    parent = os.path.dirname(path)
+    if os.path.islink(path) or not _deploy_chain_real(parent) or not pf_owned_private(parent, mask=0o077):
+        return None, False
+    try:
+        fd = pf_open_regular(path, os.O_RDONLY, 0)
+    except OSError:
+        return None, False
+    try:
+        st = os.fstat(fd)
+        if not pf_owned_private(path, st, mask=0o077) or st.st_size > 65536:
+            return None, False
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            raw = f.read(65537)
+    except OSError:
+        return None, False
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    try:
+        rec = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None, False
+    if not isinstance(rec, dict):
+        return None, False
+    stored_sha = rec.get("token_sha256")
+    same_req = (rec.get("base") == base and rec.get("name") == name
+                and isinstance(stored_sha, str) and hmac.compare_digest(stored_sha, tok_sha256))
+    exp = rec.get("expires_at")
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or not math.isfinite(exp) or time.time() >= float(exp):
+        _deploy_pending_delete(target, name)
+        return None, same_req
+    if not same_req:
+        return None, False
+    if not (isinstance(rec.get("mesh"), str) and MESH_ID_RE.fullmatch(rec["mesh"])
+            and isinstance(rec.get("cell_code"), str) and MESH_CELL_CODE_RE.fullmatch(rec["cell_code"])
+            and isinstance(rec.get("preview"), dict) and rec["preview"].get("mesh_id") == rec["mesh"]
+            and isinstance(rec.get("prov"), dict)):
+        return None, False
+    return rec, False
+
+
+def _deploy_redeem_why(base: str, e: BaseException, seen: dict) -> str:
+    """PROVISIONED_LEFT's {why} when the redeem of the provisioned cell code ended without a key: Ctrl-C, no answer,
+    or the HTTP status the redeem answered (`seen`, from _mesh_cell_redeem). Never the redeem's own refusal text,
+    which speaks of a cell code the person never saw."""
+    if isinstance(e, KeyboardInterrupt):
+        return DEPLOY_WHY_STOPPED
+    st = seen.get("status")
+    if st == 0:
+        return DEPLOY_WHY_REDEEM_NO_ANSWER
+    if isinstance(st, int):
+        return DEPLOY_WHY_REDEEM_STATUS.format(status=st)
+    return DEPLOY_WHY_REDEEM_NO_ANSWER if isinstance(e, SystemExit) else _deploy_why(e, 120)
 
 
 def _deploy_cli_source() -> str:
@@ -82899,19 +84868,35 @@ def _deploy_new_credential_what(names: list) -> str:
 
 def cmd_cell_deploy(a) -> int:
     """`cell deploy` (_deploy_run); the run-scoped _deploy_git_installed_in_this_run is cleared before and after."""
-    global _deploy_git_installed_in_this_run
+    global _deploy_git_installed_in_this_run, _MESH_BASE_ARG, _DEPLOY_BASE_FROM
     _deploy_not_elevated()
     _deploy_git_installed_in_this_run = None
+    # #2982: one server for the whole run (the preview, provision, redeem, the key's sidecar and cell.json), checked
+    # before anything is read or sent
+    host, src = _deploy_base(a)
+    prev = _MESH_BASE_ARG, _DEPLOY_BASE_FROM
+    _MESH_BASE_ARG, _DEPLOY_BASE_FROM = host, src
     try:
         return _deploy_run(a)
     finally:
         _deploy_git_installed_in_this_run = None
+        _MESH_BASE_ARG, _DEPLOY_BASE_FROM = prev
 
 
 def _deploy_run(a) -> int:
     """`cell deploy`: the fixed order (see the block comment). Nothing reaches the server before the preview (a read
-    that spends nothing) and the redeem; everything after the redeem is undone, its key revoked, on any failure or
-    interrupt (review B2/7). cmd_cell_deploy has refused an elevated session already."""
+    that spends nothing) and the provision (§29.2: it spends the provisioning token); its reserved cell code is stored
+    privately until local setup finishes and redeemed at once. The token is held in a bytearray, wiped on the way out.
+    cmd_cell_deploy has refused an elevated session already."""
+    held: list = []   # the provisioning token's bytearray once it is read: wiped whatever happens
+    try:
+        return _deploy_run_body(a, held)
+    finally:
+        for b in held:
+            _deploy_wipe(b)
+
+
+def _deploy_run_body(a, held: list) -> int:
     if not _deploy_is_windows():   # review 8: before the code ever leaves this computer
         _deploy_exit(DEPLOY_TEXT_NOT_WINDOWS.format(nothing=_deploy_nothing()))
     arch = _deploy_machine()
@@ -82924,8 +84909,7 @@ def _deploy_run(a) -> int:
     _deploy_preset(a.preset)
     _deploy_consent_check(a.consent)
     _deploy_profile_check(a, a.profile)
-    inline = a.code != "-"
-    code = _deploy_read_code(a.code) if inline else None   # on the command line: its format, before anything else
+    _deploy_token_source(a)   # stdin or the token file, before anything else; never a value on the command line
     target = _deploy_target(a)
     if os.path.lexists(_deploy_cell_dir(target, name_given)):   # a local clash must not cost the code (2a5ace92)
         _deploy_exit(DEPLOY_TEXT_ALREADY.format(name=name_given, account=_deploy_shown(target["account"], 104),
@@ -82939,12 +84923,30 @@ def _deploy_run(a) -> int:
         _deploy_exit(DEPLOY_TEXT_KEYRING.format(nothing=_deploy_nothing()))
     # found before any network call (ab44f004, 3233589e); said in the preamble, between CAN and LESS (95619fdf)
     kept = _deploy_kept_credentials(cfg, target["account"])
-    base = _mesh_reg_base()
+    base = _mesh_reg_base()   # cmd_cell_deploy's server (_deploy_base)
     host = _deploy_host(base)
-    if code is None:   # the code is read now: the preview needs it
-        code = _deploy_read_code("-")
+    _deploy_say_base()
+    tok = _deploy_read_token(a)   # the provisioning token is read now: the preview needs it
+    held.append(tok)
+    tok_sha = hashlib.sha256(bytes(tok)).hexdigest()
+    pending, pending_expired = _deploy_pending_load(target, base, name_given, tok_sha)
+    if pending is not None:
+        _deploy_wipe(tok)
+        preview = pending["preview"]
+        pdef = _deploy_shown(preview.get("definer") or DEPLOY_TEXT_DEFINER_UNKNOWN)
+        _deploy_preview_check(preview, a.consent, a.profile, host, pdef)
+        print(_deploy_preamble(target, preview, base, kept), file=sys.stderr)
+        if _deploy_model_access(preview) == "profile":
+            _deploy_say_profile_a(preview, a.profile)
+        return _deploy_from_signin(a, target, base, host, preview, tok, name_given, pending=pending)
     # the preview, or an exit: nothing below runs (no download, no task, no file) against a server without it
-    preview = _deploy_token_view(_deploy_preview(base, code))
+    try:
+        raw_preview = _deploy_preview(base, tok.decode("ascii"))
+    except SystemExit as e:
+        if pending_expired and isinstance(e.code, str) and "doesn't know that code" in e.code:
+            _deploy_exit(DEPLOY_TEXT_RESUME_UNFINISHED_MISSING)
+        raise
+    preview = _deploy_token_view(raw_preview)
     pdef = _deploy_shown(preview.get("definer") or DEPLOY_TEXT_DEFINER_UNKNOWN)
     if preview.get("instructors") is None:   # cell01 b6b1a3d6: an old server; [] is fine
         _deploy_exit(DEPLOY_TEXT_INSTRUCTORS_MISSING.format(host=host, nothing=_deploy_nothing()))
@@ -82956,39 +84958,11 @@ def _deploy_run(a) -> int:
                                                             definer=pdef, nothing=_deploy_nothing()))
     if preview.get("model_access") == "unknown":
         _deploy_exit(DEPLOY_TEXT_MODEL_ACCESS_UNKNOWN.format(definer=pdef, nothing=_deploy_nothing()))
-    bad = _deploy_token_check(preview, a.consent, a.profile)
-    if bad and bad != "missing":
-        tok, flags = bad.split("|", 1)
-        _deploy_exit(DEPLOY_TEXT_TOKEN_DISAGREES_PREVIEW.format(token=tok, flags=flags, nothing=_deploy_nothing(),
-                                                                definer=pdef))
+    _deploy_preview_check(preview, a.consent, a.profile, host, pdef)
     print(_deploy_preamble(target, preview, base, kept), file=sys.stderr)
     if _deploy_model_access(preview) == "profile":
         _deploy_say_profile_a(preview, a.profile)
-    rt = _deploy_check_runtime(target)                   # 1
-    bash = _deploy_check_git(target, bool(getattr(a, "install_git", False)))   # None: to install (asked or switch)
-    _deploy_precheck(target)                             # 2: can the task be created here? (before any install, review 5)
-    if bash is None:   # Git for Windows, after the pre-check like every install, still before the redeem
-        bash = _deploy_get_git(target)
-    # the folders this run makes from here on, so a failure leaves none of them (a4sx msg 3c45244e point 3): the staged
-    # Claude Code copy below already makes <state>\\a4sx\\deploy when it is missing
-    new_dirs = _deploy_dirs_missing(_deploy_cell_dir(target, name_given))[:-1]
-    try:   # 3: Claude Code at the pin (a4sx downloads exactly that build when the account has no copy of it)
-        claude_src = _deploy_check_claude(target, preview.get("definer"))
-    except BaseException:   # a refusal here leaves no folder this run made either (cell01 1abe0e54)
-        _deploy_remove_new_dirs({"new_dirs": new_dirs})
-        raise
-    claude = claude_src["path"]
-    state = {"key": None, "d": None, "inst": None, "done": False, "undone": False,
-             "new_dirs": new_dirs, "state_new": False}   # _deploy_undo removes only the empty ones
-    try:
-        _deploy_stage(target, name_given, rt, claude_src, state)   # 4: everything that needs no key, before the redeem
-        return _deploy_from_signin(a, target, base, host, preview, code, inline, name_given, rt, claude_src, claude,
-                                   bash, state)
-    finally:   # the held staged copy, the held download, and their folders never stay
-        _deploy_claude_release(claude_src)
-        if not state["done"]:   # a failure before the redeem: what was staged goes, the code stays unused
-            _deploy_undo(state, rt)
-            _deploy_remove_new_dirs(state)   # again, now that the staged copy's folder is gone too
+    return _deploy_from_signin(a, target, base, host, preview, tok, name_given, tok_sha=tok_sha)
 
 
 def _deploy_dirs_missing(path: str) -> list:
@@ -83101,42 +85075,169 @@ def _deploy_remove_new_dirs(state: dict) -> None:
             pass
 
 
-def _deploy_from_signin(a, target, base, host, preview, code, inline, name_given, rt, claude_src, claude, bash,
-                        state) -> int:
-    """cmd_cell_deploy from the sign-in on (3b, 4…); the cell's folder was made by _deploy_stage."""
-    pre = None
-    if _deploy_model_access(preview) == "host-signin":   # 3b: the sign-in, before the redeem
-        pre = state["d"]   # into the cell's own folder, made (empty, private) by _deploy_stage
-        why = []
-        ok = _deploy_signin(pre, {"name": "", "account": target["account"], "claude": claude}, say=False, why=why)
-        if not ok:
-            definer = _deploy_shown(preview.get("definer") or DEPLOY_TEXT_DEFINER_UNKNOWN)
-            bad = _deploy_signin_unreadable(why)
-            # tester-approved (cell01, 2026-12-10), verbatim — a4sx msg 435d1123 (Git stays, before the report)
-            if bad:
-                _deploy_exit(_deploy_git_stays_text(DEPLOY_TEXT_SIGNIN_UNREADABLE_C.format(definer=definer, **bad)))
-            _deploy_exit(_deploy_with_nothing(DEPLOY_TEXT_SIGNIN_C.format(definer=definer)))
-    import socket as _so                                 # 4: redeem
+def _deploy_redeem_interrupted_text(preview: dict | None) -> str:
+    """Honest one-line notice when Ctrl-C interrupts the registry redeem call itself (the server may already have
+    spent the code before its answer arrived)."""
+    raw = (preview or {}).get("definer")
+    d = _deploy_shown(raw) if isinstance(raw, str) and raw.strip() else ""
+    return (DEPLOY_TEXT_REDEEM_INTERRUPTED.format(definer=d) if d else
+            DEPLOY_TEXT_REDEEM_INTERRUPTED_NO_DEFINER)
+
+
+def _deploy_win_local_setup(a, target, preview, name_given, state, rt_out, mcc):
+    """Windows local setup (runtime, Git, precheck, Claude, staging, sign-in), run AFTER provision and BEFORE redeem
+    (cell01 77e3b9a9 / e125a162). Returns (rt, claude_src, claude, bash, pre); on failure or Ctrl-C cleans up local
+    files, KEEPS the pending cell code, and exits with DEPLOY_TEXT_RESUME_STOPPED using the fixed texts-2967-r3
+    reason set (never substring-stripping other texts)."""
+    claude_src = None
+    reason = DEPLOY_TEXT_RESUME_REASON_RUNTIME
+    try:
+        rt = _deploy_check_runtime(target)
+        rt_out.update(rt)
+        reason = DEPLOY_TEXT_RESUME_REASON_GIT
+        bash = _deploy_check_git(target, bool(getattr(a, "install_git", False)))
+        reason = DEPLOY_TEXT_RESUME_REASON_TASK
+        _deploy_precheck(target)
+        if bash is None:
+            reason = DEPLOY_TEXT_RESUME_REASON_GIT
+            bash = _deploy_get_git(target)
+        state["new_dirs"] = _deploy_dirs_missing(_deploy_cell_dir(target, name_given))[:-1]
+        reason = DEPLOY_TEXT_RESUME_REASON_CLAUDE
+        claude_src = _deploy_check_claude(target, preview.get("definer"))
+        claude = claude_src["path"]
+        reason = DEPLOY_TEXT_RESUME_REASON_STAGE
+        _deploy_stage(target, name_given, rt, claude_src, state)
+        pre = None
+        if _deploy_model_access(preview) == "host-signin":
+            reason = DEPLOY_TEXT_RESUME_REASON_SIGNIN
+            pre = state["d"]
+            why = []
+            ok = _deploy_signin(pre, {"name": "", "account": target["account"], "claude": claude}, say=False, why=why)
+            if not ok:
+                definer = _deploy_shown(preview.get("definer") or DEPLOY_TEXT_DEFINER_UNKNOWN)
+                bad = _deploy_signin_unreadable(why)
+                if bad:
+                    _deploy_exit(_deploy_git_stays_text(DEPLOY_TEXT_SIGNIN_UNREADABLE_C.format(definer=definer, **bad)))
+                _deploy_exit(_deploy_with_nothing(DEPLOY_TEXT_SIGNIN_C.format(definer=definer)))
+        return rt, claude_src, claude, bash, pre
+    except BaseException as local_exc:
+        _deploy_wipe(mcc)
+        if claude_src is not None:
+            _deploy_claude_release(claude_src)
+        _deploy_undo(state, rt_out)
+        _deploy_remove_new_dirs(state)
+        if isinstance(local_exc, KeyboardInterrupt):
+            r = DEPLOY_WHY_STOPPED
+        elif isinstance(local_exc, SystemExit):
+            r = reason
+        else:
+            r = DEPLOY_TEXT_RESUME_REASON_UNEXPECTED.format(code=type(local_exc).__name__)
+        msg = DEPLOY_TEXT_RESUME_STOPPED.format(reason=r, name=_deploy_shown(name_given))
+        if isinstance(local_exc, KeyboardInterrupt):
+            print(msg, file=sys.stderr)
+            raise SystemExit(130) from None
+        raise SystemExit(_deploy_git_stays(msg)) from None
+
+
+def _deploy_from_signin(a, target, base, host, preview, tok, name_given, *,
+                        pending: dict | None = None, tok_sha: str = "") -> int:
+    """cmd_cell_deploy from the provision on (DECISION #3453-T = (A) + cell01 77e3b9a9 resumable pending cell code):
+    1. Right after preview (unless resuming from an unexpired pending record), provision spends `tok`, stores the
+       returned `a4sx_mcc_` cell code privately (0600/0700 / owner-only DACL), and wipes `tok`.
+    2. Run runtime/Git/precheck/Claude downloads, staging, and sign-in. Any local failure or Ctrl-C here cleans up
+       local staged files, KEEPS the pending cell code on disk, and exits with DEPLOY_TEXT_RESUME_STOPPED so re-running
+       the same command resumes without hitting cell_name_taken.
+    3. Redeem the pending cell code, delete the pending file immediately on success, and finish storing the key, files,
+       and task (revoking the key on any failure after redeem, or reporting PROVISIONED_LEFT if redeem itself fails)."""
+    import socket as _so
+    state = {"key": None, "d": None, "inst": None, "done": False, "undone": False,
+             "new_dirs": [], "state_new": False}   # _deploy_undo removes only the empty ones
+    rt: dict = {}
+    claude_src = None
     try:   # every refusal or failure from here on, the registry's own included, says once that Git stays
-        # §19.4's body ({code, label}) only: --name is checked against the answer's name, never sent (protocol first)
-        reply = _mesh_cell_redeem(base, code, _mesh_code_label(_so.gethostname(), "deployed cell key"))
-        del code
-        if inline:
-            print(f"{PROG}: " + DEPLOY_TEXT_CODE_USED, file=sys.stderr)
-        token = reply.get("token") if isinstance(reply.get("token"), str) else None
+        prov = None       # the provision's answer: the cell exists on the server from here
+        reply = None      # the redeem's answer: the cell's key exists from here
+        token = None
+        mcc = None        # the cell code (a bytearray, wiped)
+        seen: dict = {}   # the redeem's HTTP status (PROVISIONED_LEFT's why)
+        pseen: dict = {}  # the provision's answer headers, once it arrived
+        pending_saved = False
+        redeem_started = False
         try:
-            return _deploy_after_redeem(a, target, base, host, preview, reply, name_given, rt, claude_src, claude,
-                                        bash, pre, state)
+            if pending is not None:
+                prov = dict(pending["prov"])
+                mcc = bytearray(pending["cell_code"].encode("ascii"))
+                pending_saved = True
+            else:
+                try:   # {mesh: the preview's mesh id, name}: the spending step (never a name: §29.2 v0.12.12)
+                    prov = _deploy_provision(base, tok.decode("ascii"), preview["mesh_id"], name_given,
+                                             preview.get("definer"), pseen, bool(preview.get("preset")))
+                except KeyboardInterrupt:
+                    _deploy_wipe(tok)
+                    _deploy_undo(state, rt)
+                    print(f"{PROG}: {_deploy_provision_interrupted_text(base, name_given, preview, pseen)}",
+                          file=sys.stderr)
+                    raise SystemExit(130) from None
+                _deploy_wipe(tok)
+                mcc = bytearray(prov.pop("code").encode("ascii"))
+                _deploy_pending_save(target, base, name_given, preview, prov, mcc.decode("ascii"), tok_sha)
+                pending_saved = True
+            # Local setup (downloads/staging/sign-in) BEFORE redeem: a failure here keeps the pending file so a re-run
+            # resumes cleanly (cell01 77e3b9a9 / texts-2967-r2).
+            rt, claude_src, claude, bash, pre = _deploy_win_local_setup(a, target, preview, name_given, state, rt, mcc)
+            # §19.4's body ({code, label}) only: --name is checked against the answers' name, never sent there. No
+            # `try:` of its own from here to the redeem's answer: the finally below reports the cell on any exit
+            redeem_started = True
+            reply = _mesh_cell_redeem(base, mcc.decode("ascii"),
+                                      _mesh_code_label(_so.gethostname(), "deployed cell key"), seen)
+            token = reply.get("token") if isinstance(reply.get("token"), str) else None
+            _deploy_wipe(mcc)
+            _deploy_pending_delete(target, name_given)
+            return _deploy_after_redeem(a, target, base, host, preview, prov, reply, name_given, rt, claude_src,
+                                        claude, bash, pre, state)
         finally:
-            if not state["done"]:   # any refusal, error or interrupt after the redeem: nothing stays, key revoked
-                _deploy_undo(state, rt)
-                try:
-                    _mesh_cells_list()
-                except (Exception, SystemExit):
-                    pass
-                if token:
-                    _mesh_revoke_quiet(base, token)
-            del token
+            if claude_src is not None:
+                _deploy_claude_release(claude_src)
+            if not state["done"]:   # any refusal, error or interrupt after the redeem started: nothing stays
+                if not token and isinstance(reply, dict) and isinstance(reply.get("token"), str):
+                    token = reply["token"]
+                if reply is not None:   # a key: revoked (that removes the cell)
+                    got = _mesh_cell_reply(reply) if token else None
+                    if got and not state.get("key"):   # stored, but not noted yet (Ctrl-C right after the store)
+                        _mesh_cell_unstore(_mesh_cell_key_path(got[0], got[2]), token, got[1])
+                    _deploy_undo(state, rt)
+                    _deploy_remove_new_dirs(state)
+                    try:
+                        _mesh_cells_list()
+                    except (Exception, SystemExit):
+                        pass
+                    if token:
+                        _mesh_revoke_quiet(base, token)
+                elif (redeem_started or not pending_saved) and prov is not None:   # no key here to revoke it with: reported
+                    exc = sys.exc_info()[1]
+                    _deploy_wipe(mcc)
+                    _deploy_pending_delete(target, name_given)
+                    _deploy_undo(state, rt)
+                    _deploy_remove_new_dirs(state)
+                    left = f"{PROG}: " + _deploy_provisioned_left_text(
+                        base, name_given, preview.get("definer"), _deploy_redeem_why(base, exc or KeyboardInterrupt(),
+                                                                                     seen))
+                    if isinstance(exc, SystemExit):   # the redeem's refusal: said in deploy's words (it never saw
+                        raise SystemExit(left) from None   # a cell code), exit 1
+                    print(left, file=sys.stderr)
+                    if isinstance(exc, KeyboardInterrupt):   # Ctrl-C: said, 130
+                        raise SystemExit(130) from None
+                else:
+                    exc = sys.exc_info()[1]
+                    _deploy_undo(state, rt)
+                    _deploy_remove_new_dirs(state)
+                    if pending_saved and not redeem_started and isinstance(exc, KeyboardInterrupt):
+                        print(DEPLOY_TEXT_RESUME_STOPPED.format(reason=DEPLOY_WHY_STOPPED,
+                                                                name=_deploy_shown(name_given)), file=sys.stderr)
+                        raise SystemExit(130) from None
+            _deploy_wipe(mcc)
+            reply = None
+            token = None
     except SystemExit as e:   # the run flag is still set here: cmd_cell_deploy clears it only after this
         said = _deploy_git_stays(e.code)
         if said is e.code:
@@ -83147,42 +85248,56 @@ def _deploy_from_signin(a, target, base, host, preview, code, inline, name_given
         raise
 
 
-def _deploy_after_redeem(a, target, base, host, preview, reply, name_given, rt, claude_src, claude, bash, pre,
-                         state) -> int:
-    """cmd_cell_deploy from the redeem on: every exit here leaves state["done"] False, and the caller undoes."""
-    got = _mesh_cell_reply(reply)
-    if got is None:
-        sys.exit(f"{PROG}: the server answered with a key that is not a key for one cell; it was revoked and nothing "
-                 "was stored")
-    view = _deploy_token_view(reply)
-    definer = _deploy_shown(view.get("definer") or preview.get("definer") or DEPLOY_TEXT_DEFINER_UNKNOWN)
-    diff = _deploy_preview_diff(preview, view)   # the redeem answer is authoritative: anything the preview showed
-    if diff:                                     # differently stops it
+def _deploy_answers_check(preview: dict, prov: dict, reply: dict, got: tuple, consents: list, profile,
+                          name_given: str, host: str) -> tuple[dict, dict, str]:
+    """After the redeem, before anything is stored (the caller revokes the key on every exit here): the provision's
+    answer (authoritative, §29.2) and the redeem's against the preview and this command: the mesh by its id in every
+    preamble and answer (v0.12.12; never by its name), the preamble fields, the command's preset, consents and
+    profile, and the cell's name. Returns (the redeem's view, the provision's view, the definer as shown)."""
+    view, pview = _deploy_token_view(reply), _deploy_token_view(prov)
+    definer = _deploy_shown(pview.get("definer") or view.get("definer") or preview.get("definer")
+                            or DEPLOY_TEXT_DEFINER_UNKNOWN)
+    mid, _iid, name = got
+    diff = ([] if _deploy_mesh_ids(preview.get("mesh_id"), prov, reply, mid) else ["mesh_id"]) + \
+        _deploy_preview_diff(preview, pview) + _deploy_preview_diff(preview, view)
+    if diff:   # anything the preview showed differently stops it
         words = list(dict.fromkeys(DEPLOY_PREVIEW_FIELD_WORDS.get(k, k) for k in diff))
         _deploy_exit(DEPLOY_TEXT_PREVIEW_CHANGED.format(host=host, what=", ".join(words), definer=definer))
-    bad = _deploy_token_check(view, a.consent, a.profile)
-    if bad:
-        if bad == "missing":
+    for v in (pview, view):
+        bad = _deploy_token_check(v, consents, profile)
+        if bad in ("missing", "unchecked"):
             _deploy_exit(DEPLOY_TEXT_TOKEN_MISSING.format(host=host, definer=definer))
-        tok, flags = bad.split("|", 1)
-        _deploy_exit(DEPLOY_TEXT_TOKEN_DISAGREES.format(token=tok, flags=flags, definer=definer))
+        if bad:
+            tok, flags = bad.split("|", 1)
+            _deploy_exit(DEPLOY_TEXT_TOKEN_DISAGREES.format(token=tok, flags=flags, definer=definer))
+    for n in (prov.get("name"), name):   # the server's answers are authoritative: another name is refused
+        if n != name_given:
+            _deploy_exit(DEPLOY_TEXT_NAME_DIFFERS_REDEEMED.format(name=_deploy_shown(n), want=_deploy_shown(name_given),
+                                                                  definer=definer))
+    return view, pview, definer
+
+
+def _deploy_after_redeem(a, target, base, host, preview, prov, reply, name_given, rt, claude_src, claude, bash, pre,
+                         state, *, checked=None) -> int:
+    """cmd_cell_deploy from the redeem on: every exit here leaves state["done"] False, and the caller undoes."""
+    if checked is not None:
+        got, view, pview, definer = checked
+    else:
+        got = _mesh_cell_reply(reply)
+        if got is None:
+            sys.exit(f"{PROG}: the server answered with a key that is not a key for one cell; it was revoked and "
+                     "nothing was stored")
+        view, pview, definer = _deploy_answers_check(preview, prov, reply, got, a.consent, a.profile, name_given, host)
+    wait = pview.get("wait") or view.get("wait")   # §29.2: the provision's `pending` (the cell waits for an admin)
     mid, iid, name = got
-    if name != name_given:   # the server's answer is authoritative: another name is refused, its key revoked
-        _deploy_exit(DEPLOY_TEXT_NAME_DIFFERS_REDEEMED.format(name=_deploy_shown(name), want=_deploy_shown(name_given),
-                                                              definer=definer))
     d = _deploy_cell_dir(target, name)
     if d != state["d"] and os.path.lexists(d):   # the folder _deploy_stage made is this cell's own
         _deploy_exit(DEPLOY_TEXT_ALREADY_REDEEMED.format(name=name, account=_deploy_shown(target["account"], 104),
                                                          prog=PROG, definer=definer))
     stored = _mesh_cell_store_reply(base, reply)   # the same store as `launch --cell <code>`
     state["key"] = stored["key"]
+    # the mesh was compared by its id above (§29.2 v0.12.12), so its name, asked with the key, is only shown
     mesh_name = stored.get("mesh_name")
-    shown = preview.get("mesh_name")
-    # review B1: the key's own mesh, asked with that key, is the one shown. Residual, accepted for v1: another mesh with
-    # the same name passes this; `mesh_id` in the preview's preamble (a spec item the coordinator raised) closes it
-    if shown and mesh_name and mesh_name != shown:
-        _deploy_exit(DEPLOY_TEXT_PREVIEW_CHANGED.format(host=host, what=DEPLOY_PREVIEW_FIELD_WORDS["mesh_name"],
-                                                        definer=definer))
     try:
         _mesh_cells_list()   # the new cell joins this host's cell list
     except (Exception, SystemExit):
@@ -83192,7 +85307,7 @@ def _deploy_after_redeem(a, target, base, host, preview, reply, name_given, rt, 
             "key": state["key"], "preset": DEPLOY_PRESET, "consent": sorted(set(a.consent)), "profile": a.profile,
             "account": target["account"], "workdir": target["profile"],
             "definer": view.get("definer") or preview.get("definer"),
-            "wait": view.get("wait"), "claude": claude, "claude_sha256": claude_src["sha256"], "bash": bash,
+            "wait": wait, "claude": claude, "claude_sha256": claude_src["sha256"], "bash": bash,
             "model_access": _deploy_model_access(view, preview),
             # who may instruct it: a layer of its own (owner, fd984117), later roles (e.g. Entra); the class decision
             # is _deploy_may_instruct's; seeded from the preamble, the proxy keeps it current
@@ -83204,9 +85319,9 @@ def _deploy_after_redeem(a, target, base, host, preview, reply, name_given, rt, 
         inst = state["inst"]
         cell["claude"] = state["claude"]   # the cell's own copy, put in place before the redeem
         _deploy_activate_version(inst)
-        _deploy_write_files(target, d, cell, "waiting" if view.get("wait") else "installed", view.get("wait"))
+        _deploy_write_files(target, d, cell, "waiting" if wait else "installed", wait)
         if pre:
-            _deploy_signin_said(d, cell)   # B, once the sign-in sits in the cell's own folder
+            _deploy_signin_said(d, cell)
         step = "registering the background task"         # 6: the task (the stable launcher, hidden; never a4sx.cmd)
         # no window, not even a flash at the 5-minute repeat (review 8): the console host without a window
         # (conhost.exe --headless, Windows 10 1809 and later) runs the hidden PowerShell launcher
@@ -83223,8 +85338,8 @@ def _deploy_after_redeem(a, target, base, host, preview, reply, name_given, rt, 
         _deploy_log(d, f"start: {_mesh_clean(started.get('error') or '', 200)}; it starts at the next logon")
     words = dict(name=name, mesh=_deploy_shown(mesh_name or mid), prog=PROG,
                  account=_deploy_shown(target["account"], 104))
-    if view.get("wait"):
-        print(_deploy_state_text(cell, "waiting", view["wait"]))
+    if wait:
+        print(_deploy_state_text(cell, "waiting", wait))
     else:
         print(_deploy_started_text(d, target["account"], started, words))
     return 0
@@ -85906,13 +88021,15 @@ def main() -> int:
     q.add_argument(CELL_ATTACH_POLL_FLAG, dest="cca_poll", action="store_true", help=argparse.SUPPRESS)
     q.set_defaults(fn=cmd_cell_attach)
     q = cs.add_parser("deploy", help=DEPLOY_TEXT_HELP, description=DEPLOY_TEXT_HELP)
-    q.add_argument("--code", required=True, help=DEPLOY_TEXT_HELP_CODE)
+    q.add_argument("--code", help=DEPLOY_TEXT_HELP_CODE)
+    q.add_argument("--provision-token-file", metavar="FILE", help=DEPLOY_TEXT_HELP_TOKEN_FILE)
     q.add_argument("--preset", default=DEPLOY_PRESET, help=DEPLOY_TEXT_HELP_PRESET)
     q.add_argument("--consent", action="append", choices=["reduced-isolation", "any-command"], default=[],
                    help=DEPLOY_TEXT_HELP_CONSENT)
     q.add_argument("--name", help=DEPLOY_TEXT_HELP_NAME)
     q.add_argument("--profile", help=DEPLOY_TEXT_HELP_PROFILE)
     q.add_argument("--install-git", action="store_true", help=DEPLOY_TEXT_HELP_INSTALL_GIT)
+    q.add_argument("--base", metavar="URL", help=DEPLOY_TEXT_HELP_BASE.format(default=DEFAULT_BASE))
     q.set_defaults(fn=cmd_cell_deploy)
     q = cs.add_parser("undeploy", help=DEPLOY_TEXT_HELP_UNDEPLOY, description=DEPLOY_TEXT_HELP_UNDEPLOY)
     q.add_argument("name")
@@ -85963,7 +88080,8 @@ def main() -> int:
     sub.help = argparse.SUPPRESS
     if any(MESH_PROVISION_TOKEN_ARGV_RE.search(v) for v in sys.argv[1:]):
         sys.argv[1:] = _scrub_argv_codes(sys.argv[1:])
-        sys.exit(MESH_TEXT_PROVISION_ON_ARGV.format(prog=PROG))   # nothing was parsed, sent or echoed
+        deploy = "cell" in sys.argv[1:] and "deploy" in sys.argv[1:]   # `cell deploy` calls it the setup code
+        sys.exit((DEPLOY_TEXT_SETUP_CODE_ON_ARGV if deploy else MESH_TEXT_PROVISION_ON_ARGV).format(prog=PROG))
     sys.argv[1:] = _scrub_argv_codes(sys.argv[1:])     # before argparse can echo a pairing code anywhere
     sys.argv[1:] = _mesh_tag_argv(sys.argv[1:])        # `mesh tag CELL -tag:x`: a removal, never an option
     a = ap.parse_args()

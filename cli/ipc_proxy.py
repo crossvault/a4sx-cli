@@ -54,7 +54,7 @@ mesh session names its mesh aid: an island `*` never matches one. Mesh senders a
 another host)" or "(mesh peer on this host)".
 """
 from __future__ import annotations
-import argparse, base64, calendar, collections, contextlib, errno, hashlib, heapq, json, os, queue, re, secrets, select, signal
+import argparse, base64, calendar, collections, contextlib, errno, hashlib, heapq, json, math, os, queue, re, secrets, select, signal
 import ipaddress, random, socket, ssl, stat, struct, subprocess, sys, threading, time, unicodedata, uuid
 try:
     import fcntl
@@ -18337,30 +18337,81 @@ MESH_RETRY_AFTER_MIN_S, MESH_RETRY_AFTER_MAX_S = 1.0, 300.0
 MESH_RETRY_AFTER_JITTER = (1.0, 1.5)
 
 
+_MESH_IMF_DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MESH_IMF_MONTHS = {"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
+                    "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
+_MESH_IMF_FIXDATE_RE = re.compile(
+    r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([0-9]{2}) "
+    r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
+    r"([0-9]{4}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) GMT$"
+)
+
+
+def _mesh_parse_imf_fixdate(t):
+    """Strict RFC 9110 §5.6.7 IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`) -> UTC epoch seconds, or None."""
+    if len(t) != 29 or not t.isascii():
+        return None
+    m = _MESH_IMF_FIXDATE_RE.match(t)
+    if not m:
+        return None
+    wd, dd, mon, yyyy, hh, mm, ss = m.groups()
+    import datetime as _dt
+    try:
+        dt = _dt.datetime(int(yyyy), _MESH_IMF_MONTHS[mon], int(dd), int(hh), int(mm), int(ss), tzinfo=_dt.timezone.utc)
+    except ValueError:
+        return None
+    if _MESH_IMF_DAYS[dt.weekday()] != wd:
+        return None
+    return (dt - _dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc)).total_seconds()
+
+
 def mesh_retry_after(v, now=None):
-    """A Retry-After value (RFC 9110 §10.2.3: delay-seconds or an HTTP date; a number from an answer's
+    """A Retry-After value (RFC 9110 §10.2.3: delay-seconds or strict IMF-fixdate; a number from an answer's
     details.retry_after_s too) as seconds within MESH_RETRY_AFTER_MIN_S..MESH_RETRY_AFTER_MAX_S, else None. A
     negative delay is no delay-seconds (None, as text or as a number); a date in the past is the minimum."""
     if isinstance(v, bool) or v is None:
         return None
     s = None
     if isinstance(v, (int, float)):
-        s = float(v) if v >= 0 else None
-    elif isinstance(v, str) and len(v) <= 64:
-        t = v.strip()
-        if re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,6})?", t):
-            s = float(t)
-        elif t and not t.startswith("-"):
-            import email.utils
+        if isinstance(v, float) and math.isnan(v):
+            return None
+        if v < 0:
+            return None
+        if isinstance(v, int) and v >= int(MESH_RETRY_AFTER_MAX_S):
+            return MESH_RETRY_AFTER_MAX_S
+        if isinstance(v, float) and math.isinf(v):
+            return MESH_RETRY_AFTER_MAX_S
+        try:
+            s = float(v)
+        except (OverflowError, ValueError, TypeError):
+            return MESH_RETRY_AFTER_MAX_S
+    elif isinstance(v, str):
+        if any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7f for ch in v):
+            return None
+        t = v.strip(" \t")
+        if not t or t.startswith("+") or t.startswith("-"):
+            return None
+        if t.isascii() and t.lower() in ("inf", "infinity"):
+            return MESH_RETRY_AFTER_MAX_S
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", t):
+            int_part = t.split(".", 1)[0].lstrip("0")
+            if len(int_part) > 6:
+                return MESH_RETRY_AFTER_MAX_S
             try:
-                d = email.utils.parsedate_to_datetime(t)
-            except (TypeError, ValueError, IndexError, OverflowError):
-                d = None
-            if d is not None:
-                if d.tzinfo is None:   # an HTTP date is always GMT
-                    import datetime as _dt
-                    d = d.replace(tzinfo=_dt.timezone.utc)
-                s = max(0.0, d.timestamp() - (time.time() if now is None else now))
+                s = float(t)
+            except (OverflowError, ValueError):
+                return MESH_RETRY_AFTER_MAX_S
+        elif re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[eE][+-]?[0-9]+", t):
+            try:
+                s = float(t)
+            except (OverflowError, ValueError):
+                return MESH_RETRY_AFTER_MAX_S
+            if math.isinf(s):
+                return MESH_RETRY_AFTER_MAX_S
+        elif len(v.encode("utf-8")) <= 64:
+            ts = _mesh_parse_imf_fixdate(t)
+            if ts is not None:
+                s = max(0.0, ts - (time.time() if now is None else now))
     if s is None or s != s:   # NaN
         return None
     return min(MESH_RETRY_AFTER_MAX_S, max(MESH_RETRY_AFTER_MIN_S, s))
@@ -20881,6 +20932,10 @@ def mesh_ws_connect(reg, path, headers, timeout, port=None):
             e.retry_after = mesh_retry_after(hdrs.get("retry-after")) or mesh_retry_after(e.details.get("retry_after_s"))
             if e.retry_after is not None and "retry_after_s" not in e.details:
                 e.details["retry_after_s"] = int(-(-e.retry_after // 1))
+        elif status == 429:
+            ra = mesh_retry_after(hdrs.get("retry-after")) or mesh_retry_after(e.details.get("retry_after_s"))
+            if ra is not None and "retry_after_s" not in e.details:
+                e.details["retry_after_s"] = int(-(-ra // 1))
         raise e
     except (OSError, ssl.SSLError, ValueError, UnicodeDecodeError) as x:
         e = MeshError("unreachable", f"the relay can't be reached ({x.__class__.__name__})")
@@ -22162,6 +22217,10 @@ class MeshMode:
                        if isinstance(lm, dict) and isinstance(lm.get("permission_bypass"), bool)
                        and isinstance(lm.get("auto_allow_ipc"), bool) else None)
         self.launch_id = mesh_b64u(secrets.token_bytes(16))
+        # v0.12.23 §38.4: the harness this launch's mints report (None: nothing, the registry shows `generic`), and
+        # whether an older registry refused the field (then it isn't sent again in this launch)
+        self.reported_harness = mc.get("harness")
+        self.harness_refused = False
         self.rules = None               # the accepted `rules` claim (mesh_rules_ok) while in grants mode
         self.rules_rev = None           # the highest policy_rev accepted (a lower one is refused)
         self.grants_seen = None         # (policy_mode, rules) last applied, to act on a change once
@@ -22894,7 +22953,7 @@ class MeshMode:
         self._credcheck()
         path = f"/meshes/{self.mesh_id}/credential"
         try:
-            _st, r = self._call("POST", path, body=self.mint_body(), auth="key+pop")
+            r = self._mint_call(path)
         except MeshError as e:
             det = getattr(e, "details", None)
             if self.mint_compat or e.code != "bad_field" or not isinstance(det, dict) \
@@ -22949,6 +23008,22 @@ class MeshMode:
         self.own_revoked_held = []     # an own `instance` entry older than this token: nothing to tell
         self._reopen_if_paused()   # a pause for our own lapsed token ends with the fresh one
 
+    def _mint_call(self, path):
+        """One mint. v0.12.23 §38.4: a registry before v0.12.23 refuses `harness` as unknown (400 bad_field, field
+        `harness`): mint again at once without it, and don't send it again in this launch. Only that field is
+        dropped; any other refusal goes to mint()'s own fallback as before."""
+        body = self.mint_body()
+        try:
+            return self._call("POST", path, body=body, auth="key+pop")[1]
+        except MeshError as e:
+            det = getattr(e, "details", None)
+            if not ("harness" in body and e.code == "bad_field" and isinstance(det, dict)
+                    and det.get("field") == "harness"):
+                raise
+        self.harness_refused = True
+        self.event("mint_fields_refused", field="harness")
+        return self._call("POST", path, body=self.mint_body(), auth="key+pop")[1]
+
     def mint_body(self):
         """The mint's body (§4.4; v0.7 §26.5, §26.7): our instance id, `features: ["rules"]` (this proxy enforces
         access rules), the launch id of this start and, when the a4sx launcher wrote one, the launch mode."""
@@ -22957,6 +23032,8 @@ class MeshMode:
             body.update(features=list(MESH_FEATURES), launch_id=self.launch_id)
             if self.launch_mode is not None:
                 body["launch_mode"] = dict(self.launch_mode)
+            if self.reported_harness and not self.harness_refused:   # v0.12.23 §38.4
+                body["harness"] = self.reported_harness
         return body
 
     def _credcheck(self):
@@ -26957,10 +27034,21 @@ class MeshMode:
             self.relay_settled.wait(min(0.1, max(0.0, end - time.monotonic())))
         self.event("relay_listen_first", up=bool(self.relay_up), waited_ms=int((time.monotonic() - t0) * 1000))
 
+    @staticmethod
+    def _relay_retry_after(e):
+        """Bounded Retry-After / details.retry_after_s (seconds) from a relay refusal, else None."""
+        ra = mesh_retry_after(getattr(e, "retry_after", None))
+        det = getattr(e, "details", None)
+        ra_det = mesh_retry_after(det.get("retry_after_s")) if isinstance(det, dict) else None
+        if ra is not None and ra_det is not None:
+            return max(ra, ra_det)
+        return ra if ra is not None else ra_det
+
     def _relay_loop(self):
         """Keep one listen connection while our own list offers the relay (§24.5), reconnecting with backoff (1 s,
         doubling, at most backoff_max_s, full jitter); a registry answering a plain 404 is asked again after
-        relay_missing_s. The `relay` marker is in our record exactly while the relay said `ready` on it."""
+        relay_missing_s; 429/502/503/504 refusals honour bounded Retry-After / details.retry_after_s. The `relay`
+        marker is in our record exactly while the relay said `ready` on it."""
         delay = self.timing["backoff_start_s"]
         while not self.stopped:
             if self.relay_claim() is None or self.own_ok() is not None or self.token is None:
@@ -26974,10 +27062,16 @@ class MeshMode:
                     self.event("relay_listen_failed", code=e.code, status=getattr(e, "status", 0))
                 if self._auth_missing(e):
                     return
-                if getattr(e, "status", 0) == 404:
+                status = getattr(e, "status", 0) or 0
+                if status == 404:
                     self._sleep(self.timing["relay_missing_s"])
                     continue
-                self._sleep(max(random.uniform(0, delay), self.warm.remaining()))
+                wait = max(random.uniform(0, delay), self.warm.remaining())
+                if status in (429, 502, 503, 504) or e.code == "rate_limited":
+                    ra = self._relay_retry_after(e)
+                    if ra is not None:
+                        wait = max(wait, ra)
+                self._sleep(wait)
                 delay = min(delay * 2, self.timing["backoff_max_s"])
                 continue
             self.relay_conn = conn
@@ -27768,7 +27862,7 @@ def mesh_settings_problems(path, key_root, key_file):
     sandbox is enforced, denyRead covers the key root and the credential files, and project MCP servers are
     not auto-approved. Returns the problems (empty when it may go on)."""
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             s = json.load(f)
     except (OSError, ValueError, TypeError):
         return ["the session's settings layer can't be read"]
@@ -27852,6 +27946,7 @@ def mesh_conf_from_args(a):
     keep = bool(getattr(a, "mesh_keep_signins", False))
     if keep and (cell is None or tier != "reduced"):
         die(EXIT_CONFIG, "--mesh-keep-signins goes only with --mesh-cell in reduced isolation")
+    reported = mesh_reported_harness(getattr(a, "harness_label", None), getattr(a, "harness_kind", None))
     launch = None
     if getattr(a, "mesh_launch_mode", None) is not None:
         launch = mesh_parse_launch_mode(a.mesh_launch_mode)
@@ -27865,7 +27960,27 @@ def mesh_conf_from_args(a):
             "presence_notices": bool(getattr(a, "mesh_presence_notices", False)),
             # #2318: relayed links on demand; pinned peers (names or instance ids) are linked from the start
             "relay_pins": tuple(getattr(a, "mesh_relay_pin", None) or ())[:MESH_RELAY_PINS_MAX],
-            **({"launch": launch} if launch is not None else {})}
+            **({"launch": launch} if launch is not None else {}),
+            **({"harness": reported} if reported is not None else {})}
+
+
+#: v0.12.23 §38.4: the harness a mint reports, a lowercase id; `generic` is the registry's own "none reported"
+MESH_HARNESS_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}\Z")
+#: what a --harness-kind reports when no --harness-label names it (the kinds a launcher passes for its harness)
+MESH_KIND_HARNESS = {"grok": "grok", "codex": "codex", "browser": "browser", "agy": "agy", "opencode": "opencode",
+                     "claude-stream": "claude", "claude-attach": "claude"}
+
+
+def mesh_reported_harness(label, kind):
+    """v0.12.23 §38.4: the harness this proxy's mints report: `--harness-label` (what the launcher or attaching client
+    says it runs), else what `--harness-kind` names, else None (the registry then shows `generic`). Never guessed: a
+    proxy started without either, as a plain Claude Code launch was before, reports nothing."""
+    if label is not None:
+        if not MESH_HARNESS_RE.match(label) or label == "generic":
+            die(EXIT_CONFIG, "--harness-label takes a lowercase id (a-z, 0-9, '-'; at most 32 characters), not "
+                             "`generic`: the harness this cell runs, e.g. claude, agy, grok, codex or opencode")
+        return label
+    return MESH_KIND_HARNESS.get(kind) if kind else None
 
 
 def mesh_parse_launch_mode(v):
@@ -27979,13 +28094,39 @@ def attach_cc_inbound(cc_config, cwd):
             out.add("hold")
             continue
         managed += [os.path.join(d, n) for n in names]
+    _MAX_BYTES = 1 << 20
     for p, accept_ok in [(x, True) for x in user] + [(x, False) for x in project] + [(x, True) for x in managed]:
         try:
-            with open(p, encoding="utf-8-sig") as f:   # VM finding: Windows tools write a BOM (PowerShell)
-                data = json.loads(f.read(1 << 20))
-        except FileNotFoundError:
+            fd = os.open(p, os.O_RDONLY | PF_O_BINARY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
+        except OSError as e:
+            if e.errno in (errno.ENOENT, errno.ENOTDIR):
+                continue
+            out.add("hold")
             continue
-        except (OSError, ValueError):
+        try:
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_BYTES:
+                    out.add("hold")
+                    continue
+                with os.fdopen(fd, "rb") as f:
+                    fd = -1
+                    raw = f.read(_MAX_BYTES + 1)
+            finally:
+                if fd >= 0:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+        except OSError:
+            out.add("hold")
+            continue
+        if len(raw) > _MAX_BYTES:
+            out.add("hold")
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))   # VM finding: Windows tools write a BOM (PowerShell)
+        except (json.JSONDecodeError, ValueError, UnicodeDecodeError, RecursionError):
             out.add("hold")
             continue
         if not isinstance(data, dict):
@@ -28686,7 +28827,7 @@ def main_run(argv):
                  "--mesh-key-root", "--mesh-settings", "--mesh-listen", "--mesh-public", "--mesh-site-interfaces",
                  "--mesh-client-version", "--mesh-cell", "--mesh-launch-mode", "--mesh-inbound-hint",
                  "--sender-notices-dir", "--harness-kind", "--grok-home", "--grok-bin", "--grok-auth", "--codex-sock",
-                 "--acp-sock", "--acp-key-file", "--attach-dir"):
+                 "--acp-sock", "--acp-key-file", "--attach-dir", "--harness-label"):
         ap.add_argument(flag)
     ap.add_argument("--harness-pid", type=int)
     ap.add_argument("--mesh-key-fd", type=int)
@@ -28709,6 +28850,9 @@ def main_run(argv):
     for k in RATE_DEFAULT:
         ap.add_argument("--rate-" + k.replace("_", "-"), type=int, dest=f"rate_{k}")
     a = ap.parse_args(argv)
+    if a.harness_label is not None and not a.mesh:
+        die(EXIT_CONFIG, "--harness-label only works with --mesh. Pass --mesh <mesh_id> or drop --harness-label. "
+                         "Nothing was changed.")
     mesh = mesh_conf_from_args(a) if a.mesh else None
     rate = {k: getattr(a, f"rate_{k}") for k in RATE_DEFAULT if getattr(a, f"rate_{k}") is not None}
     if a.config:
@@ -29161,6 +29305,7 @@ def mesh_capabilities():
             "keep_signins": True,    # takes --mesh-keep-signins: a cell keeps the host's sign-ins (CLI 0.21.0)
             "presence_notices": True,   # takes --mesh-presence-notices; without it presence notices are off (0.33.3)
             "launch_mode": True,     # takes --mesh-launch-mode (v0.7 §26.7: R1 from how the cell was started)
+            "harness_label": True,   # takes --harness-label NAME; mints report the harness (v0.12.23 §38.4)
             "rules": True,           # enforces a mesh's access rules (v0.7 §26.5, `features: ["rules"]` on mints)
             "launcher_notices": True,  # takes --launcher-notice-fd: the launcher's notices for the session (#2080)
             "relay": True,           # reaches peers through the a4sx relay when nothing better connects (v0.5 §24)
