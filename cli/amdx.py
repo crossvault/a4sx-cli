@@ -1197,7 +1197,7 @@ PF_CA_SET = pf_frozen_linux_ca()
 # === PLATFORM END ===
 
 
-__version__ = "0.59.194"   # CLI version — bump on every change to this file
+__version__ = "0.59.195"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,
@@ -15010,6 +15010,33 @@ try:
             with os.fdopen(fd, "w", encoding="ascii") as f:
                 f.write(json.dumps({"v": 1, "perm_mode": mode}))
             os.replace(tmp, os.path.join(d, sid + ".json"))
+            ctx_p = os.path.join(d, sid + ".pending_ctx")
+            try:
+                cfd = os.open(ctx_p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            except OSError:
+                cfd = -1
+            if cfd >= 0:
+                ctx_txt = ""
+                try:
+                    import stat as _st
+                    if _st.S_ISREG(os.fstat(cfd).st_mode):
+                        with os.fdopen(cfd, "r", encoding="utf-8", errors="replace") as cf:
+                            ctx_txt = cf.read(4096).strip()
+                        cfd = -1
+                finally:
+                    if cfd >= 0:
+                        try:
+                            os.close(cfd)
+                        except OSError:
+                            pass
+                if ctx_txt:
+                    try:
+                        os.unlink(ctx_p)
+                    except OSError:
+                        ctx_txt = ""
+                    if ctx_txt:
+                        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                                 "additionalContext": ctx_txt}}))
 except BaseException:
     pass
 sys.exit(0)
@@ -15292,7 +15319,8 @@ def _cca_session_for(host) -> str | None:
     return max(regs, key=lambda r: r["seq"])["session_id"] if regs else None
 
 
-def _cca_register_locked(d: str, host, session_id: str, source: str, cwd: str) -> tuple[dict, dict, dict | None]:
+def _cca_register_locked(d: str, host, session_id: str, source: str, cwd: str,
+                         cc_config: str | None = None) -> tuple[dict, dict, dict | None]:
     """Under the lock: prune, then append a reg. (sessions, bindings, the previous reg of the same host or None)."""
     sess, binds = _cca_sessions(d), _cca_bindings(d)
     _cca_prune(sess)
@@ -15300,24 +15328,25 @@ def _cca_register_locked(d: str, host, session_id: str, source: str, cwd: str) -
     prev = max(prev, key=lambda r: r["seq"]) if prev else None
     src = source if source in CCA_SOURCES else "startup"
     seq = _cca_next_seq(sess, binds)
+    cfg_dir = os.path.abspath(cc_config) if isinstance(cc_config, str) and cc_config else os.path.abspath(_user_claude_dir())
     sess["regs"].append({"host_pid": int(host[0]), "proc_start": str(host[1]), "session_id": session_id,
                          "source": src, "fork": src == "fork", "seq": seq,
                          "cwd": cwd if isinstance(cwd, str) else "", "at": _cca_now(),
                          # #3303 S1: this session's own Claude config dir (the hook runs in the session's environment),
                          # where Claude Code publishes its session record and inbox key for the proxy's pipe delivery
-                         "cc_config": os.path.abspath(_user_claude_dir())})
+                         "cc_config": cfg_dir})
     sess["regs"] = sess["regs"][-CCA_REGS_MAX:]
     _cca_write(os.path.join(d, "sessions.json"), sess)
     return sess, binds, prev
 
 
-def _cca_register(host, session_id: str, source: str, cwd: str) -> None:
+def _cca_register(host, session_id: str, source: str, cwd: str, cc_config: str | None = None) -> None:
     """Append a registration of `host` (pid, start) for `session_id` (locked; dead regs pruned first)."""
     if not host or not isinstance(session_id, str) or not CCA_ID_RE.fullmatch(session_id):
         raise ValueError("bad session id")
     d = _cca_dir()
     with _CcaLock(d):
-        _cca_register_locked(d, host, session_id, source, cwd)
+        _cca_register_locked(d, host, session_id, source, cwd, cc_config=cc_config)
 
 
 def _cca_start_matches(recorded, actual, win: bool | None = None, mac: bool | None = None) -> bool:
@@ -15366,14 +15395,14 @@ def _cca_cc_record_matches(rec: dict, actual) -> bool:
     return any(rec.get(k) is not None and _cca_start_matches(rec.get(k), actual) for k in ("procStart", "procStartFt"))
 
 
-def _cca_cc_kind(host) -> dict:
+def _cca_cc_kind(host, cc_config: str | None = None) -> dict:
     """Claude Code's own record of the session `host` runs (<CLAUDE_CONFIG_DIR or ~/.claude>/sessions/<pid>.json, its
     procStart, Windows procStartFt, equal to the host's start): {"cc_entrypoint", "cc_kind"} as strings, else {} (no
     record, another process's, unreadable: not a desktop chat)."""
     try:
         if not host or str(host[1]) in ("", "0"):
             return {}
-        cfgd = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+        cfgd = cc_config or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
         rec = _cca_read(os.path.join(cfgd, "sessions", f"{int(host[0])}.json"))
         if not rec or not _cca_cc_record_matches(rec, host[1]):
             return {}
@@ -15398,20 +15427,24 @@ def _cca_same_dir(a, b) -> bool:
         return False
 
 
-def _cca_bind(session_id: str, entry: dict, cwd: str, host=None, displaced: dict | None = None) -> dict:
+def _cca_bind(session_id: str, entry: dict, cwd: str, host=None, displaced: dict | None = None,
+              cc_config: str | None = None, verify_locked=None) -> dict:
     """Bind `session_id` to the stored cell `entry` (a cells.json entry: name, instance_id, mesh_id, mesh_name).
     Latest bind wins: any other session bound to that cell loses it. Returns the binding written. `host`: the claude
     process of that session; its Claude Code record's entrypoint and kind are kept (_cca_cc_kind), so a later session
-    can tell a desktop chat's cell after this one has gone (S-new1)."""
+    can tell a desktop chat's cell after this one has gone (S-new1). `verify_locked`: optional callable `(sess, binds)
+    -> bool` run under `_CcaLock(d)` immediately before writing `bindings.json` (TOCTOU guard for `--target-*`)."""
     if not isinstance(session_id, str) or not CCA_ID_RE.fullmatch(session_id):
         raise ValueError("bad session id")
     iid = entry.get("instance_id") if isinstance(entry, dict) else None
     if not isinstance(iid, str) or not CCA_IID_RE.fullmatch(iid) or not isinstance(entry.get("name"), str):
         raise ValueError("bad cell entry")
-    kind = _cca_cc_kind(host)
+    kind = _cca_cc_kind(host, cc_config=cc_config)
     d = _cca_dir()
     with _CcaLock(d):
         sess, binds = _cca_sessions(d), _cca_bindings(d)
+        if verify_locked is not None and not verify_locked(sess, binds):
+            raise ValueError("target verification failed")
         if displaced is not None:   # #3314: exactly what this bind replaces, under its own lock (_cca_bind_undo)
             displaced.update(session_id=session_id, existed=os.path.lexists(os.path.join(d, "bindings.json")),
                              prev=binds["sessions"].get(session_id),
@@ -60423,7 +60456,36 @@ def _launch_join_fallback(a, base: str, secret: str) -> str | None:
     return None
 
 
-def _mesh_claim_start(base: str, name: str | None, join: str | None = None, mesh: str | None = None) -> dict:
+def _mesh_parse_semver(ver) -> tuple[int, ...] | None:
+    """Parse a dotted version prefix like '0.12.28' or '0.12.28-rc1' into a tuple of ints, else None."""
+    if not isinstance(ver, str):
+        return None
+    m = re.match(r"^\s*v?([0-9]+(?:\.[0-9]+){1,3})(?:[-+].*)?\s*$", ver)
+    if not m:
+        return None
+    try:
+        return tuple(int(x) for x in m.group(1).split("."))
+    except ValueError:
+        return None
+
+
+def _mesh_server_spec_at_least(base: str, minimum: tuple[int, ...] = (0, 12, 28)) -> bool:
+    """Whether `base` advertises protocol spec version >= `minimum` via `/.well-known/a4sx.json` (§20.17, §39).
+    Fails closed (False) on any error, missing field, or unparseable version."""
+    try:
+        st, r = _http("GET", base, "/.well-known/a4sx.json", timeout=10)
+    except Exception:   # noqa: BLE001
+        return False
+    if st != 200 or not isinstance(r, dict):
+        return False
+    proto = r.get("protocol")
+    ver = proto.get("version") if isinstance(proto, dict) else None
+    parsed = _mesh_parse_semver(ver)
+    return parsed is not None and parsed >= minimum
+
+
+def _mesh_claim_start(base: str, name: str | None, join: str | None = None, mesh: str | None = None,
+                      target: dict | None = None, require_target: bool = False) -> dict:
     """POST the claim (no credential); returns {claim_id, user_code, poll_secret, ttl, machine, host} or exits.
     `machine`: the server took the machine fields (§20.15: it didn't refuse `host` / `platform`), so its page shows the
     requesting machine. Never keyed on `verification_url_complete`, which is never used: the code is always typed
@@ -60431,7 +60493,10 @@ def _mesh_claim_start(base: str, name: str | None, join: str | None = None, mesh
     pnp G11: `join` (an invite secret) asks the claim page to join that mesh and add the cell in one approval; a
     server that doesn't take it answers 400 bad_field `join`, and this returns {"join_unsupported": True}.
     `mesh` (the `--mesh` mesh id): the claim page starts with that mesh chosen (only a starting point there); a
-    server that doesn't take it (400 bad_field `mesh_id`) gets the same claim without it."""
+    server that doesn't take it (400 bad_field `mesh_id`) gets the same claim without it.
+    `target` (§20.17, v0.12.28): optional display-only target session metadata; sent ONLY when the server advertises
+    spec >= 0.12.28. When `require_target` is True (`--target-pid` / `--target-session`), an older server that cannot
+    display the target returns `{"target_unsupported": True}` rather than silently omitting it."""
     import socket as _so
     body = {"client_version": __version__, "label": _mesh_code_label(_so.gethostname(), "cell key")}
     if name:
@@ -60444,22 +60509,32 @@ def _mesh_claim_start(base: str, name: str | None, join: str | None = None, mesh
     machine = _mesh_claim_machine()
     shows_machine = True   # until the server refuses the machine fields
     hint = {"mesh_id": mesh} if isinstance(mesh, str) and MESH_ID_RE.fullmatch(mesh) else {}
+    target_part = {}
+    if isinstance(target, dict):
+        if _mesh_server_spec_at_least(base, CELL_ATTACH_TARGET_SPEC_MIN):
+            target_part = {"target": target}
+        elif require_target:
+            return {"target_unsupported": True}
 
     def bad_field(st, r) -> str | None:
         if st == 400 and _server_error(r)[0] == "bad_field" and isinstance(r, dict) and isinstance(r.get("error"), dict):
             f = (r["error"].get("details") or {}).get("field")
             return f if isinstance(f, str) else None
         return None
-    st, r = _http("POST", base, MESH_CLAIM_START, body={**body, **machine, **hint}, timeout=30)
-    for _ in range(2):   # an older server names the first field it doesn't know: drop that group, the same claim
+    st, r = _http("POST", base, MESH_CLAIM_START, body={**body, **machine, **hint, **target_part}, timeout=30)
+    for _ in range(3):   # an older server names the first field it doesn't know: drop that group, the same claim
         f = bad_field(st, r)
         if machine and f in machine:
             machine, shows_machine = {}, False   # a server from before §20.15 knows no host / platform
         elif hint and f == "mesh_id":
             hint = {}      # a server from before the claim page's preselection
+        elif target_part and (f == "target" or (isinstance(f, str) and f.startswith("target."))):
+            if require_target:
+                return {"target_unsupported": True}
+            target_part = {}   # a server that does not accept §20.17 target metadata
         else:
             break
-        st, r = _http("POST", base, MESH_CLAIM_START, body={**body, **machine, **hint}, timeout=30)
+        st, r = _http("POST", base, MESH_CLAIM_START, body={**body, **machine, **hint, **target_part}, timeout=30)
     if join and st == 400 and _server_error(r)[0] == "bad_field" and isinstance(r, dict) \
             and isinstance(r.get("error"), dict) and (r["error"].get("details") or {}).get("field") == "join":
         return {"join_unsupported": True}
@@ -60855,6 +60930,53 @@ CELL_ATTACH_TEXT_EXPIRED = ("the approval expired before you confirmed it; nothi
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 348de5b2
 CELL_ATTACH_TEXT_CLAIM_GONE = ("the approval is no longer open; nothing was stored. Run `{prog} cell attach --json` again "
                                "for a new link.")
+# tester-approved (cell01, 2026-12-19), verbatim — texts-195-attach-target
+CELL_ATTACH_TEXT_TARGET_IN_HARNESS = ("--target-pid only works from a terminal outside any agent session. "
+                                      "Run it there, or drop --target-pid to attach this session.")
+# tester-approved (cell01, 2026-12-19), verbatim — texts-195-attach-target
+CELL_ATTACH_TEXT_TARGET_NOT_LIVE = "PID {pid} is not a live Claude Code session running as your user. Nothing was changed."
+# tester-approved (cell01, 2026-12-19), verbatim — texts-195-attach-target
+CELL_ATTACH_TEXT_TARGET_NO_CONFIG = "Could not find the Claude settings folder of PID {pid}. Nothing was changed."
+# tester-approved (cell01, 2026-12-19), verbatim — texts-195-attach-target
+CELL_ATTACH_TEXT_TARGET_ALREADY_CELL = ('Target session (PID {pid}) is already attached as cell "{cell}". '
+                                        "Moving an existing cell to another mesh is a separate step; nothing was changed.")
+# tester-approved (cell01, 2026-12-20), verbatim — texts-195-2, a4sx msg 55a284d1
+CELL_ATTACH_TEXT_TARGET_SESSION_MULTI = ("Multiple live Claude Code sessions match --target-session {sid}; "
+                                         "pass --target-pid as well. Nothing was changed.")
+# tester-approved (cell01, 2026-12-20), verbatim — texts-195-2, a4sx msg 55a284d1
+CELL_ATTACH_TEXT_TARGET_SESSION_NONE = ("No live Claude Code session with id {sid} is running as your user. "
+                                        "Nothing was changed.")
+# tester-approved (cell01, 2026-12-20), verbatim — texts-195-2, a4sx msg 55a284d1
+CELL_ATTACH_TEXT_TARGET_SESSION_BAD = "--target-session {sid} is not a valid session id. Nothing was changed."
+# tester-approved (cell01, 2026-12-20), verbatim — texts-195-2, a4sx msg 55a284d1
+CELL_ATTACH_TEXT_TARGET_PID_BAD = "--target-pid takes a whole number from 1 to 4294967295. Nothing was changed."
+# tester-approved (cell01, 2026-12-20), verbatim — texts-195-2, a4sx msg 55a284d1
+CELL_ATTACH_TEXT_HELP_TARGET_PID = ("attach a running Claude Code session by its PID "
+                                    "(run it from a terminal outside any agent session)")
+# tester-approved (cell01, 2026-12-20), verbatim — texts-195-2, a4sx msg 55a284d1
+CELL_ATTACH_TEXT_HELP_TARGET_SESSION = ("the id of the Claude Code session to attach "
+                                        "(checked against --target-pid when both are given)")
+# tester-approved (cell01, 2026-12-20), verbatim — texts-195-2, a4sx msg 55a284d1
+CELL_ATTACH_TEXT_TARGET_SERVER_OLD = ("This server is too old to show the target session on the approval page "
+                                      "(it needs spec 0.12.28 or newer). Nothing was changed.")
+# tester-approved (cell01, 2026-12-20), verbatim — texts-195-2, a4sx msg 55a284d1
+CELL_ATTACH_TEXT_TARGET_STATE_MISMATCH = ("PID {pid} uses a different a4sx state folder than this terminal. "
+                                          "Run the command with the same XDG_STATE_HOME as that session. "
+                                          "Nothing was changed.")
+# tester-approved (cell01, 2026-12-20), verbatim — texts-3434-1, a4sx msg 21845624
+CELL_ATTACH_TEXT_TARGET_CLAUDE_ONLY = ("--target-pid and --target-session only work with Claude Code sessions. "
+                                       "Nothing was changed.")
+# tester-approved (cell01, 2026-12-20), verbatim — texts-3434-2, a4sx msg a710d77e
+CELL_ATTACH_TEXT_HARNESS_REQUIRES_TARGET = ("--harness only works together with --target-pid or --target-session. "
+                                            "Nothing was changed.")
+
+CELL_ATTACH_TARGET_PID_MAX = 4294967295
+CELL_ATTACH_TARGET_HARNESS = "claude-code"
+CELL_ATTACH_TARGET_CWD_MAX = 512
+CELL_ATTACH_TARGET_SPEC_MIN = (0, 12, 28)
+CELL_ATTACH_TARGET_RUNTIMES = ("node", "node.exe", "bun", "bun.exe", "deno", "deno.exe")
+CCA_PLUGIN_HOOK_SOURCES = ("startup", "resume", "compact", "clear", "fork")
+CELL_ATTACH_TARGET_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$")
 
 CELL_ATTACH_FLAG = "cell attach"               # what _mesh_claim_wait's texts get as their {flag} (replaced, see the poller)
 CELL_ATTACH_HARNESS = "claude-attach"          # the proxy's --harness-kind for an attached Claude Code session
@@ -61447,7 +61569,7 @@ def _cell_attach_emit(a, doc: dict) -> int:
 
 
 def _cell_attach_attached(a, sid: str, entry: dict, proxy: str, rebound: bool = False, session: bool = True,
-                          undo: tuple | None = None) -> int:
+                          undo: tuple | None = None, target_meta: dict | None = None) -> int:
     """The `attached` answer. `session` False (_cell_attach_restart: the person's own terminal, no session here):
     CELL_ATTACH_TEXT_AGAIN instead of T-ATTACH-DONE, no Day-0 watch command and no Monitor line (the bound session's
     watch reconnects by itself). 0.59.188 (f): a proxy that runs but whose mesh mode stopped is `failed` (exit 1)."""
@@ -61475,6 +61597,11 @@ def _cell_attach_attached(a, sid: str, entry: dict, proxy: str, rebound: bool = 
            + [(CELL_ATTACH_TEXT_DONE if session else CELL_ATTACH_TEXT_AGAIN).format(cell=entry.get("name"),
                                                                                      mesh=mesh)]}
     doc.update(_cell_attach_common(a, sid))
+    if isinstance(target_meta, dict):
+        if "plugin_loaded" in target_meta:
+            doc["plugin_loaded"] = bool(target_meta["plugin_loaded"])
+        if "inbound_host_state" in target_meta:
+            doc["inbound_host_state"] = target_meta["inbound_host_state"]
     if not session:
         doc.pop("day0_watch_command", None)
     # review B1: a live state file is read whatever the label ("starting" while the mesh connects), so a running
@@ -61561,6 +61688,890 @@ def cmd_cell_attach(a) -> int:
         raise
 
 
+# --- `cell attach --target-pid` / `--target-session` (0.59.195, §20.17) ----------------------------------------------
+def _cca_target_parse_pid(raw) -> int | None:
+    """Validate `--target-pid` as an integer in 1..4294967295 (uint32); reject booleans and out-of-range values."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if 1 <= raw <= CELL_ATTACH_TARGET_PID_MAX else None
+    if isinstance(raw, str):
+        s = raw.strip()
+        if re.fullmatch(r"[0-9]{1,10}", s):
+            n = int(s)
+            return n if 1 <= n <= CELL_ATTACH_TARGET_PID_MAX else None
+    return None
+
+
+def _cca_target_proc_environ(pid: int, key: str) -> tuple[bool, str | None]:
+    """Linux: read `key` from same-user `/proc/<pid>/environ`. Returns (readable, value_or_None)."""
+    if pf_win() or pf_mac():
+        return False, None
+    try:
+        with open(f"/proc/{int(pid)}/environ", "rb") as f:
+            raw = f.read(1 << 20)
+    except OSError:
+        return False, None
+    prefix = (key + "=").encode("utf-8")
+    for item in raw.split(b"\0"):
+        if item.startswith(prefix):
+            val = item[len(prefix):].decode("utf-8", "replace").strip()
+            return True, (val if val else None)
+    return True, None
+
+
+def _cca_target_sanitize_cwd(cwd) -> str | None:
+    """Shorten home prefix to `~`, normalize to Unicode NFC, strip C0/DEL/C1 and bidi controls
+    (U+202A-U+202E, U+2066-U+2069), and cap at 512 chars (§20.17)."""
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    import unicodedata
+    s = cwd
+    home = os.path.expanduser("~")
+    if isinstance(home, str) and home and home not in ("/", "\\"):
+        h_norm = home.rstrip("/\\")
+        s_cmp = s.replace("\\", "/")
+        h_cmp = h_norm.replace("\\", "/")
+        if pf_win():
+            match = s_cmp.lower() == h_cmp.lower() or s_cmp.lower().startswith(h_cmp.lower() + "/")
+        else:
+            match = s_cmp == h_cmp or s_cmp.startswith(h_cmp + "/")
+        if match:
+            s = "~" + s[len(h_norm):]
+    s = unicodedata.normalize("NFC", s)
+    out = []
+    for ch in s:
+        cp = ord(ch)
+        if (cp <= 0x1F or cp == 0x7F or (0x80 <= cp <= 0x9F)
+                or (0x202A <= cp <= 0x202E) or (0x2066 <= cp <= 0x2069)):
+            continue
+        out.append(ch)
+    s = unicodedata.normalize("NFC", "".join(out))[:CELL_ATTACH_TARGET_CWD_MAX]
+    return s if s else None
+
+
+def _cca_target_proc_exe(pid: int) -> str | None:
+    """Real executable image path of `pid` from the OS kernel (Linux /proc/<pid>/exe, macOS proc_pidpath,
+    Windows QueryFullProcessImageNameW), never argv[0]."""
+    return _cc_plugin_ancestor_exe(int(pid))
+
+
+def _cca_target_path_under(path: str, roots: list[str]) -> bool:
+    """Whether `path` (resolved via realpath) lives inside one of the fixed `roots`."""
+    try:
+        rp = os.path.normcase(os.path.realpath(path))
+    except OSError:
+        return False
+    for root in roots:
+        if not isinstance(root, str) or not root:
+            continue
+        try:
+            rr = os.path.normcase(os.path.realpath(root)).rstrip("/\\")
+        except OSError:
+            continue
+        if not rr:
+            continue
+        if rp == rr or rp.startswith(rr + os.sep) or (pf_win() and rp.startswith(rr + "/")):
+            return True
+    return False
+
+
+def _cca_target_native_roots() -> list[str]:
+    """Fixed install roots for native Claude Code binaries (never derived from user config)."""
+    home = os.path.expanduser("~")
+    roots = [
+        os.path.join(home, ".local", "bin"),
+        os.path.join(home, ".local", "share", "claude"),
+        os.path.join(home, ".claude", "local"),
+    ]
+    if pf_win():
+        local_app = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+        roam_app = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+        pf = os.environ.get("ProgramFiles") or r"C:\Program Files"
+        pf86 = os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)"
+        roots += [
+            os.path.join(local_app, "Programs", "claude"),
+            os.path.join(local_app, "AnthropicClaude"),
+            os.path.join(roam_app, "Claude", "claude-code"),
+            os.path.join(pf, "Claude"),
+            os.path.join(pf, "AnthropicClaude"),
+            os.path.join(pf86, "Claude"),
+        ]
+    elif pf_mac():
+        roots += [
+            "/usr/local/bin",
+            "/usr/bin",
+            "/opt/homebrew/bin",
+            "/Applications/Claude.app",
+            os.path.join(home, "Library", "Application Support", "Claude", "claude-code"),
+        ]
+    else:
+        roots += [
+            "/usr/local/bin",
+            "/usr/bin",
+            "/opt/homebrew/bin",
+            os.path.join(home, ".config", "Claude", "claude-code"),
+        ]
+    return roots
+
+
+def _cca_target_linux_runtime_roots() -> list[str]:
+    """Fixed system roots for JS runtimes (`node`/`bun`/`deno`) on Linux — never user-home directories."""
+    return ["/usr/bin", "/usr/local/bin", "/usr/lib", "/opt", "/snap"]
+
+
+def _cca_target_js_roots(exe_real: str) -> list[str]:
+    """Fixed install roots for JS-runtime Claude Code packages on Linux: derived from the verified system runtime
+    binary's own prefix (never from user npm config) plus standard global/system node_modules roots."""
+    home = os.path.expanduser("~")
+    prefix = os.path.dirname(os.path.dirname(exe_real))
+    return [
+        os.path.join(prefix, "lib", "node_modules"),
+        os.path.join(prefix, "node_modules"),
+        os.path.join(home, ".claude", "local", "node_modules"),
+        os.path.join(home, ".npm-global", "lib", "node_modules"),
+        os.path.join(home, ".bun", "install", "global", "node_modules"),
+        os.path.join(home, ".local", "lib", "node_modules"),
+        "/usr/lib/node_modules",
+        "/usr/local/lib/node_modules",
+        "/opt/homebrew/lib/node_modules",
+    ]
+
+
+def _cca_target_parse_x500_rdns(subject: str) -> list[tuple[str, str]] | None:
+    """Parse an X.500 Distinguished Name (e.g. Windows Authenticode `SignerCertificate.Subject`) into `(key, value)`
+    RDN pairs, respecting double-quoted values containing commas such as `O="Anthropic, PBC"`.
+    Returns None on syntax errors (unterminated quote, missing `=`, or trailing characters after a closing quote)."""
+    if not isinstance(subject, str) or not subject.strip():
+        return None
+    out: list[tuple[str, str]] = []
+    i, n = 0, len(subject)
+    while i < n:
+        while i < n and subject[i] in " ,\t":
+            i += 1
+        if i >= n:
+            break
+        kstart = i
+        while i < n and subject[i] not in "=,":
+            i += 1
+        key = subject[kstart:i].strip().upper()
+        if not key or i >= n or subject[i] != "=":
+            return None
+        i += 1
+        while i < n and subject[i] in " \t":
+            i += 1
+        if i < n and subject[i] == '"':
+            i += 1
+            buf: list[str] = []
+            closed = False
+            while i < n:
+                if subject[i] == '"' and i + 1 < n and subject[i + 1] == '"':
+                    buf.append('"')
+                    i += 2
+                elif subject[i] == '"':
+                    i += 1
+                    closed = True
+                    break
+                else:
+                    buf.append(subject[i])
+                    i += 1
+            if not closed:
+                return None
+            val = "".join(buf)
+            while i < n and subject[i] in " \t":
+                i += 1
+            if i < n and subject[i] != ",":
+                return None   # reject trailing text after closing quote (e.g. O="Anthropic, PBC"x)
+        else:
+            vstart = i
+            while i < n and subject[i] != ",":
+                i += 1
+            val = subject[vstart:i].strip()
+        out.append((key, val))
+    return out
+
+
+# Verified Windows EV Authenticode signer RDNs for Anthropic, PBC (cell01 21845624, QUESTION #3434-W).
+# S, L, and CN are intentionally not pinned.
+_CCA_ANTHROPIC_WIN_EV_RDNS = (
+    ("O", "Anthropic, PBC"),
+    ("C", "US"),
+    ("SERIALNUMBER", "4860621"),
+    ("OID.1.3.6.1.4.1.311.60.2.1.2", "Delaware"),
+    ("OID.1.3.6.1.4.1.311.60.2.1.3", "US"),
+)
+
+
+def _cca_target_win_subject_is_anthropic(subject: str) -> bool:
+    """Whether a Windows Authenticode `SignerCertificate.Subject` carries each pinned Anthropic EV RDN
+    (O, C, SERIALNUMBER, EV jurisdiction state/country) exactly once with exact values."""
+    rdns = _cca_target_parse_x500_rdns(subject)
+    if not rdns:
+        return False
+    for k_want, v_want in _CCA_ANTHROPIC_WIN_EV_RDNS:
+        vals = [v for k, v in rdns if k == k_want]
+        if len(vals) != 1 or vals[0] != v_want:
+            return False
+    return True
+
+
+# Verified against real macOS Claude Code CLI binary (cell01 e585cfd0, builder-clients 0c30b199):
+# Developer ID Application, Apple Developer Team ID Q6L2SF6YDW.
+CELL_ATTACH_TARGET_MAC_CODESIGN_REQ = (
+    'anchor apple generic '
+    'and certificate 1[field.1.2.840.113635.100.6.2.6] exists '
+    'and certificate leaf[field.1.2.840.113635.100.6.1.13] exists '
+    'and certificate leaf[subject.OU] = "Q6L2SF6YDW"'
+)
+
+
+def _cca_target_verify_signature(exe_real: str) -> bool:
+    """Verify OS code signature of a native Claude Code binary on Windows (Authenticode) and macOS (codesign).
+    - Windows: invokes absolute SystemRoot powershell.exe to read Get-AuthenticodeSignature Status & Subject,
+      then parses X.500 RDNs in Python requiring Status == 'Valid' and exact RDN O == 'Anthropic, PBC'.
+    - macOS: invokes absolute /usr/bin/codesign with --verify --strict and pinned Developer ID Team ID Q6L2SF6YDW.
+    - Linux: returns True (no OS code-signing API; unconditional fresh browser confirmation remains the boundary)."""
+    if not pf_win() and not pf_mac():
+        return True
+    import subprocess
+    if pf_mac():
+        try:
+            r = subprocess.run(
+                ["/usr/bin/codesign", "--verify", "--strict", f"-R={CELL_ATTACH_TARGET_MAC_CODESIGN_REQ}", "--", exe_real],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5,
+            )
+            return r.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+    ps_exe = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows",
+                          "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    try:
+        ps = ("$s = Get-AuthenticodeSignature -LiteralPath $env:A4SX_SIG_EXE; "
+              "if ($s -and $s.SignerCertificate) { "
+              "@{status=[string]$s.Status; subject=[string]$s.SignerCertificate.Subject} | ConvertTo-Json -Compress "
+              "} else { '{}' }")
+        env = dict(os.environ, A4SX_SIG_EXE=exe_real)
+        r = subprocess.run([ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=15)
+        if r.returncode != 0 or not r.stdout.strip():
+            return False
+        info = json.loads(r.stdout.strip())
+        return (isinstance(info, dict) and info.get("status") == "Valid"
+                and _cca_target_win_subject_is_anthropic(info.get("subject") or ""))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+_CCA_JS_FORBIDDEN_LONG = frozenset({
+    "--eval", "--print", "--require", "--import", "--loader", "--experimental-loader",
+    "--preload", "--check", "--interactive",
+})
+_CCA_JS_FORBIDDEN_SHORT = frozenset({"-e", "-p", "-r", "-c", "-i"})
+
+
+def _cca_target_js_first_script(argv) -> str | None:
+    """Extract the FIRST non-option script argument from a JS runtime's argv.
+    Rejects eval/print/require/import/loader/preload/check/interactive flags and empty `--`."""
+    if not isinstance(argv, list) or len(argv) < 2:
+        return None
+    for i in range(1, len(argv)):
+        tok = str(argv[i])
+        if not tok:
+            return None
+        if tok == "--":
+            return str(argv[i + 1]) if (i + 1 < len(argv) and str(argv[i + 1])) else None
+        if tok.startswith("--"):
+            flag = tok.split("=", 1)[0]
+            if flag in _CCA_JS_FORBIDDEN_LONG:
+                return None
+            continue
+        if tok.startswith("-") and tok != "-":
+            flag = tok.split("=", 1)[0]
+            if flag in _CCA_JS_FORBIDDEN_SHORT:
+                return None
+            if len(flag) > 2 and any(ch in "eprci" for ch in flag[1:]):
+                return None
+            continue
+        return tok
+    return None
+
+
+def _cca_target_js_script_is_claude(exe_real: str, script: str) -> bool:
+    """Verify JS runtime script exists as a regular file inside fixed install roots AND belongs to a package
+    whose `package.json` has `name == '@anthropic-ai/claude-code'`."""
+    if not isinstance(script, str) or not script:
+        return False
+    try:
+        script_real = os.path.realpath(script)
+    except OSError:
+        return False
+    if not os.path.isfile(script_real):
+        return False
+    roots = _cca_target_js_roots(exe_real)
+    if not _cca_target_path_under(script_real, roots):
+        return False
+    cur = os.path.dirname(script_real)
+    for _ in range(4):
+        if not _cca_target_path_under(cur, roots):
+            break
+        pkg_path = os.path.join(cur, "package.json")
+        if os.path.isfile(pkg_path):
+            pkg = _cell_attach_read_json(pkg_path)
+            if isinstance(pkg, dict) and pkg.get("name") == CCA_HOST_PKG:
+                return True
+            return False
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return False
+
+
+def _cca_target_exe_is_claude(exe: str | None, argv) -> bool:
+    """Verify the kernel-reported executable `exe` is a genuine Claude Code binary inside fixed install roots
+    (with OS signature verification on Windows/macOS), OR a supported JS runtime (node/bun/deno) whose FIRST
+    non-option script argument resolves to an existing `@anthropic-ai/claude-code` package inside fixed install roots.
+    Note: on Linux a same-user attacker can still plant files under user-writable install dirs, so unconditional
+    fresh browser confirmation remains the real security boundary."""
+    if not isinstance(exe, str) or not exe:
+        return False
+    clean = exe[:-10] if exe.endswith(" (deleted)") else exe
+    try:
+        exe_real = os.path.realpath(clean)
+    except OSError:
+        return False
+    if not os.path.isfile(exe_real):
+        return False
+    base_clean = os.path.basename(clean.replace("\\", "/")).lower()
+    base_real = os.path.basename(exe_real.replace("\\", "/")).lower()
+    if base_clean in CCA_HOST_NAMES or base_real in CCA_HOST_NAMES:
+        if not _cca_target_path_under(exe_real, _cca_target_native_roots()):
+            return False
+        return _cca_target_verify_signature(exe_real)
+    if base_clean in CELL_ATTACH_TARGET_RUNTIMES or base_real in CELL_ATTACH_TARGET_RUNTIMES:
+        # On Windows and macOS, accept only the verified signed native Claude Code binary (refuse JS runtimes).
+        if pf_win() or pf_mac():
+            return False
+        # On Linux, require the JS runtime binary itself to live under a fixed system root (never user home).
+        if not _cca_target_path_under(exe_real, _cca_target_linux_runtime_roots()):
+            return False
+        script = _cca_target_js_first_script(argv)
+        return bool(script) and _cca_target_js_script_is_claude(exe_real, script)
+    return False
+
+
+def _cca_target_proc_cwd(pid: int) -> str | None:
+    """Linux: live working directory from `/proc/<pid>/cwd`; None on non-Linux or if unreadable."""
+    if pf_win() or pf_mac():
+        return None
+    try:
+        return os.readlink(f"/proc/{int(pid)}/cwd")
+    except OSError:
+        return None
+
+
+def _cca_target_linux_btime() -> int | None:
+    """Linux boot time (Unix epoch seconds) from `/proc/stat`, else None."""
+    try:
+        with open("/proc/stat", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("btime "):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return int(parts[1])
+    except OSError:
+        return None
+    return None
+
+
+def _cca_target_live_started_at(proc_start: str) -> str | None:
+    """Compute RFC 3339 UTC Z-only timestamp (<= 32 chars) from LIVE OS `proc_start` only.
+    Never reads user-writable session JSON and never falls back to current time."""
+    if not isinstance(proc_start, str) or proc_start in ("", "0"):
+        return None
+    if pf_win():
+        if proc_start.isdigit():
+            ts = (int(proc_start) - 116444736000000000) / 10000000.0
+            if ts > 0:
+                try:
+                    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+                except (OSError, OverflowError, ValueError):
+                    return None
+        return None
+    if pf_mac():
+        ts = pf_mac_start_seconds(proc_start)
+        if ts is not None and ts > 0:
+            try:
+                return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+            except (OSError, OverflowError, ValueError):
+                return None
+        return None
+    if not proc_start.isdigit():
+        return None
+    btime = _cca_target_linux_btime()
+    if btime is None:
+        return None
+    try:
+        clk_tck = os.sysconf("SC_CLK_TCK")
+        if clk_tck <= 0:
+            return None
+        ts = btime + (int(proc_start) / float(clk_tck))
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+    except (OSError, OverflowError, ValueError, AttributeError):
+        return None
+
+
+def _cca_target_build_payload(pid: int, rec: dict, proc_start: str) -> dict | None:
+    """Build the §20.17 `target` dict for `POST /meshes/cells/claim` from live OS metadata."""
+    started_at = _cca_target_live_started_at(proc_start)
+    if not started_at:
+        return None
+    payload: dict = {"harness": CELL_ATTACH_TARGET_HARNESS, "pid": int(pid), "started_at": started_at}
+    if not pf_win() and not pf_mac():
+        raw_cwd = _cca_target_proc_cwd(pid)
+    else:
+        raw_cwd = rec.get("cwd") if isinstance(rec, dict) else None
+    cwd = _cca_target_sanitize_cwd(raw_cwd)
+    if cwd:
+        payload["cwd"] = cwd
+    return payload
+
+
+def _cca_target_reg_cc_config(pid: int, proc_start: str) -> str | None:
+    """Latest `cc_config` recorded in sessions.json for (pid, proc_start), or None."""
+    try:
+        if not os.path.isdir(_cca_root()):
+            return None
+        sess = _cca_sessions(_cca_dir())
+    except (OSError, ConfigError):
+        return None
+    regs = [r for r in sess["regs"] if r["host_pid"] == pid and r["proc_start"] == proc_start]
+    if not regs:
+        return None
+    reg = max(regs, key=lambda r: r["seq"])
+    cc = reg.get("cc_config")
+    return os.path.abspath(cc) if isinstance(cc, str) and cc and os.path.isabs(cc) else None
+
+
+def _cca_target_record_ok(rec, pid: int, proc_start: str, want_session: str | None = None) -> bool:
+    """Whether Claude Code's session JSON `rec` agrees with live `(pid, proc_start)` and optional `want_session`.
+    Requires an explicit matching integer `pid` field."""
+    if not isinstance(rec, dict):
+        return False
+    rpid = rec.get("pid")
+    if isinstance(rpid, bool) or not isinstance(rpid, int) or rpid != pid:
+        return False
+    if not _cca_cc_record_matches(rec, proc_start):
+        return False
+    sid = rec.get("sessionId")
+    if not (isinstance(sid, str) and CCA_ID_RE.fullmatch(sid) and sid not in (".", "..")):
+        return False
+    if want_session is not None and sid != want_session:
+        return False
+    return True
+
+
+def _cca_target_parse_mac_procargs_env(raw: bytes) -> dict | None:
+    """Parse environment variables from a macOS `sysctl KERN_PROCARGS2` buffer:
+    4-byte little-endian `argc`, NUL-terminated `exec_path`, NUL padding, `argc` NUL-terminated argv strings,
+    then NUL-terminated `KEY=VALUE` env strings. Requires `HOME` to be present as proof the env was actually read."""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) < 5:
+        return None
+    argc = int.from_bytes(raw[:4], "little", signed=True)
+    if argc < 0:
+        return None
+    rest = raw[4:]
+    i = rest.find(b"\0")
+    if i <= 0:
+        return None
+    while i < len(rest) and rest[i] == 0:
+        i += 1
+    parts = rest[i:].split(b"\0")
+    if len(parts) < argc:
+        return None
+    env: dict[str, str] = {}
+    for entry in parts[argc:]:
+        if not entry:
+            if env:
+                break
+            continue
+        if b"=" not in entry:
+            continue
+        k, v = entry.split(b"=", 1)
+        ks = k.decode("utf-8", "replace")
+        vs = v.decode("utf-8", "replace")
+        if ks:
+            env[ks] = vs
+    if not env.get("HOME"):
+        return None
+    return env
+
+
+def _cca_target_mac_environ(pid: int) -> dict | None:
+    """macOS: read target process environment via `sysctl KERN_PROCARGS2` (`_pf_mac_procargs`).
+    Returns None if unreadable or if `HOME` is absent."""
+    try:
+        raw = _pf_mac_procargs(int(pid))
+    except OSError:
+        return None
+    return _cca_target_parse_mac_procargs_env(raw)
+
+
+def _cca_target_has_plugin_reg(pid: int, proc_start: str) -> bool:
+    """Whether this state folder's `sessions.json` has a registration for `(pid, proc_start)` written by the
+    plugin's own hooks (never a `day0` registration written by the CLI poller)."""
+    try:
+        if not os.path.isdir(_cca_root()):
+            return False
+        sess = _cca_sessions(_cca_dir())
+    except (OSError, ConfigError):
+        return False
+    return any(r["host_pid"] == pid and r["proc_start"] == proc_start
+               and r.get("source") in CCA_PLUGIN_HOOK_SOURCES for r in sess["regs"])
+
+
+def _cca_target_win_environ(pid: int) -> dict | None:
+    """Windows: read target process state-related env vars (`XDG_STATE_HOME`, `LOCALAPPDATA`) if accessible;
+    returns None when unreadable without elevated PEB access."""
+    return None
+
+
+def _cca_target_state_home_matches(pid: int, proc_start: str | None = None) -> bool:
+    """Verify target process's a4sx state root matches this terminal's `_state_home()` on Linux, macOS, and Windows.
+    Fails closed (False) when unreadable or mismatched."""
+    caller_state = os.path.abspath(_state_home())
+
+    def _same(a: str, b: str) -> bool:
+        try:
+            return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+        except OSError:
+            return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+
+    if pf_mac():
+        env = _cca_target_mac_environ(pid)
+        if env is None:
+            return False
+        raw = env.get("A4SX_STATE_DIR") or env.get("XDG_STATE_HOME")
+        target_state = os.path.abspath(raw) if raw else os.path.abspath(
+            os.path.join(env["HOME"], ".local", "state")
+        )
+        return _same(target_state, caller_state)
+
+    if pf_win():
+        env = _cca_target_win_environ(pid)
+        if env is not None:
+            raw = env.get("A4SX_STATE_DIR") or env.get("XDG_STATE_HOME") or env.get("LOCALAPPDATA")
+            target_state = os.path.abspath(raw) if raw else os.path.abspath(
+                os.path.join(os.path.expanduser("~"), "AppData", "Local")
+            )
+            return _same(target_state, caller_state)
+        # Unreadable PEB env on Windows: accept ONLY if this exact state folder already has a verified
+        # plugin-hook registration (NOT a CLI poller `day0` registration) for `(pid, proc_start)`.
+        if proc_start and _cca_target_has_plugin_reg(pid, proc_start):
+            return True
+        return False
+
+    ok, env_state = _cca_target_proc_environ(pid, "XDG_STATE_HOME")
+    if not ok:
+        return False
+    target_state = os.path.abspath(env_state) if env_state else os.path.abspath(os.path.expanduser("~/.local/state"))
+    return _same(target_state, caller_state)
+
+
+def _cca_target_resolve_config_and_record(pid: int, proc_start: str,
+                                          want_session: str | None = None) -> tuple[str | None, dict | None, str | None]:
+    """Resolve the target session's `CLAUDE_CONFIG_DIR` and verified session record.
+    Returns `(cc_config, rec, err_kind)` where `err_kind` is None, 'no_config', or 'not_live'."""
+    if not pf_win() and not pf_mac():
+        ok, env_dir = _cca_target_proc_environ(pid, "CLAUDE_CONFIG_DIR")
+        if not ok:
+            return None, None, "no_config"
+        cfg = os.path.abspath(env_dir) if env_dir else os.path.abspath(os.path.join(os.path.expanduser("~"), ".claude"))
+        rec = _cell_attach_read_json(os.path.join(cfg, "sessions", f"{int(pid)}.json"))
+        if not _cca_target_record_ok(rec, pid, proc_start, want_session):
+            return None, None, "not_live"
+        return cfg, rec, None
+
+    cands: list[str] = []
+    seen: set[str] = set()
+    for raw in (_cca_target_reg_cc_config(pid, proc_start),
+                os.path.join(os.path.expanduser("~"), ".claude"),
+                os.environ.get("CLAUDE_CONFIG_DIR")):
+        if isinstance(raw, str) and raw:
+            ab = os.path.abspath(raw)
+            try:
+                key = os.path.normcase(os.path.realpath(ab))
+            except OSError:
+                key = os.path.normcase(ab)
+            if key not in seen:
+                seen.add(key)
+                cands.append(ab)
+    found_any_file = False
+    matches: list[tuple[str, dict]] = []
+    for cand in cands:
+        p = os.path.join(cand, "sessions", f"{int(pid)}.json")
+        if os.path.lexists(p):
+            found_any_file = True
+            rec = _cell_attach_read_json(p)
+            if _cca_target_record_ok(rec, pid, proc_start, want_session):
+                matches.append((cand, rec))
+    if len(matches) == 1:
+        return matches[0][0], matches[0][1], None
+    if len(matches) > 1:
+        return None, None, "no_config"
+    return None, None, ("not_live" if found_any_file else "no_config")
+
+
+def _cca_target_find_by_session(want_session: str) -> tuple[int | None, str | None]:
+    """Resolve `--target-session` without `--target-pid` by scanning verified live Claude Code sessions."""
+    cand_pids: set[int] = set()
+    try:
+        sess = _cca_sessions(_cca_dir())
+        for r in sess["regs"]:
+            if r.get("session_id") == want_session and isinstance(r.get("host_pid"), int):
+                cand_pids.add(r["host_pid"])
+    except (OSError, ConfigError):
+        pass
+    for raw in (os.path.join(os.path.expanduser("~"), ".claude"), os.environ.get("CLAUDE_CONFIG_DIR")):
+        if not (isinstance(raw, str) and raw):
+            continue
+        sdir = os.path.join(os.path.abspath(raw), "sessions")
+        try:
+            names = os.listdir(sdir)
+        except OSError:
+            continue
+        for n in names:
+            if not n.endswith(".json"):
+                continue
+            stem = n[:-5]
+            p_int = _cca_target_parse_pid(stem)
+            if p_int is None:
+                continue
+            rec = _cell_attach_read_json(os.path.join(sdir, n))
+            if isinstance(rec, dict) and rec.get("sessionId") == want_session:
+                cand_pids.add(p_int)
+    verified: list[int] = []
+    for pid in sorted(cand_pids):
+        f = _proc_facts(pid)
+        if not f or not f.get("mine"):
+            continue
+        start = "" if f.get("start") is None else str(f.get("start"))
+        if start in ("", "0") or not _cca_target_exe_is_claude(_cca_target_proc_exe(pid), f.get("argv")):
+            continue
+        cfg, rec, err = _cca_target_resolve_config_and_record(pid, start, want_session=want_session)
+        if err is None and cfg and rec:
+            verified.append(pid)
+    if len(verified) == 1:
+        return verified[0], None
+    if len(verified) > 1:
+        return None, CELL_ATTACH_TEXT_TARGET_SESSION_MULTI.format(sid=_mesh_clean(want_session, 128))
+    return None, CELL_ATTACH_TEXT_TARGET_SESSION_NONE.format(sid=_mesh_clean(want_session, 128))
+
+
+def _cca_target_already_cell(pid: int, proc_start: str, sid: str, cc_config: str, proc_info: dict) -> str | None:
+    """Return existing cell name if target is already bound in bindings.json or started by `a4sx launch`, else None."""
+    if os.path.isdir(_cca_root()):
+        b = _cca_binding((pid, proc_start))
+        if b:
+            return str(b.get("cell") or b.get("instance_id") or "?")
+        try:
+            binds = _cca_bindings(_cca_dir())
+            bs = binds["sessions"].get(sid)
+            if isinstance(bs, dict):
+                return str(bs.get("cell") or bs.get("instance_id") or "?")
+        except (OSError, ConfigError):
+            pass
+    running = _mesh_running_cells(None)
+    for row in running:
+        if row.get("harness_pid") == pid and not row.get("attached"):
+            return str(row.get("name") or row.get("instance_id") or "?")
+    cur_pid = proc_info.get("ppid")
+    child_start = proc_start
+    for _ in range(4):
+        if not isinstance(cur_pid, int) or cur_pid <= (4 if pf_win() else 1):
+            break
+        pf = _proc_facts(cur_pid)
+        if pf is None:
+            break
+        pstart = "" if pf.get("start") is None else str(pf.get("start"))
+        if not _started_after(child_start, pstart):
+            break
+        if pf.get("mine") and _argv_is_cell_launch(pf.get("argv")):
+            cname = _argv_flag_value(pf.get("argv") or [], "--cell")
+            if not cname or cname == "-":
+                for row in running:
+                    if row.get("launcher_pid") == cur_pid and row.get("name"):
+                        cname = row["name"]
+                        break
+            return str(cname or "unknown")
+        nxt = pf.get("ppid")
+        if nxt == cur_pid:
+            break
+        child_start, cur_pid = pstart, nxt
+    mark = os.path.join(cc_config, IPC_OVERLAY_MARKER)
+    if os.path.isfile(mark) and not os.path.islink(mark):
+        cname = os.path.basename(os.path.dirname(os.path.normpath(cc_config))) or "unknown"
+        return cname
+    return None
+
+
+def _cca_target_plugin_loaded(pid: int, proc_start: str, sid: str) -> bool:
+    """Whether the a4sx plugin has actively loaded in this target session (hook registration or mode file)."""
+    try:
+        if not os.path.isdir(_cca_root()):
+            return False
+        d = _cca_dir()
+        sess = _cca_sessions(d)
+        if any(r["host_pid"] == pid and r["proc_start"] == proc_start and r["session_id"] == sid
+               and r.get("source") in CCA_PLUGIN_HOOK_SOURCES for r in sess["regs"]):
+            return True
+        if os.path.isfile(os.path.join(d, "modes", sid + ".json")):
+            return True
+    except (OSError, ConfigError):
+        pass
+    return False
+
+
+def _cca_target_inbound_host_state(cc_config: str, cwd: str) -> str | None:
+    """Evaluate Claude Code's `crossSessionInbound` settings layers (D-B rule, §41.I.2.5):
+    'refused_by_host', 'held_by_host', or None (accept/unset)."""
+    out: set[str] = set()
+    user = [os.path.join(cc_config, "settings.json")] if isinstance(cc_config, str) and cc_config else []
+    project: list[str] = []
+    if isinstance(cwd, str) and cwd and os.path.isabs(cwd):
+        project = [os.path.join(cwd, ".claude", "settings.json"), os.path.join(cwd, ".claude", "settings.local.json")]
+    managed = list(_mesh_managed_settings_paths())
+    for m in list(managed):
+        d = os.path.join(os.path.dirname(m), "managed-settings.d")
+        try:
+            names = sorted(n for n in os.listdir(d) if n.lower().endswith(".json"))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            out.add("hold")
+            continue
+        managed += [os.path.join(d, n) for n in names]
+    for p, accept_ok in [(x, True) for x in user] + [(x, False) for x in project] + [(x, True) for x in managed]:
+        try:
+            with open(p, encoding="utf-8-sig") as f:
+                data = json.loads(f.read(1 << 20))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            out.add("hold")
+            continue
+        if not isinstance(data, dict):
+            out.add("hold")
+            continue
+        if "crossSessionInbound" not in data:
+            continue
+        v = data["crossSessionInbound"]
+        if v == "accept":
+            if accept_ok:
+                out.add("accept")
+        elif v in ("hold", "refuse"):
+            out.add(v)
+        else:
+            out.add("hold")
+    if "refuse" in out:
+        return "refused_by_host"
+    if "hold" in out:
+        return "held_by_host"
+    return None
+
+
+def _cca_target_reverify_locked(pid, proc_start, sid: str, cc_config, sess: dict, binds: dict) -> bool:
+    """TOCTOU re-verification executed UNDER `_CcaLock(d)` immediately before writing `bindings.json`:
+    verifies live process, same-user uid/SID, proc_start, real kernel exe, session record pid/start/sessionId,
+    and that neither `(pid, proc_start)` nor `sid` has become bound in `binds`."""
+    if not (isinstance(pid, int) and not isinstance(pid, bool) and 1 <= pid <= CELL_ATTACH_TARGET_PID_MAX
+            and isinstance(proc_start, str) and proc_start not in ("", "0")
+            and isinstance(sid, str) and CCA_ID_RE.fullmatch(sid)
+            and isinstance(cc_config, str) and cc_config):
+        return False
+    f = _proc_facts(pid)
+    if (f is None or not f.get("mine") or str(f.get("start")) != proc_start
+            or not _cca_target_exe_is_claude(_cca_target_proc_exe(pid), f.get("argv"))):
+        return False
+    rec = _cell_attach_read_json(os.path.join(cc_config, "sessions", f"{int(pid)}.json"))
+    if not _cca_target_record_ok(rec, pid, proc_start, want_session=sid):
+        return False
+    if _cca_resolve(sess, binds, (pid, proc_start)) is not None:
+        return False
+    if sid in binds["sessions"]:
+        return False
+    return True
+
+
+def _cca_target_reverify(pid, proc_start, sid: str, cc_config) -> bool:
+    """Pre-store TOCTOU re-verification: exact immutable `(pid, proc_start, sessionId)` must still be alive,
+    same-user, verified real Claude Code exe, match its session record, and not yet be bound."""
+    try:
+        if os.path.isdir(_cca_root()):
+            d = _cca_dir()
+            sess, binds = _cca_sessions(d), _cca_bindings(d)
+        else:
+            sess, binds = {"v": 1, "seq": 0, "regs": []}, {"v": 1, "seq": 0, "sessions": {}}
+    except (OSError, ConfigError):
+        return False
+    return _cca_target_reverify_locked(pid, proc_start, sid, cc_config, sess, binds)
+
+
+def _cell_attach_target_run(a, name: str | None, want_mesh: str | None, join) -> int:
+    """Handle `cell attach --target-pid <PID> [--target-session <SID>]` from an external terminal."""
+    if _mesh_in_harness() or os.environ.get("A4SX_CELL", ""):
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_IN_HARNESS)
+    harness = getattr(a, "harness", None)
+    if harness is not None and str(harness).strip().lower() not in ("", "claude-code", "claude", "claude-attach"):
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_CLAUDE_ONLY)
+    raw_pid = getattr(a, "target_pid", None)
+    tsid = getattr(a, "target_session", None)
+    if tsid is not None:
+        if not (isinstance(tsid, str) and CCA_ID_RE.fullmatch(tsid) and tsid not in (".", "..")):
+            return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_SESSION_BAD.format(sid=_mesh_clean(tsid, 64)))
+    if raw_pid is not None:
+        pid = _cca_target_parse_pid(raw_pid)
+        if pid is None:
+            return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_PID_BAD)
+    else:
+        pid, err_text = _cca_target_find_by_session(tsid)
+        if pid is None:
+            return _cell_attach_fail(a, err_text)
+    f = _proc_facts(pid)
+    start = "" if (f is None or f.get("start") is None) else str(f.get("start"))
+    if (f is None or not f.get("mine") or start in ("", "0")
+            or not _cca_target_exe_is_claude(_cca_target_proc_exe(pid), f.get("argv"))):
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_NOT_LIVE.format(pid=pid))
+    cc_config, rec, err_kind = _cca_target_resolve_config_and_record(pid, start, want_session=tsid)
+    if err_kind == "no_config":
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_NO_CONFIG.format(pid=pid))
+    if err_kind is not None or not cc_config or not rec:
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_NOT_LIVE.format(pid=pid))
+    if not _cca_target_state_home_matches(pid, start):
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_STATE_MISMATCH.format(pid=pid))
+    sid = rec["sessionId"]
+    existing = _cca_target_already_cell(pid, start, sid, cc_config, f)
+    if existing is not None:
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_ALREADY_CELL.format(pid=pid, cell=existing))
+    if not _mesh_server_spec_at_least(_mesh_reg_base(), CELL_ATTACH_TARGET_SPEC_MIN):
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_SERVER_OLD)
+    target_payload = _cca_target_build_payload(pid, rec, start)
+    if target_payload is None:
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_NOT_LIVE.format(pid=pid))
+    cwd = (_cca_target_proc_cwd(pid) if (not pf_win() and not pf_mac()) else None) or (
+        rec.get("cwd") if isinstance(rec.get("cwd"), str) else ""
+    )
+    plugin_loaded = _cca_target_plugin_loaded(pid, start, sid)
+    inbound_host_state = _cca_target_inbound_host_state(cc_config, cwd)
+    os.makedirs(_state_home(), exist_ok=True)
+    # Unconditional fresh browser confirmation: never reuse an existing claim or --as shortcut
+    _cell_attach_claim_status_drop(sid)
+    return _cell_attach_claim(a, sid, (pid, start), cwd, name, want_mesh, join,
+                              target_info={"payload": target_payload, "cc_config": cc_config,
+                                           "plugin_loaded": plugin_loaded,
+                                           "inbound_host_state": inbound_host_state})
+
+
 def _cell_attach_run(a) -> int:
     join, want_mesh, name = getattr(a, "join", None), getattr(a, "mesh", None), getattr(a, "agent_as", None)
     if join is not None and join != "-":
@@ -61576,6 +62587,10 @@ def _cell_attach_run(a) -> int:
                                     "was sent")
     _CCA_HOST_ERR.clear()
     _CELL_ATTACH_PLUGIN_SAY.clear()
+    if getattr(a, "target_pid", None) is not None or getattr(a, "target_session", None) is not None:
+        return _cell_attach_target_run(a, name, want_mesh, join)
+    if getattr(a, "harness", None) is not None:
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_HARNESS_REQUIRES_TARGET)
     host = _cca_host()
     if host is None and pf_mac() and _CCA_HOST_ERR:   # [mac-untested]: the walk failed, not "no session"
         return _cell_attach_fail(a, CELL_ATTACH_TEXT_MAC_UNTESTED.format(what=f"cell attach: {_CCA_HOST_ERR[0]}"))
@@ -61691,10 +62706,15 @@ def _cell_attach_pending(a, sid: str, c: dict) -> int:
     doc = {"v": 1, "state": "approve_in_browser", "session_id": sid, "verification_url": url, "user_code": code,
            "expires_in": left, "mesh_id": c.get("mesh_id"), "say": say, "next": CCA_TEXT_NEXT_APPROVE}
     doc.update(_cell_attach_common(a, sid))
+    if "plugin_loaded" in c:
+        doc["plugin_loaded"] = bool(c["plugin_loaded"])
+    if "inbound_host_state" in c:
+        doc["inbound_host_state"] = c["inbound_host_state"]
     return _cell_attach_emit(a, doc)
 
 
-def _cell_attach_claim(a, sid: str, host, cwd: str, name: str | None, want_mesh: str | None, join) -> int:
+def _cell_attach_claim(a, sid: str, host, cwd: str, name: str | None, want_mesh: str | None, join,
+                       target_info: dict | None = None) -> int:
     """5. A new claim: POST it (with the invite for `--join -`), start the detached poller with the poll secret on its
     stdin, write the claim status, answer approve_in_browser. Never opens the browser (§41.I.1.4)."""
     base = _mesh_reg_base()
@@ -61704,21 +62724,32 @@ def _cell_attach_claim(a, sid: str, host, cwd: str, name: str | None, want_mesh:
         _LAUNCH_JOIN["read"] = True
         secret = _launch_join_secret_now()
     try:
-        claim = _mesh_claim_start(base, name, join=secret, mesh=want_mesh)
+        claim = _mesh_claim_start(base, name, join=secret, mesh=want_mesh,
+                                  target=target_info["payload"] if isinstance(target_info, dict) else None,
+                                  require_target=isinstance(target_info, dict))
     finally:
         secret = None
         _LAUNCH_JOIN.clear()
     if claim.get("join_unsupported"):
         return _cell_attach_fail(a, CELL_ATTACH_TEXT_JOIN_UNSUPPORTED.format(prog=PROG))
+    if claim.get("target_unsupported"):
+        return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_SERVER_OLD)
     url = f"{_scheme_for(base)}://{base}/meshes/claim#{claim['claim_id']}"
     ttl = claim["ttl"]
     expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + ttl))
-    _cell_attach_claim_status_write(sid, {
+    status_doc = {
         "state": "approve_in_browser", "verification_url": url, "user_code": claim["user_code"], "expires_at": expires,
         "cell": None, "mesh_id": want_mesh, "mesh_name": None, "poller_pid": None, "poller_start": None,
-        "machine": bool(claim.get("machine")), "host": claim.get("host"), "text": None})
+        "machine": bool(claim.get("machine")), "host": claim.get("host"), "text": None}
+    if isinstance(target_info, dict):
+        status_doc["plugin_loaded"] = bool(target_info.get("plugin_loaded"))
+        status_doc["inbound_host_state"] = target_info.get("inbound_host_state")
+    _cell_attach_claim_status_write(sid, status_doc)
     job = {"claim_id": claim["claim_id"], "poll_secret": claim["poll_secret"], "ttl": ttl, "base": base,
            "want_mesh": want_mesh, "session_id": sid, "host_pid": host[0], "proc_start": host[1], "cwd": cwd}
+    if isinstance(target_info, dict):
+        job["target_mode"] = True
+        job["cc_config"] = target_info.get("cc_config")
     data = json.dumps(job).encode()
     job.clear()
     claim.pop("poll_secret", None)
@@ -61740,8 +62771,10 @@ def _cell_attach_claim(a, sid: str, host, cwd: str, name: str | None, want_mesh:
             b = _cca_binding(host)
             entry = _cell_attach_entry_by_iid((b or {}).get("instance_id") or "")
             if entry:
+                tmeta = ({"plugin_loaded": c.get("plugin_loaded"), "inbound_host_state": c.get("inbound_host_state")}
+                         if isinstance(target_info, dict) else None)
                 return _cell_attach_attached(a, sid, entry, "running" if _cca_proxy_state(entry["instance_id"])
-                                             else "starting")
+                                             else "starting", target_meta=tmeta)
         _cell_attach_claim_status_drop(sid)
         return _cell_attach_emit(a, {"v": 1, "state": c.get("state") or "failed", "say": [str(c.get("text") or "")]})
     return _cell_attach_pending(a, sid, c)
@@ -61829,11 +62862,20 @@ def _cell_attach_poll_main() -> int:
         except (OSError, ConfigError) as e:
             print(f"{PROG}: the claim status can't be written ({_mesh_clean(e, 200)})", file=sys.stderr)
         return 0 if state == "attached" else 1
+    target_mode = bool(job.get("target_mode"))
+    cc_config = job.get("cc_config") if isinstance(job.get("cc_config"), str) else None
+    hp, hs = job.get("host_pid"), job.get("proc_start")
+    host = (hp, hs) if isinstance(hp, int) and not isinstance(hp, bool) and isinstance(hs, str) else None
     try:
         try:
             reply = _mesh_claim_wait(base, claim, CELL_ATTACH_FLAG)
         finally:
             claim.clear()   # the poll secret is done with
+        if target_mode and not _cca_target_reverify(hp, hs, sid, cc_config):
+            key = reply.get("token") if isinstance(reply, dict) else None
+            if isinstance(key, str):
+                _mesh_cell_revoke_new(base, key)
+            return done("failed", CELL_ATTACH_TEXT_TARGET_NOT_LIVE.format(pid=hp))
         entry = _cell_attach_store(base, reply)
         reply = None
     except SystemExit as e:
@@ -61854,20 +62896,39 @@ def _cell_attach_poll_main() -> int:
     if entry.get("mesh_id") is None:
         return done("standalone", CELL_ATTACH_TEXT_STANDALONE.format(name=entry["name"], prog=PROG),
                     cell=entry["name"])
-    hp, hs = job.get("host_pid"), job.get("proc_start")
-    host = (hp, hs) if isinstance(hp, int) and not isinstance(hp, bool) and isinstance(hs, str) else None
     try:
-        _cca_bind(sid, entry, cwd, host)
+        if target_mode and host is not None and _cca_session_for(host) != sid:
+            _cca_register(host, sid, "day0", cwd, cc_config=cc_config)
+        if target_mode and cc_config:
+            _cca_bind(sid, entry, cwd, host, cc_config=cc_config,
+                      verify_locked=lambda sess, binds: _cca_target_reverify_locked(hp, hs, sid, cc_config, sess, binds))
+        else:
+            _cca_bind(sid, entry, cwd, host)
+    except ValueError as e:
+        if target_mode and str(e) == "target verification failed":
+            return done("failed", CELL_ATTACH_TEXT_TARGET_NOT_LIVE.format(pid=hp), cell=entry["name"])
+        return done("failed", _mesh_clean(e, 300) or type(e).__name__, cell=entry["name"])
     except Exception as e:   # noqa: BLE001
         return done("failed", _mesh_clean(e, 300) or type(e).__name__, cell=entry["name"])
+    if target_mode:
+        try:
+            mdir = os.path.join(_cca_dir(), CCA_MODES_DIR)
+            pf_makedirs_private(mdir)
+            ctx_line = CCA_TEXT_H_CONTEXT.format(cell=_mesh_clean(entry.get("name"), 64), mesh=_cca_mesh_label(entry))
+            pf_write_private(os.path.join(mdir, sid + ".pending_ctx"), (ctx_line + "\n").encode("utf-8"))
+        except Exception:   # noqa: BLE001 — best effort; never blocks attach
+            pass
     _cell_attach_start_proxy(entry)
     why = _cell_attach_mesh_why(entry)
     if why:   # 0.59.188 (f)
         return done("failed", CCA_TEXT_MESH_STOPPED.format(cell=entry["name"], why=why), cell=entry["name"],
                     mesh_id=entry["mesh_id"], mesh_name=entry.get("mesh_name"))
+    extra = ({"plugin_loaded": _cca_target_plugin_loaded(hp, hs, sid),
+              "inbound_host_state": _cca_target_inbound_host_state(cc_config or "", cwd)}
+             if target_mode else {})
     return done("attached", CELL_ATTACH_TEXT_DONE.format(cell=entry["name"],
                                                          mesh=entry.get("mesh_name") or entry["mesh_id"]),
-                cell=entry["name"], mesh_id=entry["mesh_id"], mesh_name=entry.get("mesh_name"))
+                cell=entry["name"], mesh_id=entry["mesh_id"], mesh_name=entry.get("mesh_name"), **extra)
 
 
 # --- `plugin install claude-code`: the a4sx plugin for Claude Code, built from this signed a4sx only ---------------------
@@ -84838,6 +85899,9 @@ def main() -> int:
     q.add_argument("--mesh", metavar="MESH_ID")
     q.add_argument("--as", dest="agent_as", metavar="NAME")
     q.add_argument("--join", metavar="-", help=CELL_ATTACH_TEXT_HELP_JOIN)
+    q.add_argument("--target-pid", dest="target_pid", metavar="PID", help=CELL_ATTACH_TEXT_HELP_TARGET_PID)
+    q.add_argument("--target-session", dest="target_session", metavar="SID", help=CELL_ATTACH_TEXT_HELP_TARGET_SESSION)
+    q.add_argument("--harness", metavar="HARNESS", help=argparse.SUPPRESS)
     q.add_argument("--json", action="store_true")
     q.add_argument(CELL_ATTACH_POLL_FLAG, dest="cca_poll", action="store_true", help=argparse.SUPPRESS)
     q.set_defaults(fn=cmd_cell_attach)
