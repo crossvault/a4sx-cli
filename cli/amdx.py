@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""a4sx (formerly `amdx`) — one CLI for your PRIVATE session library + launching sessions.
+"""a4sx — one CLI for your PRIVATE session library + launching sessions.
 
 The command is `a4sx` (CLI_NAME below); `amdx` keeps working as an alias for the same code, and
 help/usage names whichever of the two you typed. This file is served at BOTH /cli/a4sx.py and
@@ -93,6 +93,8 @@ PF_TRUSTED_SIDS = ("S-1-5-18", "S-1-5-32-544")     # SYSTEM and Administrators (
 #: DACL of OWNER RIGHTS, SYSTEM and Administrators, so a dir a4sx (or any Python tool) made that way grants its owner
 #: full control through it. That is private exactly when the owner is you or SYSTEM, and only then (pf_owner_rights_ok)
 PF_OWNER_RIGHTS = "S-1-3-4"
+PF_CREATOR_OWNER = "S-1-3-0"                       # CREATOR OWNER: allowed only on INHERIT_ONLY (0x08) ACEs
+PF_INHERIT_ONLY_ACE = 0x08                         # ACE applies only to child objects, not the dir itself
 PF_WRITE_BITS = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
 PF_SYNCHRONIZE = 0x100000
 PF_PIPE_PREFIXES = ("\\\\.\\pipe\\", "\\\\?\\pipe\\", "//./pipe/")
@@ -167,26 +169,43 @@ def pf_open_regular(path, flags=None, mode=0o600, follow=False):
     return fd
 
 
-def pf_acl_private(owner, aces, write_only=False):
-    """The Windows decision of pf_owned_private: `aces` is [(type, flags, mask, sid)] as the DACL lists them,
-    None for a NULL DACL (everyone gets everything). An OWNER RIGHTS ACE counts as the owner's own access only when
-    the owner is you or SYSTEM (pf_owner_rights_ok); with any other owner, Administrators included, it is refused."""
-    trusted = (pf_uid(),) + PF_TRUSTED_SIDS
-    if aces is None or owner not in trusted:
+def pf_acl_aces_private(owner, aces, user_sid, write_only=False, is_admin_member=None):
+    """Pure decision helper for pf_acl_private: `aces` is [(type, flags, mask, sid)] as the DACL lists them,
+    None for a NULL DACL (everyone gets everything). Inspects ALL allow ACEs including INHERIT_ONLY (flags & 0x08)
+    entries that children inherit: CREATOR OWNER (S-1-3-0) is allowed ONLY when INHERIT_ONLY is set, and
+    OWNER RIGHTS (S-1-3-4) counts as the owner's own access only when owner is user_sid or SYSTEM. Fails closed
+    on NULL DACL, untrusted owner, unknown ACE types (kind not in (0, 1)), missing SIDs, or any untrusted SID."""
+    if not user_sid or aces is None:
+        return False
+    trusted = (user_sid,) + PF_TRUSTED_SIDS
+    if owner not in trusted:
         return False
     for kind, flags, amask, sid in aces:
-        if kind == 1 or flags & 0x08:            # an access-denied ACE, or one that only children inherit
+        if kind == 1:                            # ACCESS_DENIED_ACE
             continue
         if kind != 0:                            # object or callback ACEs: never ours, so not private
             return False
         if not amask & (PF_WRITE_BITS if write_only else ~PF_SYNCHRONIZE & 0xFFFFFFFF):
             continue
+        if not sid:                              # missing SID: fail closed
+            return False
         if sid == PF_OWNER_RIGHTS:
-            if not pf_owner_rights_ok(owner):
+            if owner not in (user_sid, "S-1-5-18"):
                 return False
-        elif not pf_trusted_sid(sid):
+        elif sid == PF_CREATOR_OWNER:            # CREATOR OWNER: allowed only on INHERIT_ONLY ACEs
+            if not (flags & PF_INHERIT_ONLY_ACE):
+                return False
+        elif sid not in trusted and not (is_admin_member and is_admin_member(sid)):
             return False
     return True
+
+
+def pf_acl_private(owner, aces, write_only=False):
+    """The Windows decision of pf_owned_private: `aces` is [(type, flags, mask, sid)] as the DACL lists them,
+    None for a NULL DACL (everyone gets everything). An OWNER RIGHTS ACE counts as the owner's own access only when
+    the owner is you or SYSTEM (pf_owner_rights_ok); with any other owner, Administrators included, it is refused.
+    INHERIT_ONLY (0x08) allow ACEs are inspected because child files inherit them (CREATOR OWNER allowed only with 0x08)."""
+    return pf_acl_aces_private(owner, aces, pf_uid(), write_only=write_only, is_admin_member=_pf_win_admin_member)
 
 
 def pf_owner_rights_ok(owner):
@@ -1132,16 +1151,17 @@ def pf_win_fd_path(fd):
     return "\\\\" + p[8:] if p.startswith("\\\\?\\UNC\\") else (p[4:] if p.startswith("\\\\?\\") else p)
 
 def pf_win_utf8_stdio():
-    """0.45.1 (owner, Windows): Python writes a pipe or a file in the ANSI code page (cp1252), so « » and — in a
-    refusal reached the agent host, which reads UTF-8, as U+FFFD. A process whose output another a4sx process reads
-    (a launch under the agent host, the ipc-proxy into its log) writes UTF-8 there instead; a console keeps
-    Python's own Unicode output. POSIX: nothing changes."""
+    """0.45.1 (owner, Windows): Python reads and writes a pipe or a file in the ANSI code page (cp1252), so « » and —
+    in a refusal reached the agent host, which reads UTF-8, as U+FFFD, and UTF-8 JSON piped into stdin was mojibaked
+    as Latin-1/cp1252 (e.g. «» -> Â«Â»). A process whose stdio is piped (a launch under the agent host, the ipc-proxy
+    into its log, an MCP stdio server) uses UTF-8 there instead; a console keeps Python's own Unicode I/O. POSIX:
+    nothing changes."""
     if not pf_win():
         return
-    for s in (_pf_sys.stdout, _pf_sys.stderr):
+    for s, err in ((_pf_sys.stdin, "replace"), (_pf_sys.stdout, "backslashreplace"), (_pf_sys.stderr, "backslashreplace")):
         try:
             if s is not None and not s.isatty() and (s.encoding or "").lower().replace("-", "") != "utf8":
-                s.reconfigure(encoding="utf-8", errors="backslashreplace")
+                s.reconfigure(encoding="utf-8", errors=err)
         except (AttributeError, OSError, ValueError):
             pass
 #: 0.59.193: the Linux binary carries the build machine's OpenSSL, which looks for the trusted certificates where that
@@ -1197,7 +1217,7 @@ PF_CA_SET = pf_frozen_linux_ca()
 # === PLATFORM END ===
 
 
-__version__ = "0.59.196"   # CLI version — bump on every change to this file
+__version__ = "1.0.0"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,
@@ -1271,12 +1291,31 @@ def _env(name: str, prefixes: tuple = ENV_PREFIXES) -> str:
     return _env_src(name, prefixes)[1]
 
 
+# tester-approved (cell01, 2026-12-20), verbatim — texts-cli10-1 (19d45189)
+ENV_TEXT_LEGACY_WARN = "{prog}: note: {old} is deprecated; use {new} instead."
+_LEGACY_ENV_WARNED: set[str] = set()
+
+
+def _legacy_env_warn(old: str, new: str) -> None:
+    """Emit a one-line stderr deprecation notice once per legacy AGENT_MDX_* var, suppressed on --json / A4SX_HINTS=0."""
+    if old in _LEGACY_ENV_WARNED:
+        return
+    if "--json" in sys.argv[1:]:
+        return
+    if (os.environ.get("A4SX_HINTS") or "").strip().lower() in ("0", "false", "no", "off"):
+        return
+    _LEGACY_ENV_WARNED.add(old)
+    print(ENV_TEXT_LEGACY_WARN.format(prog=PROG, old=old, new=new), file=sys.stderr)
+
+
 def _env_src(name: str, prefixes: tuple = ENV_PREFIXES) -> tuple[str, str]:
     """(variable that supplied the value, value) — for messages that must name the variable.
     Unset everywhere -> the PRIMARY name (A4SX_X), never the older AGENT_MDX_X (#1386)."""
     for p in prefixes:
         v = (os.environ.get(p + name) or "").strip()
         if v:
+            if p == "AGENT_MDX_" and prefixes[0] != "AGENT_MDX_":
+                _legacy_env_warn(p + name, prefixes[0] + name)
             return p + name, v
     return prefixes[0] + name, ""
 
@@ -7175,7 +7214,10 @@ def _resolve_key_ref(ref: str) -> str:
         else:
             raise ConfigError("key_ref keyring: needs secret-tool (Linux) or security (macOS); use env: or file:")
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, env=_helper_env(KEYRING_HELPER_ENV))
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=10,
+                               env=_helper_env(KEYRING_HELPER_ENV))
+        except UnicodeDecodeError:
+            raise ConfigError("key_ref keyring: " + KEY_TEXT_NOT_UTF8) from None
         except (OSError, subprocess.TimeoutExpired):
             raise ConfigError("key_ref keyring: the keyring did not answer")
         v = (r.stdout or "").strip()
@@ -9312,7 +9354,7 @@ def _qr_lines(text: str) -> list[str]:
     try:
         # #3353: the text on stdin, never on the command line (it can be the whole sign-in link)
         out = subprocess.run([exe, "-t", "UTF8", "-m", "1"], input=text, capture_output=True, text=True,
-                             timeout=5, check=True, env=_helper_env()).stdout
+                             encoding="utf-8", errors="replace", timeout=5, check=True, env=_helper_env()).stdout
     except Exception:
         return []
     return out.rstrip("\n").splitlines()
@@ -9518,9 +9560,6 @@ def cmd_push(a) -> int:
 
     base = _load_lib()["base"]   # the apex; the library is resolved from your account server-side
     token = _load_session()
-    if a.tag or a.id or a.desc:
-        print("note: --tag/--id/--desc are not used by the apex library; only --label/--title apply.",
-              file=sys.stderr)
     from urllib.parse import urlencode
     into = getattr(a, "into", None)
     q = {k: v for k, v in (("label", a.label), ("title", a.title), ("into", into)) if v}
@@ -13284,8 +13323,8 @@ def _codex_version(exe: str) -> tuple | None:
     import subprocess
     try:
         out = subprocess.run([exe, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             timeout=20, env=_agent_probe_env()).stdout
-    except (OSError, subprocess.SubprocessError):
+                             encoding="utf-8", errors="strict", timeout=20, env=_agent_probe_env()).stdout
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
     m = re.search(r"(\d+)\.(\d+)\.(\d+)", out or "")
     return tuple(int(x) for x in m.groups()) if m else None
@@ -15059,10 +15098,18 @@ def _grok_mesh_mcp_main() -> int:
     shown: list = [None]   # the tool names the client was last given
     calls: list = []       # browser calls on their own threads
 
+    in_buf = getattr(sys.stdin, "buffer", None)
+    out_buf = getattr(sys.stdout, "buffer", None)
+
     def out(o):
+        data = json.dumps(o) + "\n"
         with lock:
-            sys.stdout.write(json.dumps(o) + "\n")
-            sys.stdout.flush()
+            if out_buf is not None:
+                out_buf.write(data.encode("utf-8"))
+                out_buf.flush()
+            else:
+                sys.stdout.write(data)
+                sys.stdout.flush()
 
     def tools() -> list[dict]:
         b = _browser_mesh_tools(_browser_mesh_cells(dirs, _grok_mesh_notices_dir()))
@@ -15101,10 +15148,33 @@ def _grok_mesh_mcp_main() -> int:
             if changed:
                 out({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
 
-    for line in iter(lambda: sys.stdin.readline(GROK_MESH_LINE_MAX + 1), ""):
-        if len(line) > GROK_MESH_LINE_MAX:   # never read past a line this long; the rest of it is dropped
+    def _read_mcp_line():
+        if in_buf is not None:
+            raw = in_buf.readline(GROK_MESH_LINE_MAX + 1)
+            if not raw:
+                return ""
+            if len(raw) > GROK_MESH_LINE_MAX:
+                while raw and not raw.endswith(b"\n"):
+                    raw = in_buf.readline(GROK_MESH_LINE_MAX + 1)
+                return None
+            return raw.decode("utf-8")
+        line = sys.stdin.readline(GROK_MESH_LINE_MAX + 1)
+        if not line:
+            return ""
+        if len(line) > GROK_MESH_LINE_MAX:
             while line and not line.endswith("\n"):
                 line = sys.stdin.readline(GROK_MESH_LINE_MAX + 1)
+            return None
+        return line
+
+    while True:
+        try:
+            line = _read_mcp_line()
+        except UnicodeDecodeError:
+            continue
+        if line == "":
+            break
+        if line is None:
             continue
         try:
             m = json.loads(line)
@@ -16675,13 +16745,45 @@ def _cca_mcp_main() -> int:
     tools = [CCA_STATUS_TOOL] + GROK_MESH_TOOLS + [CCA_READ_TOOL]
     names = {t["name"] for t in tools}
 
+    in_buf = getattr(sys.stdin, "buffer", None)
+    out_buf = getattr(sys.stdout, "buffer", None)
+
     def out(o):
-        sys.stdout.write(json.dumps(o) + "\n")
-        sys.stdout.flush()
-    for line in iter(lambda: sys.stdin.readline(GROK_MESH_LINE_MAX + 1), ""):
-        if len(line) > GROK_MESH_LINE_MAX:   # never read past a line this long; the rest of it is dropped
+        data = json.dumps(o) + "\n"
+        if out_buf is not None:
+            out_buf.write(data.encode("utf-8"))
+            out_buf.flush()
+        else:
+            sys.stdout.write(data)
+            sys.stdout.flush()
+
+    def _read_mcp_line():
+        if in_buf is not None:
+            raw = in_buf.readline(GROK_MESH_LINE_MAX + 1)
+            if not raw:
+                return ""
+            if len(raw) > GROK_MESH_LINE_MAX:
+                while raw and not raw.endswith(b"\n"):
+                    raw = in_buf.readline(GROK_MESH_LINE_MAX + 1)
+                return None
+            return raw.decode("utf-8")
+        line = sys.stdin.readline(GROK_MESH_LINE_MAX + 1)
+        if not line:
+            return ""
+        if len(line) > GROK_MESH_LINE_MAX:
             while line and not line.endswith("\n"):
                 line = sys.stdin.readline(GROK_MESH_LINE_MAX + 1)
+            return None
+        return line
+
+    while True:
+        try:
+            line = _read_mcp_line()
+        except UnicodeDecodeError:
+            continue
+        if line == "":
+            break
+        if line is None:
             continue
         try:
             m = json.loads(line)
@@ -17581,8 +17683,9 @@ def _grok_version(exe: str) -> tuple | None:
     import subprocess
     try:
         out = subprocess.run([exe, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             timeout=30, env=_agent_probe_env()).stdout   # 30 s: Omarchy's mise may install it on first use
-    except (OSError, subprocess.SubprocessError):
+                             encoding="utf-8", errors="strict", timeout=30,
+                             env=_agent_probe_env()).stdout   # 30 s: Omarchy's mise may install it on first use
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
     m = re.search(r"(\d+)\.(\d+)\.(\d+)", out or "")
     return tuple(int(x) for x in m.groups()) if m else None
@@ -30713,7 +30816,7 @@ def _ipc_go_proxy(a, src: str, attach: bool = False) -> str:
     why = None
     try:
         r = subprocess.run(_ipc_proxy_argv(path) + ["mesh-capabilities"], capture_output=True, text=True,
-                           timeout=15, stdin=subprocess.DEVNULL)
+                           encoding="utf-8", errors="strict", timeout=15, stdin=subprocess.DEVNULL)
         if r.returncode != 0:
             why = f"it exited with status {r.returncode}"
         else:
@@ -30889,13 +30992,21 @@ def _pf_win_grants(acl, writers_only: bool = False):
     pf_owned_private(mask=0o022) refuses)."""
     masks, unchecked = {}, False
     for kind, flags, amask, sid in acl[1]:
-        if kind == 1 or flags & 0x08:            # an access-denied ACE, or one that only children inherit
+        if kind == 1:                            # ACCESS_DENIED_ACE
             continue
         if kind != 0:
             unchecked = True
-        elif amask & (PF_WRITE_BITS if writers_only else ~PF_SYNCHRONIZE & 0xFFFFFFFF) and not (
-                pf_owner_rights_ok(acl[0]) if sid == PF_OWNER_RIGHTS else pf_trusted_sid(sid)):
-            masks[sid] = masks.get(sid, 0) | amask
+        elif amask & (PF_WRITE_BITS if writers_only else ~PF_SYNCHRONIZE & 0xFFFFFFFF):
+            if not sid:
+                unchecked = True
+            elif sid == PF_OWNER_RIGHTS:
+                if not pf_owner_rights_ok(acl[0]):
+                    masks[sid] = masks.get(sid, 0) | amask
+            elif sid == PF_CREATOR_OWNER:        # CREATOR OWNER: allowed only on INHERIT_ONLY ACEs
+                if not (flags & PF_INHERIT_ONLY_ACE):
+                    masks[sid] = masks.get(sid, 0) | amask
+            elif not pf_trusted_sid(sid):
+                masks[sid] = masks.get(sid, 0) | amask
     return list(masks.items()), unchecked
 
 
@@ -31263,7 +31374,8 @@ def _win_pick_python(run=None) -> str | None:
     import subprocess
     run = run or (lambda argv: subprocess.run(argv + ["-c", "import sys;print(sys.executable);print("
                                                              "'%d.%d' % sys.version_info[:2])"],
-                                              capture_output=True, text=True, timeout=30))
+                                              capture_output=True, text=True, encoding="utf-8", errors="strict",
+                                              timeout=30))
     best = None
     for argv in _win_python_candidates():
         try:
@@ -31791,7 +31903,7 @@ def _a4sx_fix_run(argv) -> tuple:
         except OSError as e:
             return None, str(e.strerror or e)
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=600)
+        r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
     except (OSError, subprocess.SubprocessError, ValueError) as e:
         return None, str(getattr(e, "strerror", None) or e)
     return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
@@ -32725,8 +32837,8 @@ def _claude_version(path: str | None = None, quiet: bool = False) -> tuple[int, 
              else {"start_new_session": True})
     try:
         child = subprocess.Popen([path, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=None if first else subprocess.PIPE, text=True, env=_agent_probe_env(),
-                                 **group)
+                                 stderr=None if first else subprocess.PIPE, text=True, encoding="utf-8",
+                                 errors="strict", env=_agent_probe_env(), **group)
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         _CLAUDE_VERSIONS[path] = None
         _CLAUDE_VERSION_WHY[path] = CLAUDE_WHY_NOT_STARTED.format(error=getattr(e, 'strerror', None) or e)
@@ -32934,7 +33046,8 @@ def _ipc_identity(proxy_path: str, name: str, island: str) -> dict:
     """aid / proxy_id / short_id from the proxy's own `identity` command (it owns the identity file)."""
     import subprocess
     r = subprocess.run(_ipc_proxy_argv(proxy_path) + ["identity", "--agent", name, "--island", island,
-                        "--state", _ipc_state_dir(name)], capture_output=True, text=True, timeout=30)
+                        "--state", _ipc_state_dir(name)], capture_output=True, text=True, encoding="utf-8",
+                       errors="strict", timeout=30)
     if r.returncode != 0:
         raise ConfigError(f"ipc-proxy identity: {(r.stderr or r.stdout).strip()[:300]}")
     try:
@@ -35682,7 +35795,7 @@ _IPC_WRITE_HOOK_PY = (
     "import json,os,sys\n"
     "c=os.path.normcase(sys.argv[1]);r=sys.argv[2];h=os.path.normcase(sys.argv[3])\n"
     "try:\n"
-    " d=json.load(sys.stdin);t=d.get('tool_input') or {}\n"
+    " d=json.load(sys.stdin.buffer);t=d.get('tool_input') or {}\n"
     " p=t.get('file_path') or t.get('notebook_path')\n"
     " if not p:sys.exit(0)\n"
     " p=os.path.normcase(os.path.realpath(os.path.join(d.get('cwd') or sys.argv[1],os.path.expanduser(p))))\n"
@@ -35757,7 +35870,7 @@ _IPC_SENDER_HOOK_PY = (
     "import json,os,re,sys,time\n"
     "d=sys.argv[1]\n"
     "try:\n"
-    " e=json.load(sys.stdin);r=e.get('tool_response')\n"
+    " e=json.load(sys.stdin.buffer);r=e.get('tool_response')\n"
     " i=r.get('msg_id') if isinstance(r,dict) else None\n"
     " if not(isinstance(i,str) and re.fullmatch(r'[0-9A-Za-z_-]{8,64}',i)) or i.startswith('info-'):sys.exit(0)\n"
     " p=os.path.join(d,i+'.json');t=os.path.join(d,i+'.taken');end=time.time()+" + repr(SENDER_NOTICE_WAIT_S) + ";x=None\n"
@@ -38765,7 +38878,7 @@ def _herdr_current_pane(binary: str, pane: str) -> str:
     import subprocess
     try:
         r = subprocess.run([binary, "pane", "current"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           timeout=HERDR_CALL_S, env=_herdr_env())
+                           encoding="utf-8", errors="replace", timeout=HERDR_CALL_S, env=_herdr_env())
         out = (r.stdout or "{}")[:65536]   # a pane object is small: more is never parsed
         cur = (((json.loads(out) or {}).get("result") or {}).get("pane") or {}).get("pane_id")
         return cur if r.returncode == 0 and isinstance(cur, str) and _HERDR_PANE_RE.fullmatch(cur) else pane
@@ -42916,7 +43029,7 @@ def _bin_cleanup(exe: str | None = None) -> None:
 # `python3 tools/stamp_ipc_proxy_sha.py`. The sibling sits next to this file's realpath (or, when that dir
 # is not writable, in the user cache as ipc_proxy-<sha>.py) and is fetched on first use, so a CLI that was
 # updated by an older `update` (which replaced amdx.py only) still works.
-IPC_PROXY_SHA = "c4e59e01919e2a97e5b062ea66311a4986b4183b411b81c4ed2142b9cd05a7be"
+IPC_PROXY_SHA = "38d3fce98c0315e51a1bf5a632003d9148b1ac681251d99c100f2bd6c439bda0"
 IPC_PROXY_FILE = "ipc_proxy.py"
 IPC_PROXY_PATH = f"/cli/{IPC_PROXY_FILE}"
 #: The pin line. `update` reads the NEW build's pin with it, and tools/stamp_ipc_proxy_sha.py writes it.
@@ -43076,11 +43189,9 @@ RELEASE_BODY_MAX = 64 * 1024             # bytes of manifest / signature read at
 _RELEASE_ISSUED_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _RELEASE_KEY_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _RELEASE_ALG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
-#: Require-mode: OFF. While it is off, `update` warns and carries on; on, it refuses and keeps the installed CLI.
-#: The real release keys are pinned below (0.59.123); turn it on only in a later release, after at least one release
-#: signed by the primary key has gone out and been checked from outside, and every setting in
-#: docs/cli-release-manifest.md is in place. A TEST key never passes require-mode.
-RELEASE_SIG_REQUIRED = False
+#: Require-mode: ON (CLI 1.0.0 Plan 1 Gate 1). Manual `a4sx update` refuses any missing, unreadable, invalid, or
+#: untrusted release signature and keeps the installed CLI unchanged. A TEST key never passes require-mode.
+RELEASE_SIG_REQUIRED = True
 #: The oldest CLI `update` ever installs: not with --version, not with --allow-downgrade, in neither mode. Nothing a
 #: server sends moves it. Raise it in a release that revokes a key, so no update lands on an older signed release that
 #: still trusts that key. It never exceeds __version__ (a test checks it). The v1 manifest stays floor-free: v1 parsers
@@ -44399,7 +44510,7 @@ def cmd_update(a) -> int:
     unversioned /cli/<CLI_NAME>.py, then the frozen /cli/amdx.py (identical bytes), and /cli/release.json[.sig], with
     the same version, floor and signature checks.
     #2817: before anything is written, the signed release manifest is checked against TRUSTED_RELEASE_KEYS and the
-    download; warn-only unless RELEASE_SIG_REQUIRED (then a problem keeps the old CLI)."""
+    download; refuses and keeps the old CLI when RELEASE_SIG_REQUIRED is True (the default since 1.0.0)."""
     if _cli_in_source_checkout():   # #2526 review S2: never the released amdx.py over a developer's checkout
         sys.exit(f"{PROG}: " + CLI_TEXT_CHECKOUT_UPDATE.format(
             prog=PROG, top=os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
@@ -44447,7 +44558,7 @@ def cmd_update(a) -> int:
         gone(target)
     if target is None:
         _update_version_gate(got, allow_down)
-    # #2817: the signed release manifest, checked BEFORE anything is written (warn-only unless RELEASE_SIG_REQUIRED)
+    # #2817: the signed release manifest, checked BEFORE anything is written (signed-only when RELEASE_SIG_REQUIRED)
     mpath, spath = ((f"/cli/{target}/release.json", f"/cli/{target}/release.json.sig") if versioned
                     else (RELEASE_MANIFEST_PATH, RELEASE_SIG_PATH))
     manifest_raw = _release_fetch(base, mpath)
@@ -45558,7 +45669,7 @@ def _su_start_entry_ensure(root: str | None = None) -> str:
 
 # --- cell self-update (a4sx-protocol §43): S1b, fetch, verify and stage (§43.3, §43.7 step 3) ---------------------
 # INERT: nothing a person runs calls _su_stage yet (S1c's hook does). Signed-only on this path, whatever
-# RELEASE_SIG_REQUIRED says for the manual `a4sx update` (which stays warn-only and unchanged): the manifest and its
+# RELEASE_SIG_REQUIRED says for the manual `a4sx update`: the manifest and its
 # signature are checked against TRUSTED_RELEASE_KEYS (never a TEST key) over RELEASE_SIG_DOMAIN + the exact manifest
 # bytes, every file's SHA-256 against the manifest, and nothing is written before all of it passed. The origin is the
 # cell's own (_update_base, never from a request). Until the signed /cli/<ver>/release.json[.sig] is live every
@@ -48171,7 +48282,7 @@ Examples:
   {prog} acquire <collection-id>
   {prog} launch {sflag} <collection-id>
 
-The {prog} CLI is optional ({alias}) — the same library API works in-harness with plain HTTP requests
+The {prog} CLI is optional{alias} — the same library API works in-harness with plain HTTP requests
 (the agent brief: GET /orient).
 
 Community: https://{domain}/discord
@@ -49246,8 +49357,6 @@ MESH_INVITE_SECRET_RE = re.compile(r"a4sx_minv_[A-Za-z0-9_-]{16,128}")
 MESH_CONFIRM_PATH_RE = re.compile(r"/meshes/confirm/(cfi_[A-Za-z0-9]{1,64})")
 MESH_REG_NAME_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
 MESH_EXIT_NEEDS_BROWSER = 3     # the action waits for the person in the browser; nothing has changed yet
-MESH_FLOWS_NOTICE = (f"note: `{{prog}} mesh {{old}}` is now `{{prog}} mesh {{new}}`; the old spelling works for "
-                     "this release only.")
 
 #: §3.4 texts (the join text is shown before every join; the others after success).
 MESH_TEXT_JOIN = ("Join «{a}»? Its members will see your display name and your sessions in it — their names, "
@@ -52322,8 +52431,8 @@ class _Guard:
         import shlex
         import subprocess
         try:
-            r = subprocess.run(shlex.split(self.notify_cmd), input=text, text=True, capture_output=True, timeout=30,
-                               env=_notify_cmd_env())
+            r = subprocess.run(shlex.split(self.notify_cmd), input=text, text=True, encoding="utf-8", errors="replace",
+                               capture_output=True, timeout=30, env=_notify_cmd_env())
         except (OSError, ValueError, subprocess.SubprocessError):
             return False
         return r.returncode == 0
@@ -53027,14 +53136,10 @@ def _mesh_peers_allow_hint(ref, mesh_id: str, rows: list[dict]) -> str:
 
 
 def cmd_mesh_peers(a) -> int:
-    """`mesh peers MESH`: the mesh's sessions. Without a mesh id (or with --island / --registry) it is the
-    deprecated spelling of `mesh flows --running`."""
-    if a.mesh and a.island is None and a.registry is None:
-        if getattr(a, "json", False):   # 0.25.0: the extension's contract ({"v": 1, …}, _mesh_peers_json)
-            return _json_run(_mesh_peers_json, a)
-        return cmd_mesh_peers_registry(a)
-    print(MESH_FLOWS_NOTICE.format(prog=PROG, old="peers", new="flows --running"), file=sys.stderr)
-    return cmd_mesh_running(a)
+    """`mesh peers MESH`: the mesh's sessions."""
+    if getattr(a, "json", False):   # 0.25.0: the extension's contract ({"v": 1, …}, _mesh_peers_json)
+        return _json_run(_mesh_peers_json, a)
+    return cmd_mesh_peers_registry(a)
 
 
 # --- #2130: `mesh deliveries PEER`: the last outcomes for a pair, from this host's own cell proxies -----------------
@@ -55485,12 +55590,8 @@ def _mesh_cmd_for(verb: str, a, side: str):
 
 
 def cmd_mesh_list(a) -> int:
-    """`mesh list`: the meshes you can see. With --island it is the deprecated spelling of `mesh flows`."""
-    if a.island is None:
-        return cmd_mesh_list_registry(a)
-    print(MESH_FLOWS_NOTICE.format(prog=PROG, old="list --island", new="flows"), file=sys.stderr)
-    a.island = a.island or None
-    return cmd_mesh_flows(a)
+    """`mesh list`: the meshes you can see."""
+    return cmd_mesh_list_registry(a)
 
 
 # --- mesh pairing (§4.2 instance-capable keys, §8.8) -------------------------------------------------
@@ -55904,14 +56005,8 @@ def _mesh_revoke_quiet_session(base: str, session: str) -> None:
 
 def cmd_mesh_pair(a) -> int:
     """Pair this host for mesh sessions: one device login, approved in the browser, or (--code, §17.12) a
-    one-time pairing code from the mesh console. --base points every call of this command (a mesh name's lookup
-    too) at that server."""
-    global _MESH_BASE_ARG
-    prev, _MESH_BASE_ARG = _MESH_BASE_ARG, (_norm_base(a.base) if getattr(a, "base", None) else None)
-    try:
-        return _cmd_mesh_pair(a)
-    finally:
-        _MESH_BASE_ARG = prev
+    one-time pairing code from the mesh console."""
+    return _cmd_mesh_pair(a)
 
 
 def _cmd_mesh_pair(a) -> int:
@@ -57051,7 +57146,8 @@ def _cell_consent_post(a, cfg: dict | None, cell_rt) -> None:
 # The account binding is the hash of the a4sx session token as `login` saved it: the CLI keeps no account id of its
 # own without a server call, and it never refreshes that token (only `login` writes it), so a pass ends with a new
 # sign-in, a logout or another account, and nothing else.
-HOST_TEXT_HELP = "settings of this host for a4sx: a time-limited test pass for unattended test runs"
+# tester-approved (cell01, 2026-12-20), verbatim — texts-cli10-8 (19d45189)
+HOST_TEXT_HELP = "(experimental/internal, outside 1.x SemVer) settings of this host for a4sx: a time-limited test pass for unattended test runs"
 HOST_TEXT_TEST_PASS_HELP = ("on a throwaway test host: answer new cells' reduced-isolation question for a limited "
                             "time, so unattended test runs don't stop at it (made only by you, in your own terminal)")
 HOST_TEXT_TEST_PASS_HOURS_HELP = "how long the pass lasts, in hours: 1 to 72 (default 24)"
@@ -60369,7 +60465,8 @@ def _claude_login_state(claude: str, env: dict) -> bool | None:
     Code, no JSON, a timeout): then nothing is claimed either way."""
     import subprocess
     try:
-        out = subprocess.run([claude, "auth", "status"], env=env, capture_output=True, text=True, timeout=20).stdout
+        out = subprocess.run([claude, "auth", "status"], env=env, capture_output=True, text=True, encoding="utf-8",
+                             errors="strict", timeout=20).stdout
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     i, j = (out or "").find("{"), (out or "").rfind("}")
@@ -61957,6 +62054,14 @@ CELL_ATTACH_TEXT_MAC_UNTESTED = "not attached: this step isn't supported on macO
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 735c5e6d
 CELL_ATTACH_TEXT_STOP_ATTACHED = ("stopped the ipc-proxy of «{name}» (attached to a Claude Code session). The session "
                                   "keeps running without mesh messages until `{prog} cell attach --as {name}`.")
+# tester-approved (cell01, 2026-12-19), verbatim — a4sx msg 4133b97f (texts-MA4-2)
+CELL_ATTACH_TEXT_STOP_ATTACHED_AGY = ("stopped the ipc-proxy of «{name}» (attached to an Antigravity session). The session "
+                                      "keeps running without mesh messages until you attach it again: `{prog} cell attach "
+                                      "--as {name} --harness agy-attach`.")
+# tester-approved (cell01, 2026-12-20), verbatim — a4sx msg 88a105ef (texts-cd-4)
+CELL_ATTACH_TEXT_STOP_ATTACHED_CD = ("stopped the ipc-proxy of «{name}» (attached to a Claude Desktop session). Claude Desktop "
+                                     "keeps running without mesh messages until you attach it again: `{prog} cell attach "
+                                     "--as {name} --harness claude-desktop`.")
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 735c5e6d
 CELL_ATTACH_TEXT_CELLS_ATTACHED = "attached to Claude Code"
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 348de5b2
@@ -62018,6 +62123,7 @@ CELL_ATTACH_TARGET_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\
 CELL_ATTACH_FLAG = "cell attach"               # what _mesh_claim_wait's texts get as their {flag} (replaced, see the poller)
 CELL_ATTACH_HARNESS = "claude-attach"          # the proxy's --harness-kind for an attached Claude Code session
 CELL_ATTACH_HARNESS_AGY = "agy-attach"         # the proxy's --harness-kind for an attached Antigravity session
+CELL_ATTACH_HARNESS_MCP = "mcp-attach"         # the proxy's --harness-kind for an attached MCP host session
 CELL_ATTACH_CAP = "claude_attach"              # the proxy's mesh-capabilities key for it
 CELL_ATTACH_POLL_FLAG = "--_poll"              # hidden: the detached poller (its job arrives on stdin)
 CELL_ATTACH_JOB_MAX = 1 << 16                  # the poller's stdin job, at most
@@ -62298,6 +62404,14 @@ def _cell_attach_stop_mark(instance_id: str, on: bool) -> None:
             os.unlink(p)
     except (OSError, ConfigError, ValueError):
         pass
+
+
+def _cell_attach_stop_mark_locked(instance_id: str, on: bool) -> None:
+    """Acquire attach.lock before mutating the cell's `stopped` sentinel so automated proxy starts
+    and `mesh cell stop` are mutually exclusive (matches Go cellcmd.setStopMarkLocked)."""
+    d = _cca_dir()
+    with _CcaLock(d, wait=2.0):
+        _cell_attach_stop_mark(instance_id, on)
 
 
 def _cell_attach_stopped(instance_id: str) -> bool:
@@ -65448,21 +65562,64 @@ def _cell_local_login_state(cell: dict) -> bool | None:
 
 def _agy_msgs_forget(iid: str | None) -> None:
     """§41.J.3 Decision 8: remove `<attach>/cells/<iid>.messages.json` on `cell forget` without following symlinks."""
+    import stat
+
     if not isinstance(iid, str) or not re.fullmatch(r"ins_[A-Za-z0-9]{1,64}", iid):
         return
-    cells_dir = os.path.join(_cca_root(), "cells")
-    if not os.path.isdir(cells_dir) or os.path.islink(cells_dir):
-        return
+    attach_dir = _cca_root()
+    cells_dir = os.path.join(attach_dir, "cells")
+    for d in (attach_dir, cells_dir):
+        try:
+            dst = os.lstat(d)
+        except OSError:
+            return
+        if not stat.S_ISDIR(dst.st_mode) or stat.S_ISLNK(dst.st_mode) or _pf_reparse(dst):
+            return
     target = os.path.join(cells_dir, iid + ".messages.json")
     try:
         st = os.lstat(target)
     except OSError:
         return
-    if stat.S_ISREG(st.st_mode):
+    if stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode) and not _pf_reparse(st):
         try:
             os.remove(target)
         except OSError:
             pass
+
+
+def _mcp_inbox_forget(iid: str | None) -> None:
+    """§41.K.3.2: remove `<state>/a4sx/inbox/<iid>.json` on `cell forget` without following symlinks."""
+    import stat
+
+    if not isinstance(iid, str) or not re.fullmatch(r"ins_[A-Za-z0-9]{1,64}", iid):
+        return
+    a4sx_dir = os.path.dirname(_cca_root())
+    inbox_dir = os.path.join(a4sx_dir, "inbox")
+    for d in (a4sx_dir, inbox_dir):
+        try:
+            dst = os.lstat(d)
+        except OSError:
+            return
+        if not stat.S_ISDIR(dst.st_mode) or stat.S_ISLNK(dst.st_mode) or _pf_reparse(dst):
+            return
+    targets = [os.path.join(inbox_dir, iid + ".json")]
+    tmp_prefix = iid + ".json."
+    try:
+        for name in os.listdir(inbox_dir):
+            if name.startswith(tmp_prefix) and name.endswith(".tmp"):
+                targets.append(os.path.join(inbox_dir, name))
+    except OSError:
+        pass
+    for target in targets:
+        try:
+            st = os.lstat(target)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode) and not _pf_reparse(st):
+            try:
+                os.remove(target)
+            except OSError:
+                pass
 
 
 def cmd_mesh_cell_forget(a) -> int:
@@ -65495,6 +65652,7 @@ def cmd_mesh_cell_forget(a) -> int:
     _opencode_recap_remove(c["name"], mesh_id=c.get("mesh_id"))
     _cca_msgs_forget(c.get("instance_id"))   # cell01 4718d037: its read_message store goes with it
     _agy_msgs_forget(c.get("instance_id"))   # §41.J.3 Decision 8: remove agy-attach message store on cell forget
+    _mcp_inbox_forget(c.get("instance_id"))  # §41.K.3.2: remove mcp-attach durable inbox on cell forget
     print(MESH_TEXT_CELL_FORGOTTEN.format(name=c["name"]))
     _agy_own_forget(c)   # an agy cell on the person's own sign-in: their folder stays, and where it is is said
     if lst["default"] == c["instance_id"]:
@@ -66260,9 +66418,23 @@ def _mesh_running_cells(config: str | None = None) -> list[dict]:
         row["state_dir"] = st if isinstance(st, str) and st else None
         hp = _argv_flag_value(proxy["argv"], "--harness-pid")
         row["harness_pid"] = int(hp) if isinstance(hp, str) and hp.isdigit() else None
+        hk = _argv_flag_value(proxy["argv"], "--harness-kind") or ""
+        row["harness_kind"] = hk
         row["attached"] = False
-        if _argv_flag_value(proxy["argv"], "--harness-kind") == CELL_ATTACH_HARNESS:
+        if hk == CELL_ATTACH_HARNESS:
             # §41.I: a proxy for an attached Claude Code session runs on its own (detached, no launch above it)
+            if proxy["mine"]:
+                row["attached"] = True
+            else:
+                row["why"] = "it runs as another user"
+            out.append(row)
+            continue
+        if hk == CELL_ATTACH_HARNESS_AGY:
+            if not proxy["mine"]:
+                row["why"] = "it runs as another user"
+            out.append(row)
+            continue
+        if hk in (CELL_ATTACH_HARNESS_MCP, "mcp_attach"):
             if proxy["mine"]:
                 row["attached"] = True
             else:
@@ -67036,18 +67208,70 @@ def _mesh_cell_move_key(c: dict, new: str) -> str | None:
     return None
 
 
-def _mesh_cell_stop_target(c: dict, config: str | None) -> dict:
-    """The one verified launch of cell `c` running here, or a _CliRefusal: its proxy is live in the island registry
+def _mesh_cell_is_attached_target(r: dict) -> bool:
+    if r.get("attached"):
+        return True
+    if r.get("why"):
+        return False
+    return r.get("harness_kind") in (CELL_ATTACH_HARNESS_AGY, CELL_ATTACH_HARNESS_MCP, "mcp_attach")
+
+
+def _mesh_cell_is_mcp_attach_harness(h: str | None) -> bool:
+    return h in (CELL_ATTACH_HARNESS_MCP, "mcp_attach", "opencode", "claude-desktop")
+
+
+def _mesh_cell_bound_harness(iid: str) -> tuple[bool, str]:
+    """Whether iid currently has a binding in bindings.json and its harness string ("" for legacy claude-attach)."""
+    if not (isinstance(iid, str) and MESH_INS_ID_RE.fullmatch(iid)):
+        return False, ""
+    try:
+        d = _cca_root()
+    except (OSError, ConfigError, ValueError):
+        return False, ""
+    if not d:
+        return False, ""
+    b = _cca_read(os.path.join(d, "bindings.json"))
+    if not isinstance(b, dict) or not isinstance(b.get("sessions"), dict):
+        return False, ""
+    found, best_seq, best_harness = False, -1, ""
+    for entry in b["sessions"].values():
+        if not isinstance(entry, dict) or entry.get("instance_id") != iid:
+            continue
+        seq = entry.get("seq")
+        seq_i = seq if isinstance(seq, int) and not isinstance(seq, bool) else 0
+        if not found or seq_i >= best_seq:
+            found = True
+            best_seq = seq_i
+            h = entry.get("harness")
+            best_harness = h if isinstance(h, str) else ""
+    return found, best_harness
+
+
+def _mesh_cell_stop_attached_text(name: str, t: dict) -> str:
+    hk = t.get("harness_kind")
+    if hk == CELL_ATTACH_HARNESS_AGY:
+        return CELL_ATTACH_TEXT_STOP_ATTACHED_AGY.format(name=name, prog=PROG)
+    if hk in (CELL_ATTACH_HARNESS_MCP, "mcp_attach", "claude-desktop"):
+        return CELL_ATTACH_TEXT_STOP_ATTACHED_CD.format(name=name, prog=PROG)
+    if hk == "opencode":
+        return MESH_TEXT_STOP_DONE.format(name=name)
+    return CELL_ATTACH_TEXT_STOP_ATTACHED.format(name=name, prog=PROG)
+
+
+def _mesh_cell_stop_target(c: dict, config: str | None) -> dict | list[dict]:
+    """The verified target(s) of cell `c` running here, or a _CliRefusal: its proxy is live in the island registry
     and was started for exactly this cell (`--mesh-cell <its instance id>`), and the proxy's parent is an a4sx
-    `launch` of a cell run by this user."""
+    `launch` of a cell run by this user (or, for attached sessions, all current-user attached proxies of `c`)."""
     rows = [r for r in _mesh_running_cells(config) if r["instance_id"] == c["instance_id"]]
     if not rows:
         raise _CliRefusal("not_running", MESH_TEXT_STOP_NOT_RUNNING.format(prog=PROG, name=c["name"]))
     if len(rows) > 1:
+        if all(_mesh_cell_is_attached_target(r) for r in rows):
+            return rows
         raise _CliRefusal("ambiguous", MESH_TEXT_STOP_SEVERAL.format(
             name=c["name"], pids=", ".join(str(r["proxy_pid"]) for r in rows)))
     r = rows[0]
-    if r.get("attached"):   # §41.I: an attached session's proxy: stopped itself (no launch to ask)
+    if _mesh_cell_is_attached_target(r):   # §41.I/J/K: an attached session's proxy: stopped itself (no launch to ask)
         return r
     if r["launcher_pid"] is None:
         raise _CliRefusal("unverified", MESH_TEXT_STOP_UNVERIFIED.format(prog=PROG, name=c["name"], why=r["why"]))
@@ -67217,22 +67441,42 @@ def cmd_mesh_cell_stop(a) -> int:
     try:
         t = _mesh_cell_stop_target(c, getattr(a, "config", None))
     except _CliRefusal as e:
+        if e.code == "not_running":
+            bound, h = _mesh_cell_bound_harness(c["instance_id"])
+            if bound and not _mesh_cell_is_mcp_attach_harness(h):
+                try:
+                    _cell_attach_stop_mark_locked(c["instance_id"], True)
+                except (OSError, ConfigError) as lerr:
+                    sys.exit(f"{PROG}: {lerr}")
+                print(_mesh_cell_stop_attached_text(c["name"], {"attached": True, "harness_kind": h}))
+                return 0
         sys.exit(f"{PROG}: {e.message}")
-    if t.get("attached"):
+    if isinstance(t, list):
+        return _mesh_cell_stop_attached_all(c, t)
+    if _mesh_cell_is_attached_target(t):
         return _mesh_cell_stop_attached(c, t)
     return _mesh_cell_stop_signal(c, t, pf_win())
 
 
 def _mesh_cell_stop_attached(c: dict, t: dict) -> int:
-    """§41.I: stop the ipc-proxy of a cell attached to a Claude Code session: exactly its verified pid (SIGTERM, its
+    """§41.I: stop the ipc-proxy of a cell attached to a session: exactly its verified pid (SIGTERM, its
     clean shutdown; Windows: TerminateProcess, whose leftover state file is told apart by its pid and start). The
     session goes on without mesh messages."""
     import signal
     pid = t["proxy_pid"]
-    _cell_attach_stop_mark(c["instance_id"], True)   # first: the session's watch must not start it again at once
+    write_stop_mark = not _mesh_cell_is_mcp_attach_harness(t.get("harness_kind"))
+    if write_stop_mark:
+        try:
+            _cell_attach_stop_mark_locked(c["instance_id"], True)
+        except (OSError, ConfigError) as lerr:
+            sys.exit(f"{PROG}: {lerr}")
     err = _mesh_signal_one(pid, t["proxy_start"], signal.SIGTERM)
     if err:
-        _cell_attach_stop_mark(c["instance_id"], False)
+        if write_stop_mark:
+            try:
+                _cell_attach_stop_mark_locked(c["instance_id"], False)
+            except (OSError, ConfigError):
+                pass
         sys.exit(f"{PROG}: " + MESH_TEXT_STOP_FAILED.format(name=c["name"], pid=pid, err=err))
     end = time.time() + MESH_CELL_STOP_WAIT_S
     while time.time() < end:
@@ -67240,7 +67484,48 @@ def _mesh_cell_stop_attached(c: dict, t: dict) -> int:
         if now is None or str(now["start"]) != str(t["proxy_start"]):
             break
         time.sleep(0.2)
-    print(CELL_ATTACH_TEXT_STOP_ATTACHED.format(name=c["name"], prog=PROG))
+    print(_mesh_cell_stop_attached_text(c["name"], t))
+    return 0
+
+
+def _mesh_cell_stop_attached_all(c: dict, targets: list[dict]) -> int:
+    """Stop all verified current-user attached proxies for cell `c` (matches Go cellcmd.stopAttachedAll)."""
+    import signal
+    write_stop_mark = any(not _mesh_cell_is_mcp_attach_harness(t.get("harness_kind")) for t in targets)
+    if write_stop_mark:
+        try:
+            _cell_attach_stop_mark_locked(c["instance_id"], True)
+        except (OSError, ConfigError) as lerr:
+            sys.exit(f"{PROG}: {lerr}")
+    first_err = None
+    signaled_any = False
+    for t in targets:
+        pid = t["proxy_pid"]
+        err = _mesh_signal_one(pid, t["proxy_start"], signal.SIGTERM)
+        if err:
+            now = _proc_facts(pid)
+            if now is None or str(now["start"]) != str(t["proxy_start"]):
+                continue
+            if first_err is None:
+                first_err = f"{PROG}: " + MESH_TEXT_STOP_FAILED.format(name=c["name"], pid=pid, err=err)
+            continue
+        signaled_any = True
+    if not signaled_any and first_err is not None:
+        sys.exit(first_err)
+    end = time.time() + MESH_CELL_STOP_WAIT_S
+    while time.time() < end:
+        any_alive = False
+        for t in targets:
+            now = _proc_facts(t["proxy_pid"])
+            if now is not None and str(now["start"]) == str(t["proxy_start"]):
+                any_alive = True
+                break
+        if not any_alive:
+            break
+        time.sleep(0.2)
+    if first_err is not None:
+        sys.exit(first_err)
+    print(_mesh_cell_stop_attached_text(c["name"], targets[0]))
     return 0
 
 
@@ -68593,8 +68878,8 @@ def _mesh_proxy_supports(proxy_path: str) -> bool:
     import subprocess
     try:
         r = subprocess.run(_ipc_proxy_argv(proxy_path) + ["mesh-capabilities"], capture_output=True, text=True,
-                           timeout=15)
-    except (OSError, subprocess.SubprocessError):
+                           encoding="utf-8", errors="strict", timeout=15)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return False
     if r.returncode != 0:
         return False
@@ -77227,14 +77512,19 @@ def _pf_win_acl_others(path: str) -> list:
             return ["other accounts"]
         if acl[1] is None:
             return ["everyone"]
-        denied = {sid for kind, flags, amask, sid in acl[1] if kind == 1 and not flags & 0x08 and amask & read}
+        denied = {sid for kind, flags, amask, sid in acl[1]
+                  if kind == 1 and not (flags & PF_INHERIT_ONLY_ACE) and amask & read}
         out = []
         for kind, flags, amask, sid in acl[1]:
-            if (kind == 0 and not flags & 0x08 and amask & read and sid not in denied
-                    and sid not in (pf_uid(), "S-1-5-18")):
-                label = _pf_win_label(sid)
-                if label not in out:
-                    out.append(label)
+            if kind != 0 or not (amask & read) or not sid or sid in (pf_uid(), "S-1-5-18"):
+                continue
+            if sid == PF_CREATOR_OWNER and (flags & PF_INHERIT_ONLY_ACE):
+                continue
+            if not (flags & PF_INHERIT_ONLY_ACE) and sid in denied:
+                continue
+            label = _pf_win_label(sid)
+            if label not in out:
+                out.append(label)
         return out or ["other accounts"]
     except Exception:   # only the report: the file is made private all the same
         return ["other accounts"]
@@ -77252,16 +77542,21 @@ def _pf_win_acl_problem(path: str, write_only: bool):
     if owner not in (pf_uid(),) + PF_TRUSTED_SIDS:
         return owner, f"belongs to {_pf_win_label(owner)}", True
     for kind, flags, amask, sid in aces:
-        if kind == 1 or flags & 0x08:
+        if kind == 1:                            # ACCESS_DENIED_ACE
             continue
         if kind != 0:
             return None, "has an access entry of a kind a4sx can't check", False
         if not amask & (PF_WRITE_BITS if write_only else ~PF_SYNCHRONIZE & 0xFFFFFFFF):
             continue
+        if not sid:
+            return None, "has an access entry of a kind a4sx can't check", False
         if sid == PF_OWNER_RIGHTS:   # W1: the owner's own access, as pf_acl_private decides it
             if not pf_owner_rights_ok(owner):
                 return owner, PF_WIN_TEXT_OWNER_RIGHTS_WHY.format(owner=_pf_win_label(owner),
                                                                   access=_pf_win_access(amask)), True
+        elif sid == PF_CREATOR_OWNER:            # CREATOR OWNER: allowed only on INHERIT_ONLY ACEs
+            if not (flags & PF_INHERIT_ONLY_ACE):
+                return sid, f"gives {_pf_win_label(sid)} {_pf_win_access(amask)} on it", False
         elif not pf_trusted_sid(sid):
             return sid, f"gives {_pf_win_label(sid)} {_pf_win_access(amask)} on it", False
     return None, "isn't private to you", False
@@ -79672,7 +79967,6 @@ def _mesh_add_parser(sub) -> None:
     q.add_argument("--joinable", action="store_true", help="only meshes you could join")
     q.add_argument("--workspace", help="only meshes linked to this workspace id")
     q.add_argument("--json", action="store_true")
-    q.add_argument("--island", nargs="?", const="", default=None, help=argparse.SUPPRESS)   # deprecated: mesh flows
     q.add_argument("--no-browser", **nb)
     q.set_defaults(fn=cmd_mesh_list)
     q = ms.add_parser("show", help="show one mesh's card")
@@ -79781,12 +80075,10 @@ def _mesh_add_parser(sub) -> None:
     q.add_argument("mesh"); q.add_argument("--status", choices=("active", "suspended", "left", "removed"))
     q.add_argument("--json", action="store_true"); q.add_argument("--no-browser", **nb)
     q.set_defaults(fn=cmd_mesh_members)
-    q = ms.add_parser("peers", help="list a mesh's agent sessions (without a mesh: deprecated, now `mesh flows --running`)")
-    q.add_argument("mesh", nargs="?", help="mesh id (msh_…) or name")
+    q = ms.add_parser("peers", help="list a mesh's agent sessions")
+    q.add_argument("mesh", help="mesh id (msh_…) or name")
     q.add_argument("--cell", help="the state column from this cell of yours (default: your only cell in the mesh)")
     q.add_argument("--json", action="store_true"); q.add_argument("--no-browser", **nb)
-    q.add_argument("--island", default=None, help=argparse.SUPPRESS)
-    q.add_argument("--registry", default=None, help=argparse.SUPPRESS)
     q.set_defaults(fn=cmd_mesh_peers)
     q = ms.add_parser("deliveries", help="what happened to the last messages between your cells here and a peer, "
                                          "and the last error (read-only, from this host's cell proxies)")
@@ -79809,7 +80101,6 @@ def _mesh_add_parser(sub) -> None:
                         "terminal. A code typed as `--code <code>` stays in your shell history and is visible to "
                         "`ps` while this runs")
     q.add_argument("--rotate", action="store_true", help="replace the stored key (the old one is revoked)")
-    q.add_argument("--base", help=argparse.SUPPRESS)
     q.add_argument("--no-browser", action="store_true", help="print the link instead of opening a browser")
     q.set_defaults(fn=cmd_mesh_pair)
     q = ms.add_parser("unpair", help="revoke and delete this host's mesh pairing key, or with --pinned MESH_ID the "
@@ -80010,8 +80301,9 @@ def _command_groups_text(sub) -> str:
 
 
 def _epilog() -> str:
-    alias =(f"`{LEGACY_CLI_NAME}` is the same command" if PROG == CLI_NAME
-             else f"`{LEGACY_CLI_NAME}` is now `{CLI_NAME}`; both names work")
+    # tester-approved (cell01, 2026-12-20), verbatim — texts-cli10-4 (19d45189)
+    alias = ("" if PROG == CLI_NAME
+             else f" (`{LEGACY_CLI_NAME}` is now `{CLI_NAME}`; both names work)")
     return _EPILOG_TEMPLATE.format(prog=PROG, sflag=SESSION_FLAG, alias=alias, domain=PUBLIC_DOMAIN)
 
 
@@ -87385,7 +87677,8 @@ def _win_store_alt_candidates() -> list:
     py = _sh.which("py")
     if py:
         try:
-            r = subprocess.run([py, "-0p"], capture_output=True, text=True, timeout=15)
+            r = subprocess.run([py, "-0p"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=15)
             for line in (r.stdout or "").splitlines():
                 m = re.search(r"([A-Za-z]:\\.*?python(?:w)?\.exe)\s*$", line.strip(), re.I)
                 if m:
@@ -87468,7 +87761,7 @@ def _win_store_probe(exe: str):
     import subprocess
     return subprocess.run([exe, "-I", "-c", "import sys,ssl;print(sys.executable);print('%d.%d' % sys.version_info[:2]);"
                                             "print(int(getattr(ssl, 'HAS_TLSv1_3', False)))"],
-                          capture_output=True, text=True, timeout=30)
+                          capture_output=True, text=True, encoding="utf-8", errors="strict", timeout=30)
 
 
 def _win_store_reexec() -> int | None:
@@ -87559,10 +87852,12 @@ def main() -> int:
         _rename_notice()
     ap = argparse.ArgumentParser(
         prog=PROG, formatter_class=argparse.RawDescriptionHelpFormatter, epilog=_epilog(),
-        description=f"{BRAND_NAME} (formerly agent-mdx) — git-like history for your Claude Code and Codex CLI sessions. Back up sessions to a "
+        # tester-approved (cell01, 2026-12-20), verbatim — texts-cli10-3 (19d45189)
+        description=f"{BRAND_NAME} — history and teamwork for your AI agent sessions. Back up sessions to a "
                     "private library, spin off new sessions from a saved base, track the lineage tree, "
                     "squash a long lineage into a fresh base, and buy/sell sessions on the marketplace. "
-                    "Everything stays private unless you publish it.")
+                    "Connect running sessions as cells in a mesh, where agents talk to each other under "
+                    "rules you set. Everything stays private unless you publish it.")
     ap.add_argument("--version", action="store_true", help=f"print the {PROG} CLI + server version and exit")
     sub = ap.add_subparsers(dest="cmd", metavar="<command>")
     p = sub.add_parser("search", help="search the public marketplace (no sign-in needed)")
@@ -87574,8 +87869,9 @@ def main() -> int:
     p.set_defaults(fn=cmd_search)
     p = sub.add_parser("login", help="sign in (browser device-login) and provision your free personal library")
     p.add_argument("--provider", default=None, help="pin an OAuth provider (google/github/microsoft, as offered by the server); default: choose in the browser")
+    # tester-approved (cell01, 2026-12-20), verbatim — texts-cli10-2 (19d45189)
     p.add_argument("--base", default=None,
-                   help=f"library server host (default: ${ENV_PREFIX}BASE / $AGENT_MDX_BASE, else {DEFAULT_BASE})")
+                   help=f"library server host (default: ${ENV_PREFIX}BASE, else {DEFAULT_BASE})")
     p.add_argument("--token", help="persist a session token you already have, skipping the browser login")
     p.add_argument("--no-browser", action="store_true",
                    help="don't try to open a browser here; print a short link (and a QR code if `qrencode` "
@@ -87594,10 +87890,7 @@ def main() -> int:
                         "folder (its updates.jsonl is pushed); omit with --latest")
     p.add_argument("--latest", action="store_true", help="auto-pick the most recently modified local Claude Code session")
     p.add_argument("--label", help=f"short handle to save it under (used by fetch/delete/launch {SESSION_FLAG})")
-    p.add_argument("--tag", action="append", help=argparse.SUPPRESS)  # accepted but ignored by the apex library
-    p.add_argument("--id", help=argparse.SUPPRESS)
     p.add_argument("--title", help=f"human-readable title shown in `{PROG} list`")
-    p.add_argument("--desc", help=argparse.SUPPRESS)
     p.add_argument("--into", help="push as a NEW VERSION of an existing saved session (its collection id)")
     p.add_argument("--parent", help="record a lineage parent (name/label/cid this base descends from) — e.g. a squash result")
     p.add_argument("--compact", action="store_true", help="with --into: mark this version as the compact tip to resume from")
@@ -87891,13 +88184,15 @@ def main() -> int:
     _mesh_add_parser(sub)
     # mesh M2 B2: always parsed (help, the command groups and the capability index list it); cmd_browser itself
     # refuses unless A4SX_EXPERIMENTAL names browser
-    p = sub.add_parser("browser", help="browser cells (experimental): install the pinned Chrome for Testing")
+    # tester-approved (cell01, 2026-12-20), verbatim — texts-cli10-6 (19d45189)
+    p = sub.add_parser("browser", help="browser cells (experimental, outside 1.x SemVer): install the pinned Chrome for Testing")
     p.add_argument("action", choices=("install", *BROWSER_ALLOW_ACTIONS), help=BROWSER_TEXT_ACTIONS_HELP)
     p.add_argument("--cell", help="the browser cell (all but install)")
     p.add_argument("--mesh", help="the mesh id, when the cell's name is in more than one mesh here")
     p.add_argument("rest", nargs="*", metavar="SITE [HOST ...]", help="the site (allow-hosts: then its hosts)")
     p.set_defaults(fn=cmd_browser)
-    p = sub.add_parser("agent-host", help="serve this host's cells to Agent Host Protocol clients (VS Code's Agents "
+    # tester-approved (cell01, 2026-12-20), verbatim — texts-cli10-7 (19d45189)
+    p = sub.add_parser("agent-host", help="(experimental, outside 1.x SemVer) serve this host's cells to Agent Host Protocol clients (VS Code's Agents "
                                           "window) on 127.0.0.1, until Ctrl-C",
                        epilog="Loopback only. A new connection token at every start, kept in memory and in a "
                               "private file; printed once, unless `agent-host setup-vscode` put it into VS Code's "

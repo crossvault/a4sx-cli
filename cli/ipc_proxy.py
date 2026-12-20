@@ -97,6 +97,8 @@ PF_TRUSTED_SIDS = ("S-1-5-18", "S-1-5-32-544")     # SYSTEM and Administrators (
 #: DACL of OWNER RIGHTS, SYSTEM and Administrators, so a dir a4sx (or any Python tool) made that way grants its owner
 #: full control through it. That is private exactly when the owner is you or SYSTEM, and only then (pf_owner_rights_ok)
 PF_OWNER_RIGHTS = "S-1-3-4"
+PF_CREATOR_OWNER = "S-1-3-0"                       # CREATOR OWNER: allowed only on INHERIT_ONLY (0x08) ACEs
+PF_INHERIT_ONLY_ACE = 0x08                         # ACE applies only to child objects, not the dir itself
 PF_WRITE_BITS = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
 PF_SYNCHRONIZE = 0x100000
 PF_PIPE_PREFIXES = ("\\\\.\\pipe\\", "\\\\?\\pipe\\", "//./pipe/")
@@ -171,26 +173,43 @@ def pf_open_regular(path, flags=None, mode=0o600, follow=False):
     return fd
 
 
-def pf_acl_private(owner, aces, write_only=False):
-    """The Windows decision of pf_owned_private: `aces` is [(type, flags, mask, sid)] as the DACL lists them,
-    None for a NULL DACL (everyone gets everything). An OWNER RIGHTS ACE counts as the owner's own access only when
-    the owner is you or SYSTEM (pf_owner_rights_ok); with any other owner, Administrators included, it is refused."""
-    trusted = (pf_uid(),) + PF_TRUSTED_SIDS
-    if aces is None or owner not in trusted:
+def pf_acl_aces_private(owner, aces, user_sid, write_only=False, is_admin_member=None):
+    """Pure decision helper for pf_acl_private: `aces` is [(type, flags, mask, sid)] as the DACL lists them,
+    None for a NULL DACL (everyone gets everything). Inspects ALL allow ACEs including INHERIT_ONLY (flags & 0x08)
+    entries that children inherit: CREATOR OWNER (S-1-3-0) is allowed ONLY when INHERIT_ONLY is set, and
+    OWNER RIGHTS (S-1-3-4) counts as the owner's own access only when owner is user_sid or SYSTEM. Fails closed
+    on NULL DACL, untrusted owner, unknown ACE types (kind not in (0, 1)), missing SIDs, or any untrusted SID."""
+    if not user_sid or aces is None:
+        return False
+    trusted = (user_sid,) + PF_TRUSTED_SIDS
+    if owner not in trusted:
         return False
     for kind, flags, amask, sid in aces:
-        if kind == 1 or flags & 0x08:            # an access-denied ACE, or one that only children inherit
+        if kind == 1:                            # ACCESS_DENIED_ACE
             continue
         if kind != 0:                            # object or callback ACEs: never ours, so not private
             return False
         if not amask & (PF_WRITE_BITS if write_only else ~PF_SYNCHRONIZE & 0xFFFFFFFF):
             continue
+        if not sid:                              # missing SID: fail closed
+            return False
         if sid == PF_OWNER_RIGHTS:
-            if not pf_owner_rights_ok(owner):
+            if owner not in (user_sid, "S-1-5-18"):
                 return False
-        elif not pf_trusted_sid(sid):
+        elif sid == PF_CREATOR_OWNER:            # CREATOR OWNER: allowed only on INHERIT_ONLY ACEs
+            if not (flags & PF_INHERIT_ONLY_ACE):
+                return False
+        elif sid not in trusted and not (is_admin_member and is_admin_member(sid)):
             return False
     return True
+
+
+def pf_acl_private(owner, aces, write_only=False):
+    """The Windows decision of pf_owned_private: `aces` is [(type, flags, mask, sid)] as the DACL lists them,
+    None for a NULL DACL (everyone gets everything). An OWNER RIGHTS ACE counts as the owner's own access only when
+    the owner is you or SYSTEM (pf_owner_rights_ok); with any other owner, Administrators included, it is refused.
+    INHERIT_ONLY (0x08) allow ACEs are inspected because child files inherit them (CREATOR OWNER allowed only with 0x08)."""
+    return pf_acl_aces_private(owner, aces, pf_uid(), write_only=write_only, is_admin_member=_pf_win_admin_member)
 
 
 def pf_owner_rights_ok(owner):
@@ -1136,16 +1155,17 @@ def pf_win_fd_path(fd):
     return "\\\\" + p[8:] if p.startswith("\\\\?\\UNC\\") else (p[4:] if p.startswith("\\\\?\\") else p)
 
 def pf_win_utf8_stdio():
-    """0.45.1 (owner, Windows): Python writes a pipe or a file in the ANSI code page (cp1252), so « » and — in a
-    refusal reached the agent host, which reads UTF-8, as U+FFFD. A process whose output another a4sx process reads
-    (a launch under the agent host, the ipc-proxy into its log) writes UTF-8 there instead; a console keeps
-    Python's own Unicode output. POSIX: nothing changes."""
+    """0.45.1 (owner, Windows): Python reads and writes a pipe or a file in the ANSI code page (cp1252), so « » and —
+    in a refusal reached the agent host, which reads UTF-8, as U+FFFD, and UTF-8 JSON piped into stdin was mojibaked
+    as Latin-1/cp1252 (e.g. «» -> Â«Â»). A process whose stdio is piped (a launch under the agent host, the ipc-proxy
+    into its log, an MCP stdio server) uses UTF-8 there instead; a console keeps Python's own Unicode I/O. POSIX:
+    nothing changes."""
     if not pf_win():
         return
-    for s in (_pf_sys.stdout, _pf_sys.stderr):
+    for s, err in ((_pf_sys.stdin, "replace"), (_pf_sys.stdout, "backslashreplace"), (_pf_sys.stderr, "backslashreplace")):
         try:
             if s is not None and not s.isatty() and (s.encoding or "").lower().replace("-", "") != "utf8":
-                s.reconfigure(encoding="utf-8", errors="backslashreplace")
+                s.reconfigure(encoding="utf-8", errors=err)
         except (AttributeError, OSError, ValueError):
             pass
 #: 0.59.193: the Linux binary carries the build machine's OpenSSL, which looks for the trusted certificates where that
