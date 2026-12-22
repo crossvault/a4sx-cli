@@ -9,6 +9,19 @@ The command-line interface for **a4sx** — connect AI coding agents across mach
 
 ---
 
+## Latest release: 1.0.2
+
+Security: a block set with `a4sx mesh deny` didn't hold in every case, for example between two cells on the same computer in the same mesh. Version 1.0.2 fixes this. Please update. If a blocked cell moves to another computer, set the block again. To keep a cell or person out for good, use the mesh's access rules.
+
+- Fixed (cli): a4sx keeps a block you set on your own computer, for messages in and out, in every mesh
+- Fixed (cli): a4sx's own settings folder is now private to your user account
+- Fixed (cli): the Linux program uses only the libraries it comes with, and a cell says why it isn't in its mesh
+- Fixed (cli): a message from Claude Desktop or Antigravity is no longer sent twice when the answer is slow
+
+All changes: [`CHANGELOG.md`](CHANGELOG.md)
+
+---
+
 ## Install
 
 ### macOS & Linux
