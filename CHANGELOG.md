@@ -5,6 +5,20 @@ Starting with `1.0.0`, the CLI follows [Semantic Versioning](https://semver.org/
 
 ---
 
+## [1.0.2] — 2026-12-22
+
+Security: a block set with `a4sx mesh deny` didn't hold in every case, for example between two cells on the same computer in the same mesh. Version 1.0.2 fixes this. Please update. If a blocked cell moves to another computer, set the block again. To keep a cell or person out for good, use the mesh's access rules.
+
+- Fixed (cli): a4sx keeps a block you set on your own computer, for messages in and out, in every mesh
+- Fixed (cli): a4sx's own settings folder is now private to your user account
+- Fixed (cli): the Linux program uses only the libraries it comes with, and a cell says why it isn't in its mesh
+- Fixed (cli): a message from Claude Desktop or Antigravity is no longer sent twice when the answer is slow
+
+## [1.0.1] — 2026-12-22
+
+- Fixed (cli): removing a cell on Windows with `a4sx cell undeploy` now also revokes its key, and reports an error when it can't confirm that
+- Fixed (cli): when several revocation lists arrive at once, an older one can no longer replace a newer one
+
 ## [1.0.0] — 2026-12-20
 
 First Generally Available (`1.0.0`) release of the `a4sx` CLI.
