@@ -1218,6 +1218,29 @@ def pf_frozen_linux_ca():
 #: (urllib's HTTPSHandler makes its context when an opener is built: cli/amdx.py builds _HTTP_OPENER at import), and
 #: a child started before it would not inherit the variable. None, the variable set, or "" (nothing found).
 PF_CA_SET = pf_frozen_linux_ca()
+
+
+def pf_frozen_linux_libs():
+    """The frozen Linux binary only, at the very start: PyInstaller's start code puts the bundle's folder first in
+    LD_LIBRARY_PATH, so every program a4sx starts (the system's openssl, the agent and all it runs) would load the
+    bundle's OpenSSL and fail where the system's is newer. This process has its libraries by now: the person's own value
+    comes back (LD_LIBRARY_PATH_ORIG, kept by that start code), or none. PYINSTALLER_RESET_ENVIRONMENT=1 makes an a4sx
+    started from here (the proxy, its zygote and mirrors, the hooks) set up its own library path again; without it, it
+    would count as part of this process and not find its libraries."""
+    if not (getattr(_pf_sys, "frozen", False) and _pf_sys.platform.startswith("linux")):
+        return
+    env = _pf_os.environ
+    own = env.pop("LD_LIBRARY_PATH_ORIG", None)
+    if own is None and env.get("PYINSTALLER_RESET_ENVIRONMENT") == "1":
+        return      # the other CLI file did it in this process: LD_LIBRARY_PATH is the person's own by now
+    if own is None:
+        env.pop("LD_LIBRARY_PATH", None)
+    else:
+        env["LD_LIBRARY_PATH"] = own
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+
+
+pf_frozen_linux_libs()
 # === PLATFORM END ===
 
 
@@ -1274,6 +1297,9 @@ def sock_path_max():
 EXIT_CONFIG, EXIT_GUARD = 2, 3
 MESH_TRAFFIC_POLICIES = ("open", "own")   # spec mesh-registry v0.4 §23.1: the values that grant anything
 FLOW_POLL_S = 1.0          # the flows file is stat-checked this often (and on every message)
+FLOW_RETRY_S = 1.0         # after a failed read, or while the file is missing: tried again this often
+FLOW_READ_FAIL_S = 60.0    # it can't be read for this long (monotonic): every pair is refused from then on
+FLOW_GONE_S = 5.0          # it is missing for this long: only then nobody is blocked any more
 FLOW_FULL_S = 20.0         # and read and hashed in full this often even when the stat did not change
 REG_SCAN_S = 1.0
 REG_FULL_SCAN_S = 5.0      # an unchanged registry dir is still re-read this often (a crashed peer leaves no change)
@@ -2757,7 +2783,7 @@ def validate_denies_doc(doc):
         for k in ("id", "from_name", "to_name", "note"):
             if k in d and not isinstance(d[k], str):
                 raise ValueError(f"bad {k}")
-        out.append({"from_aid": a, "to_aid": b})
+        out.append({"from_aid": a, "to_aid": b, **{k: d[k] for k in ("from_name", "to_name") if k in d}})
     return out
 
 
@@ -2814,12 +2840,285 @@ def rate_conf(r):
     return out
 
 
+# The texts about the file with this computer's blocks (flows.json) and about a neighbour cell's files
+# tester-approved (cell01, 2026-12-22), verbatim — texts-local-block-1
+BLOCKS_TEXT_NOT_SENT = ("Not sent: a4sx can't read the file with this computer's blocks, {path} ({why}). Until a person repairs "
+                        "it, this cell sends and takes no messages.")
+BLOCKS_TEXT_CLOSED = ("The file with your blocks can't be used: {path} ({why}). To be safe, no message goes in or out. Repair the "
+                      "file, or move it away and set your blocks again with `a4sx mesh deny`. Without the file nobody is "
+                      "blocked.")
+BLOCKS_TEXT_BACK = "The file with your blocks can be used again: {path}. Your blocks apply as set there."
+BLOCKS_TEXT_GONE = "The file with your blocks is gone: {path}. Nobody is blocked now."
+BLOCKS_TEXT_NEIGHBOUR = ("There is a block for «{name}» on this computer, but its files can't be read: {path} ({why}). Until they "
+                         "are repaired, your cells named «{name}» in the mesh are refused.")
+BLOCKS_TEXT_MOVED = ("«{name}» is blocked and now has a new address, probably because it moved to another computer. The block "
+                     "holds until your cell «{own}» restarts. To keep it, set it again with `a4sx mesh deny`.")
+# {why}: the kind of fault only, never anything from the file itself
+BLOCKS_WHY = {"unreadable": "it can't be opened or read", "too_big": "it is larger than {n} MiB",
+              "json": "it isn't valid JSON, line {n}", "encoding": "it isn't UTF-8 text",
+              "invalid": "its content isn't a valid list of allows and blocks", "not_ours": "it isn't a private file of yours",
+              "identity": "it isn't an a4sx cell identity", "cert": "it isn't an a4sx cell certificate"}
+
+
+def _no_constant(name):
+    raise ValueError(name)
+
+
+def blocks_json(raw):
+    """json.loads for this computer's own files: UTF-8 (a byte order mark is fine), and no NaN or Infinity, as Go reads it."""
+    return json.loads(raw.decode("utf-8-sig"), parse_constant=_no_constant)
+
+
+def json_fault(exc):
+    """The BLOCKS_WHY text for bytes blocks_json refused: the line number, never the parser's own words (they can quote the
+    file)."""
+    if isinstance(exc, json.JSONDecodeError):
+        return BLOCKS_WHY["json"].format(n=exc.lineno)
+    if isinstance(exc, UnicodeDecodeError):
+        return BLOCKS_WHY["encoding"]
+    return BLOCKS_WHY["invalid"]
+
+
+class CellAddresses:
+    """Which addresses belong to one cell (texts-local-block-1). A cell has a local aid (identity.json) and, in each mesh, an
+    aid made from its key there; a local deny may name any of them. For this cell and its neighbours on this computer they
+    come from this computer's own files, never from what the other side says: `<agents>/<name>/identity.json` and
+    `<key root>/<name>/mesh/<mesh id>/cert.der`. Both exist before that cell can appear in the mesh. For a cell elsewhere: the
+    aids seen for one instance id (the registry's records, a verified link), in memory only.
+
+    A neighbour whose files can't be read, never could, and that a deny could mean: the cells of its name that belong to this
+    cell's own person are refused (`could_be`)."""
+    AGENTS_MAX, FILE_MAX, SEEN_MAX = 4096, 64 << 10, 4096
+
+    def __init__(self, proxy):
+        self.p = proxy
+        conf = getattr(proxy, "conf", None) or {}
+        state = conf.get("state_dir")
+        self.agents = (os.path.dirname(os.path.dirname(os.path.abspath(state)))
+                       if getattr(proxy, "local_mode", False) and isinstance(state, str) and state else None)
+        mc = conf.get("mesh")
+        self.key_root = mc.get("key_root") if isinstance(mc, dict) else None
+        self.lock = threading.RLock()    # innermost: nothing of the proxy or the mesh is called while it is held (their locks
+        #                                  may be held by whoever asks here)
+        self.local, self.mesh = {}, {}   # folder name -> its local aid / {aid: mesh id}: what was read once stays known
+        self.faults = {}                 # folder name -> (path, why): a file of it was never read well yet
+        self.files = {}                  # path -> (stat key, value): read again only when it changed
+        self.index = {}                  # aid -> the aids of the same cell
+        self.unknown = set()             # aids no folder here has: never a reason to scan again (`index` is asked first)
+        self.at, self.rev = float("-inf"), 0
+        self.seen = collections.OrderedDict()   # instance id -> [aids], newest last
+        self.by_aid = {}                 # aid -> instance id, for `seen`
+
+    # -- this computer's files
+    def _read(self, path, parse, mask):
+        """parse(bytes) of a small regular file of ours, or None when there is none. OSError / ValueError(why): unusable."""
+        try:
+            st = os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        key = (st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode)
+        hit = self.files.get(path)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        with os.fdopen(pf_open_regular(path), "rb") as f:
+            st = os.fstat(f.fileno())
+            if not pf_owned_private(path, st, mask=mask):
+                raise ValueError(BLOCKS_WHY["not_ours"])
+            raw = f.read(self.FILE_MAX + 1)
+        if len(raw) > self.FILE_MAX:
+            raise ValueError(BLOCKS_WHY["cert" if parse == self._cert_aid else "identity"])
+        v = parse(raw)
+        self.files[path] = (key, v)
+        return v
+
+    @staticmethod
+    def _identity_aid(raw):
+        try:
+            d = blocks_json(raw)
+        except (ValueError, RecursionError) as e:
+            raise ValueError(json_fault(e)) from None
+        aid = d.get("aid") if isinstance(d, dict) else None
+        if not isinstance(aid, str) or not AID_RE.match(aid):
+            raise ValueError(BLOCKS_WHY["identity"])
+        return aid
+
+    @staticmethod
+    def _cert_aid(raw):
+        try:
+            return mesh_aid_from_spki(cert_spki(raw))
+        except Exception:   # noqa: BLE001 — whatever the bytes are
+            raise ValueError(BLOCKS_WHY["cert"]) from None
+
+    @staticmethod
+    def _why(e):
+        return str(e) if type(e) is ValueError else BLOCKS_WHY["unreadable"]
+
+    def _names(self):
+        out = set()
+        for d in (self.agents, self.key_root):
+            if d:
+                try:
+                    out.update(n for n in os.listdir(d)[:self.AGENTS_MAX] if NAME_RE.match(n))
+                except OSError:
+                    pass
+        return sorted(out)
+
+    def scan(self):
+        """Read the folders again (each file only when it changed)."""
+        with self.lock:
+            self.at = time.monotonic()
+            faults = {}
+            for name in self._names():
+                if self.agents:
+                    path = os.path.join(self.agents, name, "identity.json")
+                    try:
+                        d = os.path.dirname(path)   # the file may be group-writable (umask 002): its folder must not be
+                        if os.path.lexists(path) and not (os.path.isdir(d) and not os.path.islink(d)
+                                                          and pf_owned_private(d, mask=0o022)):
+                            raise ValueError(BLOCKS_WHY["not_ours"])
+                        aid = self._read(path, self._identity_aid, 0)
+                        if aid is not None:
+                            self.local[name] = aid
+                    except (OSError, ValueError) as e:
+                        if name not in self.local:
+                            faults[name] = (path, self._why(e))
+                if self.key_root:
+                    self._scan_keys(name, faults)
+            groups = {n: {a for a in (self.local.get(n), *self.mesh.get(n, ())) if a} for n in {*self.local, *self.mesh}}
+            index = {}
+            for g in groups.values():   # one certificate in two folders: its aid belongs to both
+                for a in g:
+                    index[a] = index.get(a, frozenset()) | g
+            if len(self.unknown) > self.SEEN_MAX:
+                self.unknown.clear()
+            # a cell's files exist before it appears in the mesh: this scan answers for every aid seen there until now
+            self.unknown.update(a for a in self.by_aid if a not in index)
+            if index != self.index or faults != self.faults:
+                self.index, self.faults = index, faults
+                self.rev += 1
+
+    def _scan_keys(self, name, faults):
+        base = os.path.join(self.key_root, name, "mesh")
+        try:
+            mids = [m for m in os.listdir(base)[:self.AGENTS_MAX] if MESH_OBJ_RE.match(m)]
+        except (FileNotFoundError, NotADirectoryError):
+            return   # never in a mesh
+        except OSError as e:
+            if name not in self.mesh:
+                faults.setdefault(name, (base, self._why(e)))
+            return
+        for mid in mids:
+            path = os.path.join(base, mid, "cert.der")
+            try:
+                aid = self._read(path, self._cert_aid, 0o077)
+                if aid is not None:
+                    self.mesh.setdefault(name, {})[aid] = mid
+            except (OSError, ValueError) as e:
+                if mid not in self.mesh.get(name, {}).values():
+                    faults.setdefault(name, (path, self._why(e)))
+
+    def fresh(self, aid=None):
+        """Scan when it is due: every FLOW_FULL_S, at once for an aid never looked up, soon while a folder can't be read."""
+        with self.lock:
+            age = time.monotonic() - self.at
+            if (age >= FLOW_FULL_S or (self.faults and age >= FLOW_RETRY_S)
+                    or (aid is not None and aid not in self.index and aid not in self.unknown)):
+                self.scan()
+                if aid is not None and aid not in self.index:
+                    self.unknown.add(aid)
+
+    # -- cells elsewhere
+    def remember(self, iid, aid):
+        """The registry's record or a verified link names `aid` for the instance `iid`."""
+        if not (isinstance(iid, str) and isinstance(aid, str) and AID_RE.match(aid)):
+            return
+        with self.lock:
+            have = self.seen.setdefault(iid, [])
+            self.seen.move_to_end(iid)
+            if aid not in have:
+                have.append(aid)
+                for old in have[:-8]:
+                    self.by_aid.pop(old, None)
+                del have[:-8]
+                if len(have) > 1:
+                    self.rev += 1
+            self.by_aid[aid] = iid
+            while len(self.seen) > self.SEEN_MAX:
+                for a in self.seen.popitem(last=False)[1]:
+                    self.by_aid.pop(a, None)
+
+    # -- answers
+    def of(self, aid):
+        """(every address of the cell `aid`, the ones it had before under the same instance id)."""
+        if aid is None:
+            return frozenset(), frozenset()
+        with self.lock:
+            self.fresh(aid)
+            ids = {aid} | self.index.get(aid, frozenset())
+            m = getattr(self.p, "mesh", None)
+            own = {getattr(self.p, "aid", None), getattr(getattr(m, "ident", None), "aid", None)} - {None}
+            if ids & own:
+                for a in own:
+                    ids |= {a} | self.index.get(a, frozenset())
+            # a neighbour that moved: its earlier mesh address leads to the local one it had here
+            before = {y for a in self.seen.get(self.by_aid.get(aid), ()) for y in {a} | self.index.get(a, frozenset())} - ids
+        return ids, before
+
+    def _ours(self, aid):
+        """May `aid` be a cell of this computer's person? Every session that isn't in the mesh is; one in the mesh says so. It
+        asks the proxy, so never while `lock` is held."""
+        return aid not in getattr(self.p, "mesh_aids", ()) or self.p.same_person(aid)
+
+    def _means(self, key, label, name, ours):
+        """Could a deny's side (`key`, its label) mean the neighbour `name`, some of whose files can't be read? `ours`:
+        _ours(key)."""
+        if key == "*":
+            return False
+        if key == self.local.get(name) or key in self.mesh.get(name, ()):
+            return True
+        return ours and label == name and key not in self.index
+
+    def could_be(self, key, label, who):
+        """A deny's side against a cell that may be a neighbour whose files can't be read. The one place where a name decides,
+        only among this person's own cells and only towards refusing."""
+        aid, name = who
+        if not self.faults:
+            return False
+        if name is None:
+            name = self.p.peer_label(aid) if hasattr(self.p, "peer_label") else None
+        ours, by_name = self._ours(key), False
+        with self.lock:
+            for n in self.faults:
+                if not self._means(key, label, n, ours):
+                    continue
+                if aid == self.local.get(n) or aid in self.mesh.get(n, ()):
+                    return True
+                by_name = by_name or (name == n and aid not in self.index)
+        return by_name and self._ours(aid)
+
+    def notes(self, denies):
+        """The text for every neighbour a deny could mean and whose files can't be read."""
+        if not self.faults:
+            return []
+        sides = [(d[f"{s}_aid"], d.get(f"{s}_name")) for d in denies for s in ("from", "to")]
+        ours = {key: self._ours(key) for key, _label in sides}
+        with self.lock:
+            return [BLOCKS_TEXT_NEIGHBOUR.format(name=mesh_printable(n), path=mesh_printable(path), why=why)
+                    for n, (path, why) in sorted(self.faults.items())
+                    if any(self._means(key, label, n, ours[key]) for key, label in sides)]
+
+
 class FlowSource:
-    """Flows from the island flows.json (re-read and hashed when its stat changes, and in full every
-    FLOW_FULL_S, so a same-size edit within one mtime tick is still seen) or a static list (--config). A missing, unparseable or invalid file means no flows at
-    all: deny all, never the last good copy. An `expires` date is turned into a monotonic deadline when this
+    """Flows and blocks from the island flows.json (re-read and hashed when its stat changes, and in full every
+    FLOW_FULL_S, so a same-size edit within one mtime tick is still seen) or a static list (--config). No file: no flows and no
+    blocks. An `expires` date is turned into a monotonic deadline when this
     process first loads the flow: the flow ends at whichever comes first, so a wall-clock step back never
-    revives it. To renew a flow, write it again with a new date (`a4sx mesh allow --for`)."""
+    revives it. To renew a flow, write it again with a new date (`a4sx mesh allow --for`).
+
+    The file also holds the person's blocks, so a file that is there but can't be used refuses EVERY pair (`closed`, the reason
+    in `why`): at once when its content is invalid or too large, or when it can't be read and no good list is known. A read
+    error while a good list is in force changes nothing for FLOW_READ_FAIL_S. A file that vanished counts as gone only after
+    FLOW_GONE_S (an editor may delete it and write it anew); until then what applied before stays in force."""
 
     def __init__(self, proxy, path=None, static=None):
         self.p, self.path, self.sig = proxy, path, None
@@ -2831,12 +3130,28 @@ class FlowSource:
                                               replies=f.get("replies", "none"), _exp=None) for f in (static or [])]
         self.denies = []      # v0.4 §23.2: local deny entries; they beat every grant (flows and the mesh policy)
         self.idx = _index(self.entries)
+        self.closed, self.why = False, None      # refuse every pair, and why
+        self.fail_at = self.gone_at = None       # since when it can't be read / is missing while a list is in force
+        self.gone_note = False                   # it had blocks (or refused everything) and disappeared
+        self.moved = collections.OrderedDict()   # (instance's new aid) -> text: a blocked cell with a new address
+        self.changes = 0                         # goes up with every change of what applies
+        self.book = CellAddresses(proxy)
         if path:
             self.poll(force=True)
 
+    @property
+    def rev(self):
+        """Changes whenever an answer of `denied` or the flows may have changed, whoever polled."""
+        return self.changes, self.book.rev
+
+    def _waiting_until(self):
+        t = [a + s for a, s in ((self.fail_at, FLOW_READ_FAIL_S), (self.gone_at, FLOW_GONE_S)) if a is not None]
+        return min(t) if t else None
+
     def poll(self, force=False):
-        """Re-read when the file changed. Returns True when the entries changed. Cheap enough to call per
-        message: a stat, and the full read and hash only when the stat changed or once per FLOW_FULL_S.
+        """Re-read when the file changed. Returns True when what applies changed. Cheap enough to call per
+        message: a stat, and the full read and hash only when the stat changed or once per FLOW_FULL_S
+        (after a failed read, or while the file is missing: once per FLOW_RETRY_S).
         Writers must replace the file (write a temp file, then rename), as `a4sx mesh` does: that always
         changes the inode, so the edit applies at once. An in-place edit of the same size within one mtime
         tick is only seen at the next full re-read, up to FLOW_FULL_S later."""
@@ -2848,43 +3163,100 @@ class FlowSource:
                 key = (st.st_ino, st.st_mtime_ns, st.st_size)
             except OSError:
                 key = None
-            now = time.monotonic()
-            if not force and key == self.stat_key and now - self.hashed_at < FLOW_FULL_S and self.state != "unloaded":
+            now, due = time.monotonic(), self._waiting_until()
+            every = FLOW_RETRY_S if due is not None or self.state == "unreadable" else FLOW_FULL_S
+            if (not force and key == self.stat_key and now - self.hashed_at < every and self.state != "unloaded"
+                    and (due is None or now < due)):
                 return False
             self.stat_key, self.hashed_at = key, now
             try:
-                with open(self.path, "rb") as fh:
+                with os.fdopen(pf_open_regular(self.path, follow=True), "rb") as fh:
                     raw = fh.read(MAX_FLOWS_BYTES + 1)
-                sig = hashlib.sha256(raw).hexdigest()
             except FileNotFoundError:
-                raw, sig = None, None
+                return self._missing(now)
             except OSError:
-                raw, sig = b"", "error"
-            if sig == self.sig and self.state != "unloaded":
+                return self._unreadable(now)
+            waited, self.fail_at, self.gone_at = due is not None or self.state == "unreadable", None, None
+            sig = hashlib.sha256(raw).hexdigest()
+            if sig == self.sig and self.state != "unloaded" and not waited:
                 return False
             self.sig = sig
-            denies = []
-            if raw is None:
-                new, state = [], "missing"
-            elif len(raw) > MAX_FLOWS_BYTES:
-                new, state = [], "too_big"
-            else:
-                try:
-                    doc = json.loads(raw)
-                    new = validate_flows_doc(doc)
-                    denies = validate_denies_doc(doc)
-                    state = "ok"
-                except (ValueError, TypeError):
-                    new, state = [], "invalid"
-            if state == "ok":   # an invalid or missing file denies all and must not forget known deadlines
-                self._pin_deadlines(new, now)
-            changed = new != self.entries or denies != self.denies
-            self.denies = denies
-            if state != self.state or changed:
-                self.p.event("flows", state=state, n=len(new), path=self.path,
-                             **({"level": "error", "limit": MAX_FLOWS_BYTES} if state in ("invalid", "too_big") else {}))
-            self.entries, self.idx, self.state = new, _index(new), state
-            return changed
+            if len(raw) > MAX_FLOWS_BYTES:
+                return self._apply([], [], "too_big", BLOCKS_WHY["too_big"].format(n=MAX_FLOWS_BYTES >> 20))
+            try:
+                doc = blocks_json(raw)
+            except (ValueError, RecursionError) as e:
+                return self._apply([], [], "invalid", json_fault(e))
+            try:
+                new, denies = validate_flows_doc(doc), validate_denies_doc(doc)
+            except (ValueError, TypeError):
+                return self._apply([], [], "invalid", BLOCKS_WHY["invalid"])
+            self._pin_deadlines(new, now)   # an unusable or missing file must not forget known deadlines
+            return self._apply(new, denies, "ok")
+
+    def _missing(self, now):
+        if self.state in ("unloaded", "missing"):
+            return self._apply([], [], "missing")
+        if self.gone_at is None:
+            self.gone_at = now
+        if now - self.gone_at < FLOW_GONE_S:
+            return False   # what applied before: the last good list, or everything refused
+        had = bool(self.denies) or self.closed
+        self.fail_at = self.gone_at = self.sig = None
+        changed = self._apply([], [], "missing")
+        self.gone_note = had
+        self._say(BLOCKS_TEXT_GONE)
+        return changed
+
+    def _unreadable(self, now):
+        self.gone_at = None
+        if self.state in ("invalid", "too_big", "unreadable"):
+            return False   # refuses everything already
+        if self.state == "ok":
+            if self.fail_at is None:
+                self.fail_at = now
+                self.p.event("flows_read_failed", path=self.path)
+            if now - self.fail_at < FLOW_READ_FAIL_S:
+                return False
+        self.fail_at = self.sig = None
+        return self._apply([], [], "unreadable", BLOCKS_WHY["unreadable"])
+
+    def _apply(self, new, denies, state, why=None):
+        """Put a list in force (or, with `why`, refuse everything)."""
+        closed, was, was_state, was_why = why is not None, self.closed, self.state, self.why
+        changed = new != self.entries or denies != self.denies or closed != was
+        self.closed, self.why, self.denies = closed, why, denies
+        self.entries, self.idx, self.state = new, _index(new), state
+        if state != "missing":
+            self.gone_note = False
+        if changed:
+            self.changes += 1
+            self.book.at = float("-inf")   # another list of blocks: look at the neighbours again
+            self.moved.clear()
+        if state != was_state or changed:
+            self.p.event("flows", state=state, n=len(new), path=self.path,
+                         **({"level": "error", "limit": MAX_FLOWS_BYTES} if closed else {}))
+        if closed and (not was or why != was_why):
+            self._say(BLOCKS_TEXT_CLOSED, "error")
+        elif was and state == "ok":
+            self._say(BLOCKS_TEXT_BACK)
+        return changed
+
+    def text(self, t):
+        return t.format(path=mesh_printable(self.path), why=self.why)
+
+    def _say(self, t, level="info"):
+        self.p.event("blocks_file", level=level, text=self.text(t))
+
+    def notes(self):
+        """What `a4sx cell diagnose` shows about the blocks (texts-local-block-1), as things are now."""
+        if self.closed:
+            return [self.text(BLOCKS_TEXT_CLOSED)]
+        out = [self.text(BLOCKS_TEXT_GONE)] if self.gone_note else []
+        if self.denies:
+            self.book.fresh()
+            out += self.book.notes(self.denies) + list(self.moved.values())
+        return out
 
     def _pin_deadlines(self, entries, mono):
         """Give each expiring flow a monotonic deadline. A flow already known keeps the deadline it got when
@@ -2906,8 +3278,40 @@ class FlowSource:
         return [f for f in entries if _flow_live(f, now, mono)]
 
     def denied(self, src, dst):
-        """v0.4 §23.2: does a local deny entry refuse src -> dst (`*` = every agent, mesh sessions included)?"""
-        return any(_side(d, "from", src) and _side(d, "to", dst) for d in self.denies)
+        """v0.4 §23.2: does a local deny refuse src -> dst, each (aid, name)? THE one place that compares: a cell is one
+        identity with several addresses (CellAddresses), and an entry for any of them means it; `*` is every agent, mesh
+        sessions included. Names never decide, but for a neighbour whose files can't be read (could_be). A file of blocks that
+        can't be used refuses every pair."""
+        if self.closed:
+            return True
+        denies = self.denies
+        if not denies or src[0] is None or dst[0] is None:
+            return False
+        sides = (("from", src, *self.book.of(src[0])), ("to", dst, *self.book.of(dst[0])))
+        for d in denies:
+            moved = []
+            for s, who, ids, before in sides:
+                key = d[f"{s}_aid"]
+                if key == "*" or key in ids or self.book.could_be(key, d.get(f"{s}_name"), who):
+                    continue
+                if key not in before:
+                    break
+                moved.append(who)
+            else:
+                for who in moved:
+                    self._moved(who)
+                return True
+        return False
+
+    def _moved(self, who):
+        if who[0] in self.moved:
+            return
+        name = who[1] or (self.p.peer_label(who[0]) if hasattr(self.p, "peer_label") else None) or who[0]
+        text = BLOCKS_TEXT_MOVED.format(name=mesh_printable(name), own=mesh_printable(getattr(self.p, "agent", "")))
+        self.moved[who[0]] = text
+        while len(self.moved) > 64:
+            self.moved.popitem(last=False)
+        self.p.event("blocks_file", level="warn", text=text)
 
     def from_side(self, who):
         """Live flows whose from side matches `who` = (aid, name), via the index (no scan of all flows)."""
@@ -10788,6 +11192,7 @@ class Proxy:
         self._rec_cache = {}     # session record path -> ((ino, mtime_ns, size), record or None)
         self.links_dirty = True  # flows changed: reconcile links at the next registry tick
         self.flows_bad_noticed = None
+        self._blocks_said, self._blocks_written = set(), None   # None: whatever an earlier run left is replaced or removed
         self.zygote = None       # (Popen, control socket)
         self.zygote_fails, self.zygote_next = 0, 0.0
         self.mirror_fails = {}   # name -> (fails, retry at, monotonic): backoff after resource refusals
@@ -11043,6 +11448,26 @@ class Proxy:
     def who(self, name):
         return (self.aid, name) if name == self.agent else (self.by_name.get(name), name)
 
+    def peer_label(self, aid):
+        """The name of the mesh session `aid`: its route's, else the registry's record's."""
+        rt = self.routes.get(aid)
+        if rt is not None:
+            return rt["name"]
+        m = getattr(self, "mesh", None)
+        return next((r.get("name") for r in list(getattr(m, "peers", None) and m.peers.values() or ()) if r.get("aid") == aid),
+                    None)
+
+    def same_person(self, aid):
+        """Does the mesh session `aid` belong to this cell's own person? The verified link's member, else the registry's
+        `own` mark."""
+        m = getattr(self, "mesh", None)
+        if m is None:
+            return False
+        ident = m.grants_identity(aid, self.routes.get(aid))
+        if ident is not None and ident[2] is not None:
+            return ident[2] == m.own_mbr()
+        return any(r.get("aid") == aid and r.get("own") is True for r in list(m.peers.values()))
+
     def _match(self, f, side, who):
         """_side, except that an island wildcard (`*`) never matches a mesh peer: a flow to a mesh session
         names its mesh aid."""
@@ -11227,8 +11652,11 @@ class Proxy:
     def check_flows(self):
         """Poll the flows file; on any change of the live set (edit or expiry) narrow at once and tell the
         harness, once, about each newly allowed peer."""
-        changed = self.flows.poll()
+        self.flows.poll()
         self._flows_state_notice()
+        self._blocks_notes()
+        # `rev`, not poll's own answer: a message polls too, and would take the change from under this pass
+        changed, self._flows_rev = self.flows.rev != getattr(self, "_flows_rev", None), self.flows.rev
         live = self.flows.live()
         keys = {_fkey(f) for f in live}
         if not changed and keys == self._live_keys:
@@ -11251,6 +11679,30 @@ class Proxy:
             for k in [k for k in self.windows if self.flow(k[1], k[0]) != "reply"]:
                 del self.windows[k]
         self.sync_mirrors()
+
+    def _blocks_notes(self):
+        """blocks.json in the state dir: what this running proxy has to say about the person's blocks, for `a4sx cell
+        diagnose` (a program of its own). Only there while there is something to say."""
+        lines = self.flows.notes()
+        for t in self.flows.book.notes(self.flows.denies) if not self.flows.closed else ():
+            if t not in self._blocks_said:
+                self.event("blocks_file", level="warn", text=t)
+        self._blocks_said = set(lines)
+        if lines == self._blocks_written:
+            return
+        path = os.path.join(self.state, BLOCKS_NOTES_FILE)
+        try:
+            if lines:
+                tmp = f"{path}.{os.getpid()}.tmp"
+                with _open_private(tmp, "w") as f:
+                    json.dump({"v": 1, "pid": os.getpid(), "lines": lines}, f)
+                pf_replace(tmp, path)
+            else:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
+            self._blocks_written = lines
+        except OSError as e:
+            self.event("blocks_notes_failed", error=e.__class__.__name__)
 
     def _flows_state_notice(self):
         """An invalid or too large flows file denies everything (fail closed). Tell the harness once, so the
@@ -12378,6 +12830,8 @@ class Proxy:
         if reason == "offline" and getattr(self, "mesh", None) is not None:
             # #2130 Phase 2: the mesh drops messages for offline cells: say so, and which mesh's setting it is
             text = f"[a4sx ipc-proxy notice] {self.delivery_text('offline', target)}\n[a4sx msg {marker(msg_id)}]"
+        if reason == "denied_sender_side" and getattr(getattr(self, "flows", None), "closed", False):   # the file is the reason
+            text = f"[a4sx ipc-proxy notice] {self.flows.text(BLOCKS_TEXT_NOT_SENT)}\n[a4sx msg {marker(msg_id)}]"
         hooked = at_send and self.sender_notice(target, nid, text, f"notice-{msg_id}", fallback=old_way, failed=True)
         self.native_receipt(target, msg_id, "dropped" if reason in NATIVE_DROPPED_REASONS else "refused",
                             "rate_limit" if reason == "rate_limited" else None)
@@ -13547,6 +14001,9 @@ class Proxy:
         aid = self.cell_aid(target)   # stable addressing: an offline cell is still this cell (offline, not unknown)
         if getattr(self, "mesh", None) is not None and frame_too_large(body):   # before any budget is spent
             return self.notify_sender(target, "too_large", msg_id, at_send=not from_queue)
+        if self.flows.denied((self.aid, self.agent), (aid, target)):   # before everything: the person's own block
+            self.event("drop", reason="denied_sender_side", name=target, msg_id=msg_id)
+            return self.notify_sender(target, "denied_sender_side", msg_id, at_send=not from_queue)
         gm = self.grants_mesh(aid)
         if gm is not None:   # v0.7 §26.6: access rules decide (always checked here, at the sender's end too)
             with self.lock:
@@ -14289,6 +14746,10 @@ class Proxy:
         self.request_sync()   # on the syncer thread: this link reader keeps reading
 
     # -- mesh links (MeshMode calls these)
+    def mesh_link_seen(self, link):
+        """A verified link, before anything is read from it: the cell's address, for the blocks."""
+        self.flows.book.remember((getattr(link, "info", None) or {}).get("sub"), link.entry["aid"])
+
     def mesh_link_up(self, link):
         with self.lock:
             self.links[link.peer] = link
@@ -15932,7 +16393,7 @@ class Proxy:
         try:
             self.mesh = MeshMode(self, mc)
         except MeshError as e:
-            sys.stderr.write(f"ipc-proxy: mesh: {e.code}: {e}; mesh mode is off (local peers keep working)\n")
+            sys.stderr.write(f"ipc-proxy: mesh: {e.code}: {mesh_printable(e)}; mesh mode is off (local peers keep working)\n")
             self.mesh_off_why = str(e).strip() or e.code   # 0.59.188: claude-attach's /v1/status says it (f)
             self.event("mesh_stopped", code=e.code, source="registry" if getattr(e, "status", 0) else "proxy")
             off = getattr(self, "browser_mesh_off", None)   # a stand-in proxy (tests) may not have it
@@ -15945,7 +16406,7 @@ class Proxy:
             import traceback
             why = f"{e.__class__.__name__}: {str(e).strip() or e.__class__.__name__}"[:400]
             tail = [ln for ln in traceback.format_exc().rstrip().splitlines() if ln.strip()][-8:]
-            sys.stderr.write(f"ipc-proxy: mesh: internal: {why}; mesh mode is off (local peers keep working)\n"
+            sys.stderr.write(f"ipc-proxy: mesh: internal: {mesh_printable(why)}; mesh mode is off (local peers keep working)\n"
                              + "".join(f"ipc-proxy:   {ln}\n" for ln in tail))
             self.mesh_off_why = why
             self.event("mesh_stopped", code="internal", source="proxy")
@@ -17099,6 +17560,16 @@ def mesh_ed25519_pure():
     return mesh_ed25519_pure_reason() is not None
 
 
+def _openssl_failed(r):
+    """The error of an openssl call that failed, on one line (a loader's error has several, and the launcher reads the
+    reason from one line). `openssl_unusable`, on Linux: there is an openssl, but it can't even answer `openssl version`
+    (its libraries don't fit). Elsewhere it stays `openssl`: a4sx never sets a library path there, so its advice
+    (install OpenSSL 3) is the right one."""
+    said = " ".join(mesh_printable(r.stderr.decode("utf-8", "replace")).split())[:200]
+    unusable = sys.platform.startswith("linux") and openssl_version() is None
+    return MeshError("openssl_unusable" if unusable else "openssl", "openssl failed: " + said)
+
+
 def _openssl_tempfile(args, data, timeout, in_dir):
     tmp = None
     try:
@@ -17127,7 +17598,7 @@ def _openssl_tempfile(args, data, timeout, in_dir):
             except OSError:
                 pass
     if r.returncode != 0:
-        raise MeshError("openssl", "openssl failed: " + r.stderr.decode("utf-8", "replace").strip()[:200])
+        raise _openssl_failed(r)
     return r.stdout
 
 
@@ -17161,7 +17632,7 @@ def _openssl(args, data=None, timeout=15, in_dir=None):
         if fd is not None:
             os.close(fd)
     if r.returncode != 0:
-        raise MeshError("openssl", "openssl failed: " + r.stderr.decode("utf-8", "replace").strip()[:200])
+        raise _openssl_failed(r)
     return r.stdout
 
 
@@ -22359,7 +22830,7 @@ class MeshMode:
                 why = MAC_PYTHON_TLS_FIX
         try:
             tail = [ln for ln in traceback.format_exc().rstrip().splitlines() if ln.strip()][-8:]
-            sys.stderr.write(f"ipc-proxy: mesh: internal: {why}; mesh mode is off (local peers keep working)\n"
+            sys.stderr.write(f"ipc-proxy: mesh: internal: {mesh_printable(why)}; mesh mode is off (local peers keep working)\n"
                              + "".join(f"ipc-proxy:   {ln}\n" for ln in tail))
             sys.stderr.flush()
         except Exception:   # noqa: BLE001
@@ -22405,7 +22876,7 @@ class MeshMode:
                     registered = False
                 # openssl runs here, on our own key: a failure that comes back MESH_OPENSSL_TRIES times in a row
                 # is this host's openssl, not the network, and retrying forever would only hide it
-                openssl_fails = openssl_fails + 1 if e.code == "openssl" else 0
+                openssl_fails = openssl_fails + 1 if e.code in ("openssl", "openssl_unusable") else 0
                 if e.code == "cell_paused":   # §35.4: said once (_call), then one quiet try per paused_poll_s..2x
                     self._sleep(self._paused_wait())
                     continue
@@ -23268,20 +23739,35 @@ class MeshMode:
             aud = c.get("aud") if isinstance(c, dict) else None
             if aud != self.mesh_id and aud not in self.link_tokens:
                 continue
+            hdr = _jws_part(jws, 0)
+            kid = hdr.get("kid") if isinstance(hdr, dict) else None
             for attempt in (0, 1):
+                with self.lock:
+                    last_seq = self.list_seq.get(aud)
+                    kids = {k for lc in self.lists.values()
+                            for k in lc.get("kids_revoked", []) if isinstance(k, str)}
                 try:
-                    kids = set()
-                    for lc in self.lists.values():
-                        kids.update(k for k in lc.get("kids_revoked", []) if isinstance(k, str))
                     claims = mesh_verify_revocation_list(jws, self.jwks.get(), self.reg.issuer, aud,
-                                                         last_seq=self.list_seq.get(aud), revoked_kids=kids)
+                                                         last_seq=last_seq, revoked_kids=kids)
                 except MeshVerifyError:
                     if attempt == 0 and self.jwks.refresh_for_kid():
                         continue
                     self.event("revocation_list_refused", mesh=aud)
                     break
                 with self.lock:
-                    self.lists[aud], self.list_seq[aud] = claims, claims["seq"]
+                    cur_seq = self.list_seq.get(aud)
+                    cur_lst = self.lists.get(aud)
+                    cur_kids = {k for lc in self.lists.values()
+                                for k in lc.get("kids_revoked", []) if isinstance(k, str)}
+                    stale = ((cur_seq is not None and claims["seq"] < cur_seq)
+                             or (cur_seq is not None and claims["seq"] == cur_seq
+                                 and isinstance(cur_lst, dict) and claims["exp"] < cur_lst.get("exp", 0))
+                             or (isinstance(kid, str) and kid in cur_kids))
+                    if not stale:
+                        self.lists[aud], self.list_seq[aud] = claims, claims["seq"]
+                if stale:
+                    self.event("revocation_list_refused", mesh=aud)
+                    break
                 changed = True
                 own_taken = own_taken or aud == self.mesh_id
                 break
@@ -23295,9 +23781,12 @@ class MeshMode:
             self.apply_rules()
             self.policy_changed_notice(prev)
             self.recheck_links()
-            pol = self.traffic_policy()
-            if pol != self.policy_seen:     # v0.4 §23.3: widen or narrow the mirrors and links at once
-                self.policy_seen = pol
+            with self.lock:
+                pol = self.traffic_policy()
+                pol_changed = pol != self.policy_seen
+                if pol_changed:
+                    self.policy_seen = pol
+            if pol_changed:     # v0.4 §23.3: widen or narrow the mirrors and links at once
                 self.event("traffic_policy", policy=pol)
                 self.host.links_dirty = True
                 self.host.request_sync()
@@ -23553,21 +24042,21 @@ class MeshMode:
     def apply_rules(self):
         """After a new own list: take its `rules` (§26.5 checks) or none, and act on a change at once: links and
         mirrors follow, conversations whose reply bit is gone end, the harness hears once when the rules are gone."""
-        own = self.lists.get(self.mesh_id) or {}
-        mode = own.get("policy_mode", "preset")
-        if mode == "preset":
-            rules = None
-        else:
-            rules = mesh_rules_ok(own.get("rules"), self.iid, self.rules_rev) if mode == "grants" else None
-            if rules is not None:
-                self.rules_rev = rules["policy_rev"]
         with self.lock:
+            own = self.lists.get(self.mesh_id) or {}
+            mode = own.get("policy_mode", "preset")
+            if mode == "preset":
+                rules = None
+            else:
+                rules = mesh_rules_ok(own.get("rules"), self.iid, self.rules_rev) if mode == "grants" else None
+                if rules is not None:
+                    self.rules_rev = rules["policy_rev"]
             self.rules = rules
-        seen = (mode, json.dumps(rules, sort_keys=True) if rules is not None else None)
-        if seen == self.grants_seen:
-            return
-        first = self.grants_seen is None
-        self.grants_seen = seen
+            seen = (mode, json.dumps(rules, sort_keys=True) if rules is not None else None)
+            if seen == self.grants_seen:
+                return
+            first = self.grants_seen is None
+            self.grants_seen = seen
         self.event("access_rules", mode=mode, ok=rules is not None,
                    **({"policy_rev": rules["policy_rev"], "peers": len(rules["peers"])} if rules else {}))
         if mode != "preset" and rules is None:
@@ -23737,7 +24226,9 @@ class MeshMode:
     def own_ok(self):
         """This end of the gate: a current own token, a fresh own list, and not revoked ourselves."""
         c = self.token_claims
-        if self.stopped or c is None:
+        if self.stopped:
+            return "leaving"
+        if c is None:
             return "token_expired"
         if self.asleep or self.paused is not None:   # `a4sx cell sleep` or §35 paused: no link in or out, no message
             return "leaving"
@@ -24342,6 +24833,9 @@ class MeshMode:
                     self.peers[rec["instance_id"]] = dict(rec, _until=_mesh_record_until(rec, self.timing))
                     self.peer_gone_why.pop(rec["instance_id"], None)
                     self.host.mesh_aids.add(rec["aid"])
+                    book = getattr(getattr(self.host, "flows", None), "book", None)
+                    if book is not None:
+                        book.remember(rec["instance_id"], rec["aid"])
                     if isinstance(rec.get("name"), str):   # review: a full map drops its oldest name, never learns none
                         self.peer_names.pop(rec["instance_id"], None)
                         if len(self.peer_names) >= MESH_RULES_PEERS_MAX:
@@ -24471,72 +24965,72 @@ class MeshMode:
 
         `publish` is this session's own publish status (`a4sx mesh peers MESH` shows a failing one): whether its
         record is out, the registry's error code while it is not, and which candidate kinds it left out."""
-        with self.lock:
-            recs = [r for r in self.peers.values() if r.get("mesh_id") == self.mesh_id]
-        # `lan`: a LAN path to that peer is available (v0.2 §8.1a; `a4sx mesh peers` counts them). The host's
-        # prefixes are read once per write, and only when some record carries a LAN candidate at all.
-        pre = None
-        if any(isinstance(c, dict) and c.get("reach") == "site" and "net" in c
-               for r in recs for c in (r.get("candidates") or ())):
-            pre = self.prefixes(self.site_ifs, site=True)
-        try:   # #2226: whether the mesh's traffic rules open this pair each way now (what `a4sx cell who` answers)
-            key = self.current_reach_key()
-            if key[0] != "preset" and self.rules_now() is None:   # review: rules not in force: every pair refused
-                key = (key[0], {"peers": {}}, key[2])
-            may_in, may_out = self.reach_now(key)
-        except Exception:   # noqa: BLE001 — a hint for the view only
-            may_in = may_out = None
-        rows = sorted(({"instance_id": r["instance_id"], "aid": r["aid"], "name": r.get("name"),
-                        "lan": bool(pre and self.lan_candidates(r, pre)),
-                        **({"may_in": r["instance_id"] in may_in, "may_out": r["instance_id"] in may_out}
-                           if may_in is not None else {}),
-                        **({"path": p} if (p := self.path_of(r["instance_id"]) or self.relay_state_of(r)) else {}),
-                        **(self.kex_of(r["instance_id"]) or {})}
-                       for r in recs),
-                      key=lambda x: x["instance_id"])
-        status = self.publish_status()
-        now = time.monotonic()
-        traffic = self.traffic_policy()   # v0.4 §23.3: what this proxy enforces, for `a4sx mesh flows` (a hint)
-        own = self.lists.get(self.mesh_id)
-        # 11-28: whether messages flow (a fresh own list) or wait (§4.7 closed), and when the last list came, for the
-        # diagnose; `traffic` alone said "closed" for every mesh under access rules
-        lst = {"list_fresh": bool(own is not None and own["exp"] > time.time()),
-               "list_at": int(self.list_at) if getattr(self, "list_at", None) else None,
-               # the signed list's mesh status (#2537 review): an archived or merged mesh's messages don't flow
-               "mesh_status": own.get("mesh_status") if isinstance(own, dict) else None,
-               # the registry's last answer (`warming`: it is starting up) and whether this cell is registered and up
-               # yet, so the diagnose never says messages flow while either holds them (12-03)
-               # `registry`: what its last answer said ("warming": a 503 while it starts up, "down": a 502/504,
-               # "unreachable": none); None while asleep (nothing is asked) or before any; `registry_at` when (epoch s)
-               **self._registry_view(),
-               "registered": bool(getattr(self, "started", None) is not None and self.started.is_set())}
-        # v0.7 §26.6: under access rules `a4sx mesh flows` marks this host's allows with mesh sessions inactive
-        grants = ({"policy_mode": "grants", "rules": "ok" if self.rules_now() is not None else "unavailable",
-                   "inactive_flows": self.write_peer_view_rows_note()} if self.grants_on() else None)
-        if not getattr(self.ident, "dir", None) or (
-                rows == self.peer_view and status == self.peer_view_status and traffic == self.peer_view_traffic
-                and grants == getattr(self, "peer_view_grants", None) and all(lst[k] == (getattr(self, "peer_view_list", None) or {}).get(k)
-                        for k in ("list_fresh", "mesh_status", "registry", "registry_at", "registered"))
-                and now - self.peer_view_at < PEER_VIEW_REFRESH_S):
-            return
-        doc = {"v": 1, "mesh_id": self.mesh_id, "instance_id": self.iid,
-               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "peers": rows[:1000], "publish": status,
-               "traffic": traffic, **lst, **(grants or {})}
-        path = os.path.join(self.ident.dir, "peers.json")
         vlock = getattr(self, "_peer_view_lock", None)
-        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-        try:
-            with (vlock if vlock is not None else contextlib.nullcontext()):
+        with (vlock if vlock is not None else contextlib.nullcontext()):
+            with self.lock:
+                recs = [r for r in self.peers.values() if r.get("mesh_id") == self.mesh_id]
+            # `lan`: a LAN path to that peer is available (v0.2 §8.1a; `a4sx mesh peers` counts them). The host's
+            # prefixes are read once per write, and only when some record carries a LAN candidate at all.
+            pre = None
+            if any(isinstance(c, dict) and c.get("reach") == "site" and "net" in c
+                   for r in recs for c in (r.get("candidates") or ())):
+                pre = self.prefixes(self.site_ifs, site=True)
+            try:   # #2226: whether the mesh's traffic rules open this pair each way now (what `a4sx cell who` answers)
+                key = self.current_reach_key()
+                if key[0] != "preset" and self.rules_now() is None:   # review: rules not in force: every pair refused
+                    key = (key[0], {"peers": {}}, key[2])
+                may_in, may_out = self.reach_now(key)
+            except Exception:   # noqa: BLE001 — a hint for the view only
+                may_in = may_out = None
+            rows = sorted(({"instance_id": r["instance_id"], "aid": r["aid"], "name": r.get("name"),
+                            "lan": bool(pre and self.lan_candidates(r, pre)),
+                            **({"may_in": r["instance_id"] in may_in, "may_out": r["instance_id"] in may_out}
+                               if may_in is not None else {}),
+                            **({"path": p} if (p := self.path_of(r["instance_id"]) or self.relay_state_of(r)) else {}),
+                            **(self.kex_of(r["instance_id"]) or {})}
+                           for r in recs),
+                          key=lambda x: x["instance_id"])
+            status = self.publish_status()
+            now = time.monotonic()
+            traffic = self.traffic_policy()   # v0.4 §23.3: what this proxy enforces, for `a4sx mesh flows` (a hint)
+            own = self.lists.get(self.mesh_id)
+            # 11-28: whether messages flow (a fresh own list) or wait (§4.7 closed), and when the last list came, for the
+            # diagnose; `traffic` alone said "closed" for every mesh under access rules
+            lst = {"list_fresh": bool(own is not None and own["exp"] > time.time()),
+                   "list_at": int(self.list_at) if getattr(self, "list_at", None) else None,
+                   # the signed list's mesh status (#2537 review): an archived or merged mesh's messages don't flow
+                   "mesh_status": own.get("mesh_status") if isinstance(own, dict) else None,
+                   # the registry's last answer (`warming`: it is starting up) and whether this cell is registered and up
+                   # yet, so the diagnose never says messages flow while either holds them (12-03)
+                   # `registry`: what its last answer said ("warming": a 503 while it starts up, "down": a 502/504,
+                   # "unreachable": none); None while asleep (nothing is asked) or before any; `registry_at` when (epoch s)
+                   **self._registry_view(),
+                   "registered": bool(getattr(self, "started", None) is not None and self.started.is_set())}
+            # v0.7 §26.6: under access rules `a4sx mesh flows` marks this host's allows with mesh sessions inactive
+            grants = ({"policy_mode": "grants", "rules": "ok" if self.rules_now() is not None else "unavailable",
+                       "inactive_flows": self.write_peer_view_rows_note()} if self.grants_on() else None)
+            if not getattr(self.ident, "dir", None) or (
+                    rows == self.peer_view and status == self.peer_view_status and traffic == self.peer_view_traffic
+                    and grants == getattr(self, "peer_view_grants", None) and all(lst[k] == (getattr(self, "peer_view_list", None) or {}).get(k)
+                            for k in ("list_fresh", "mesh_status", "registry", "registry_at", "registered"))
+                    and now - self.peer_view_at < PEER_VIEW_REFRESH_S):
+                return
+            doc = {"v": 1, "mesh_id": self.mesh_id, "instance_id": self.iid,
+                   "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "peers": rows[:1000], "publish": status,
+                   "traffic": traffic, **lst, **(grants or {})}
+            path = os.path.join(self.ident.dir, "peers.json")
+            tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+            try:
                 with _open_private(tmp, "w") as f:
                     json.dump(doc, f)
                 os.replace(tmp, path)
                 self.peer_view, self.peer_view_at, self.peer_view_status = rows, now, status
                 self.peer_view_traffic, self.peer_view_grants, self.peer_view_list = traffic, grants, lst
-        except OSError:
-            try:
-                os.unlink(tmp)
             except OSError:
-                pass
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
     def _registry_view(self):
         g = self.warm
@@ -26036,6 +26530,9 @@ class MeshMode:
     def _link_up(self, link):
         """§8.2 step 7: of two direct links between the same pair, the one opened by the lower instance id
         stays; the other closes with `leaving`. A direct link replaces a via session to the same peer."""
+        seen = getattr(self.host, "mesh_link_seen", None)   # before the first frame is read: whose address this is
+        if seen is not None:
+            seen(link)
         if self.grants_link_ok(link.info.get("aud"), link.peer) is False:
             # v0.7 §26.6: no link with a cell the access rules give this pair nothing with (both ends check)
             self.event("link_refused", peer=link.peer, reason="not_granted")
@@ -27676,6 +28173,9 @@ class MeshMode:
         pipe.feed(data)
 
     def _via_up(self, sess):
+        seen = getattr(self.host, "mesh_link_seen", None)   # as in _link_up: before a message can arrive
+        if seen is not None:
+            seen(sess)
         if self.grants_link_ok(sess.info.get("aud"), sess.peer) is False:     # v0.7 §26.6
             self.event("link_refused", peer=sess.peer, reason="not_granted")
             sess.close("gate_refused")
@@ -29187,6 +29687,7 @@ BROWSER_WRAP_RE = re.compile(r"\[page text ([0-9a-f]{8}) from [^\n]*\]\n.*\n\[en
 BROWSER_ORIGIN_RE = re.compile(r"https?://[a-z0-9_.\-]{1,253}(?::[0-9]{1,5})?"
                                r"|https?://\[[0-9a-f:.]{2,45}\](?::[0-9]{1,5})?|about:blank")
 MESH_TOOL_ANSWERS_MAX = 9999      # `tool_answers.n`: more is sent as this
+BLOCKS_NOTES_FILE = "blocks.json"   # in the state dir: {v: 1, pid, lines}: what `a4sx cell diagnose` shows about the blocks
 BROWSER_PEERS_FILE = "peers.json"  # {v: 1, browsers: [names]}: the cell's peers whose records say kind browser
 BROWSER_PEERS_MAX = 256
 
