@@ -1214,10 +1214,33 @@ def pf_frozen_linux_ca():
 #: (urllib's HTTPSHandler makes its context when an opener is built: cli/amdx.py builds _HTTP_OPENER at import), and
 #: a child started before it would not inherit the variable. None, the variable set, or "" (nothing found).
 PF_CA_SET = pf_frozen_linux_ca()
+
+
+def pf_frozen_linux_libs():
+    """The frozen Linux binary only, at the very start: PyInstaller's start code puts the bundle's folder first in
+    LD_LIBRARY_PATH, so every program a4sx starts (the system's openssl, the agent and all it runs) would load the
+    bundle's OpenSSL and fail where the system's is newer. This process has its libraries by now: the person's own value
+    comes back (LD_LIBRARY_PATH_ORIG, kept by that start code), or none. PYINSTALLER_RESET_ENVIRONMENT=1 makes an a4sx
+    started from here (the proxy, its zygote and mirrors, the hooks) set up its own library path again; without it, it
+    would count as part of this process and not find its libraries."""
+    if not (getattr(_pf_sys, "frozen", False) and _pf_sys.platform.startswith("linux")):
+        return
+    env = _pf_os.environ
+    own = env.pop("LD_LIBRARY_PATH_ORIG", None)
+    if own is None and env.get("PYINSTALLER_RESET_ENVIRONMENT") == "1":
+        return      # the other CLI file did it in this process: LD_LIBRARY_PATH is the person's own by now
+    if own is None:
+        env.pop("LD_LIBRARY_PATH", None)
+    else:
+        env["LD_LIBRARY_PATH"] = own
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+
+
+pf_frozen_linux_libs()
 # === PLATFORM END ===
 
 
-__version__ = "1.0.0"   # CLI version — bump on every change to this file
+__version__ = "1.0.2"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,
@@ -1657,7 +1680,7 @@ def _project_dir_name(cwd: str) -> str:
 # skips the client scrub ("none"). The server scrubs every upload again. The rules in the block below
 # are SHARED with the server (generated from a4sx_shared/scrub_rules.py: edit them there, never here);
 # the CLI-only rules in _SCRUB run first and keep their historical names.
-# --- BEGIN SHARED SCRUB RULES (generated from a4sx_shared/scrub_rules.py by tools/sync_shared.py; do not edit) SHARED_VERSION=2 sha256=c131639ba3a8ab5d3a8ef2a35875da41618fff5986758bef8baaaeecdb3b8d0d ---
+# --- BEGIN SHARED SCRUB RULES (generated from a4sx_shared/scrub_rules.py by tools/sync_shared.py; do not edit) SHARED_VERSION=2 sha256=2c8d164efecf270137305b41d3e42f1b8132b9d6dbaac9b1a2313d25e109708f ---
 import base64 as _sr_base64
 import binascii as _sr_binascii
 import bisect as _sr_bisect
@@ -1673,21 +1696,23 @@ _SR_MARK = r"\[REDACTED[A-Z-]{0,24}\]"
 
 # --- key names ------------------------------------------------------------------------------------
 # A key NAMES a secret if its words (`FAKE_DB_PASSWORD` -> fake db password, `tokensUsed` -> tokens
-# used) end in a secret suffix or a short secret word, and no word marks it as a counter or metadata
-# (`max_token`, `input_tokens`, `token_type`, `next_page_token`, `password_length`, `api_key_env`).
+# used) end in a clear secret suffix or a short secret word. Non-secret endings (`input_tokens`,
+# `token_type`, `password_length`, `api_key_env`, `public_key`, `secret_name`) never match; harmless
+# prefix words (`page`, `file`, `age`, `cache`, ...) do not cancel a clear secret suffix. Only
+# explicit pagination cursor suffixes (`next_page_token`, `prev_page_token`) are excluded.
 _SR_SECRET_SUFFIXES = ("password", "passwords", "passwd", "passphrase", "passcode", "secret", "secrets",
                        "token", "apikey", "apikeys",
                        "accesskey", "privatekey", "secretkey", "signingkey", "credential", "credentials")
 _SR_NUMERIC_WORDS = frozenset({"password", "passwd", "passphrase", "passcode", "pass", "pwd", "secret",
                                "cvv", "cvc"})
-_SR_NOT_SECRET_WORDS = frozenset({
-    "count", "counts", "used", "total", "num", "number", "max", "min", "limit", "size", "length", "len",
-    "ttl", "seconds", "secs", "sec", "ms", "index", "idx", "version", "rate", "usage", "budget",
-    "remaining", "left", "attempts", "retries", "tokens", "age", "expiry", "expires", "timeout", "type",
-    "next", "page", "cursor", "policy", "hint", "name", "names", "path", "file", "rotation", "has", "is"})
+_SR_NUMERIC_SUFFIXES = ("password", "passwords", "passwd", "passphrase", "passcode", "secret", "secrets")
+_SR_PAGINATION_SUFFIXES = ("nextpagetoken", "prevpagetoken", "previouspagetoken")
+_SR_PER_TOKEN_SUFFIX = "pertoken"
+_SR_PLAIN_NUM = _sr_re.compile(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 # Compound key words the text assignment rules also start at (the keyword alone is followed by
-# `_KEY`, not by `=`): Django's `SECRET_KEY=`, `AWS_SECRET_ACCESS_KEY=`, `SIGNING_KEY=`.
-_SR_KEY_WORDS = ("secret_key", "secret-key", "secretkey", "secret_access_key", "signing_key", "signing-key")
+# `_KEY`, not by `=`): Django's `SECRET_KEY=`, `AWS_SECRET_ACCESS_KEY=`, `SIGNING_KEY=`, `ACCESS_KEY=`.
+_SR_KEY_WORDS = ("secret_key", "secret-key", "secretkey", "secret_access_key", "signing_key", "signing-key",
+                 "signingkey", "access_key", "access-key", "accesskey")
 _SR_KEY_PRE = ("pass", "secret", "token", "key", "cred", "auth", "pwd", "pin", "otp", "cookie")
 _SR_CAMEL = _sr_re.compile(r"([a-z0-9])([A-Z])")
 _SR_NON_ALNUM = _sr_re.compile(r"[^a-z0-9]+")
@@ -1712,14 +1737,19 @@ def sr_key_kind(key: str):
     if not any(p in low for p in _SR_KEY_PRE):
         return None
     words = [w for w in _SR_NON_ALNUM.split(_SR_CAMEL.sub(r"\1 \2", key).lower()) if w]
-    if not words or any(w in _SR_NOT_SECRET_WORDS for w in words):
+    if not words:
         return None
     last, joined = words[-1], "".join(words)
+    if joined.endswith(_SR_PAGINATION_SUFFIXES):
+        return None
+    if joined.endswith(_SR_PER_TOKEN_SUFFIX):
+        return "per_token"
     if last in ("pin", "otp"):
         return "pin"
     if joined.endswith(_SR_SECRET_SUFFIXES):
-        return "password" if any(w in _SR_NUMERIC_WORDS or w.startswith(("password", "secret"))
-                                 for w in words) else "secret"
+        return "password" if (joined.endswith(_SR_NUMERIC_SUFFIXES)
+                              or any(w in _SR_NUMERIC_WORDS or w.startswith(("password", "secret"))
+                                     for w in words)) else "secret"
     if joined.endswith("authorization") or last == "auth":
         return "auth"
     if last in ("cookie", "cookies"):
@@ -1734,8 +1764,24 @@ def sr_key_kind(key: str):
 # --- values ---------------------------------------------------------------------------------------
 _SR_NOT_A_VALUE = frozenset({"true", "false", "null", "none", "nil", "undefined", "***", "...", "bearer",
                              "basic", "digest", "token"})
+# Shell parameter expansion header (`${VAR:-...}`, `${1:-...}`, `${VAR:=...}`, `${VAR:+...}`, `${VAR:?...}`).
+# Matching closing `}` positions are computed in a single O(N) pass per string (_sr_shell_close_map),
+# avoiding nested regexes and avoiding repeated forward scans on unclosed `${`.
+_SR_SHELL_PARAM_NAME = r"(?:[A-Za-z_][A-Za-z0-9_]{0,127}|[0-9]{1,8})"
+_SR_SHELL_HEADER = _sr_re.compile(r"\$\{(?P<k>" + _SR_SHELL_PARAM_NAME + r")(?P<op>:?[-=+?])")
+_SR_SHELL_BRACE_TOK = _sr_re.compile(r"[}\n]|\$\{|\{")
+_SR_SHELL_MAX_DEPTH = 8
+
+
+class _SrShellCache(_sr_threading.local):
+    entries = None
+
+
+_SR_SHELL_CLOSE_CACHE = _SrShellCache()
+_SR_JSON_SAFE_RE = _sr_re.compile(r'(?:[^"\\]|\\[\s\S])*')
 _SR_PLACEHOLDER = _sr_re.compile(
-    r"\$\{[^{}\n]{1,128}\}|\$[A-Z_][A-Z0-9_]{1,127}|\{\{[^{}\n]{1,128}\}\}|<[^<>\n]{1,128}>"
+    r"\$\{[^{}\n=+\-?]{1,128}\}|\$\{\{[^{}\n]{1,128}\}\}|\$[A-Z_][A-Z0-9_]{1,127}"
+    r"|\{\{[^{}\n]{1,128}\}\}|<[^<>\n]{1,128}>"
     r"|%\([A-Za-z0-9_]{1,64}\)s|[*x.\u2022_-]{3,64}"
     r"|(?i:your|insert|enter|replace)[_ -][A-Za-z0-9_ .-]{1,64}"
     # an environment-variable NAME, not its value: OPENAI_API_KEY, GITHUB_TOKEN, YOUR_API_KEY
@@ -1747,12 +1793,375 @@ _SR_KNOWN_SCHEMES = frozenset({"bearer", "token", "bot", "apikey", "api-key", "k
                                "dpop", "hmac", "negotiate", "ntlm", "oauth", "pat"})
 
 
-def sr_is_placeholder(value: str) -> bool:
-    """A value that stands in for a secret: `${SECRET_KEY}`, `$TOKEN`, `<your token>`, `{{ token }}`,
-    `****`, `YOUR_API_KEY`, `OPENAI_API_KEY` (the variable's NAME), `true`/`null`, or a marker."""
-    v = value.strip()
+def _sr_is_plain_placeholder(v: str) -> bool:
     return (v.lower() in _SR_NOT_A_VALUE or v.startswith("[REDACTED")
             or _SR_PLACEHOLDER.fullmatch(v) is not None)
+
+
+def _sr_unquote_default(d: str) -> str:
+    d = d.strip()
+    for oq, cq in (('\\\\"', '\\\\"'), ('\\"', '\\"'), ("\\'", "\\'"), ('"', '"'), ("'", "'")):
+        if len(d) >= len(oq) + len(cq) and d.startswith(oq) and d.endswith(cq):
+            return d[len(oq):-len(cq)].strip()
+    return d
+
+
+def _sr_is_err_msg_placeholder(d: str) -> bool:
+    """True when the message in `${VAR:?msg}` / `${VAR?msg}` reads as a benign error message rather
+    than a secret or token (empty, plain placeholder, or multi-word prose without token-like words)."""
+    d_unq = _sr_unquote_default(d)
+    if not d_unq or _sr_is_plain_placeholder(d_unq):
+        return True
+    if " " not in d_unq or any(ch in d_unq for ch in "{}$"):
+        return False
+    for w in d_unq.split():
+        wc = w.strip(".,!?:;()[]\"'")
+        if not wc:
+            continue
+        if len(wc) > 24:
+            return False
+        if any(c.isalpha() for c in wc) and any(c.isdigit() for c in wc):
+            return False
+        if _SR_UPPER.search(wc) and _SR_LOWER.search(wc) and not wc.istitle():
+            return False
+    return True
+
+
+def _sr_strip_span(st: str, s0: int, e0: int):
+    while s0 < e0 and st[s0].isspace():
+        s0 += 1
+    while e0 > s0 and st[e0 - 1].isspace():
+        e0 -= 1
+    return s0, e0
+
+
+def _sr_unquote_span(st: str, s0: int, e0: int):
+    s0, e0 = _sr_strip_span(st, s0, e0)
+    for oq, cq in (('\\\\"', '\\\\"'), ('\\"', '\\"'), ("\\'", "\\'"), ('"', '"'), ("'", "'")):
+        lo, lc = len(oq), len(cq)
+        if e0 - s0 >= lo + lc and st.startswith(oq, s0) and st.startswith(cq, e0 - lc):
+            return _sr_strip_span(st, s0 + lo, e0 - lc)
+    return s0, e0
+
+
+def _sr_build_shell_close_map(s: str):
+    """Single O(N) stack pass over `s`: returns `(closes, depths, unclosed_deep)` where:
+    - `closes[pos]` is the matching `}` index on the same line for `${` at `pos`;
+    - `depths[pos]` is the maximum `${`-only nesting depth rooted at `pos`;
+    - `unclosed_deep[pos]` is the line end for an unclosed `${` at `pos` whose `${` nesting
+      depth exceeds `_SR_SHELL_MAX_DEPTH`."""
+    closes = {}
+    depths = {}
+    unclosed_deep = {}
+    if "${" not in s:
+        return closes, depths, unclosed_deep
+    stack = []
+
+    def _flush_unclosed(line_end):
+        while stack:
+            is_sh, pos, sub_d = stack.pop()
+            if is_sh and sub_d > _SR_SHELL_MAX_DEPTH:
+                unclosed_deep[pos] = line_end
+            if stack:
+                cand = sub_d + (1 if stack[-1][0] else 0)
+                if cand > stack[-1][2]:
+                    stack[-1][2] = cand
+
+    for m in _SR_SHELL_BRACE_TOK.finditer(s):
+        tok = m.group(0)
+        if tok == "\n":
+            if stack:
+                _flush_unclosed(m.start())
+        elif tok == "}":
+            if stack:
+                is_sh, pos, sub_d = stack.pop()
+                if is_sh:
+                    closes[pos] = m.start()
+                    depths[pos] = sub_d
+                if stack:
+                    cand = sub_d + (1 if stack[-1][0] else 0)
+                    if cand > stack[-1][2]:
+                        stack[-1][2] = cand
+        else:
+            is_sh = tok == "${"
+            stack.append([is_sh, m.start(), 1 if is_sh else 0])
+    if stack:
+        _flush_unclosed(len(s))
+    return closes, depths, unclosed_deep
+
+
+def _sr_shell_close_map(s: str):
+    """Cached single-pass bracket map for full text `s` (bounded 4-entry per-thread LRU keyed by
+    `(id, len, hash)`, never retaining `s`). Inner value slices must not call this."""
+    if "${" not in s:
+        return {}, {}, {}
+    entries = _SR_SHELL_CLOSE_CACHE.entries
+    if entries is None:
+        entries = []
+        _SR_SHELL_CLOSE_CACHE.entries = entries
+    key = (id(s), len(s), hash(s))
+    for i, (k, val) in enumerate(entries):
+        if k == key:
+            if i:
+                entries.insert(0, entries.pop(i))
+            return val
+    val = _sr_build_shell_close_map(s)
+    entries.insert(0, (key, val))
+    if len(entries) > 4:
+        del entries[4:]
+    return val
+
+
+def _sr_find_shell_close(st: str, start: int) -> int:
+    """Index of the matching `}` for a `${` opening at `start`, or -1 (O(1) via cached O(N) map)."""
+    if "}" not in st or "${" not in st:
+        return -1
+    return _sr_shell_close_map(st)[0].get(start, -1)
+
+
+def _sr_shell_default_status(st: str, start: int, close: int, closes: dict, depths: dict) -> int:
+    """Classify a balanced `${VAR<op><val>}` at `st[start:close + 1]`:
+    0 = benign placeholder (`${` depth <= `_SR_SHELL_MAX_DEPTH`),
+    1 = non-placeholder value,
+    2 = `${` nesting depth exceeds `_SR_SHELL_MAX_DEPTH`."""
+    if depths.get(start, 1) > _SR_SHELL_MAX_DEPTH:
+        return 2
+    cur_s, cur_c = start, close
+    for _ in range(_SR_SHELL_MAX_DEPTH + 1):
+        m = _SR_SHELL_HEADER.match(st, cur_s, cur_c)
+        if m is None:
+            return 0 if _sr_is_plain_placeholder(st[cur_s:cur_c + 1]) else 1
+        op = m.group("op")
+        vs, ve = m.end(), cur_c
+        if "?" in op:
+            return 0 if _sr_is_err_msg_placeholder(st[vs:ve]) else 1
+        us, ue = _sr_unquote_span(st, vs, ve)
+        if us >= ue:
+            return 0
+        if st.startswith("${", us) and st[ue - 1] == "}" and closes.get(us, -1) == ue - 1:
+            cur_s, cur_c = us, ue - 1
+            continue
+        if ue - us > 300:
+            return 1
+        return 0 if _sr_is_plain_placeholder(st[us:ue]) else 1
+    return 2
+
+
+def _sr_shell_default_has_secret(v: str) -> bool:
+    """True when `v` begins with a balanced `${VAR<op><val>}` (`:-`, `-`, `:=`, `=`, `:+`, `+`,
+    `:?`, `?`) carrying a non-empty, non-placeholder value (or `${` depth > `_SR_SHELL_MAX_DEPTH`)."""
+    if not v.startswith("${") or "}" not in v or _SR_SHELL_HEADER.match(v) is None:
+        return False
+    closes, depths, _ = _sr_build_shell_close_map(v)
+    close = closes.get(0, -1)
+    if close < 0:
+        return False
+    return _sr_shell_default_status(v, 0, close, closes, depths) != 0
+
+
+def _sr_shell_default_has_secret_span(st: str, s0: int, e0: int) -> bool:
+    """Same as `_sr_shell_default_has_secret(st[s0:e0])`, reusing `_sr_shell_close_map(st)`."""
+    s0, e0 = _sr_strip_span(st, s0, e0)
+    if not st.startswith("${", s0) or _SR_SHELL_HEADER.match(st, s0, e0) is None:
+        return False
+    closes, depths, _ = _sr_shell_close_map(st)
+    close = closes.get(s0, -1)
+    if close < 0 or close >= e0:
+        return False
+    return _sr_shell_default_status(st, s0, close, closes, depths) != 0
+
+
+def _sr_is_placeholder_span(st: str, s0: int, e0: int) -> bool:
+    """Same as `sr_is_placeholder(st[s0:e0])`, reusing `_sr_shell_close_map(st)` in O(1)."""
+    s0, e0 = _sr_strip_span(st, s0, e0)
+    if s0 >= e0:
+        return False
+    if st.startswith("${", s0) and st[e0 - 1] == "}":
+        closes, depths, _ = _sr_shell_close_map(st)
+        if closes.get(s0, -1) == e0 - 1:
+            if _SR_SHELL_HEADER.match(st, s0, e0 - 1) is not None:
+                return _sr_shell_default_status(st, s0, e0 - 1, closes, depths) == 0
+            if depths.get(s0, 1) > _SR_SHELL_MAX_DEPTH:
+                return False
+    if e0 - s0 > 300:
+        return False
+    return _sr_is_plain_placeholder(st[s0:e0])
+
+
+def _sr_in_shell_param_placeholder(m):
+    """True when `m` matched inside a `${...KEY:<op>...}` or `${...KEY=...}` shell parameter
+    expansion that is itself a harmless placeholder and `m` does not extend past its closing `}`."""
+    st = m.string
+    if "}" not in st or "${" not in st:
+        return False
+    ks, ke, vs, ve = m.start("k"), m.end("k"), m.start("v"), m.end("v")
+    sep = st[ke:vs]
+    if sep not in (":", "="):
+        return False
+    j = ks
+    while j > 0 and ks - j < 128 and (st[j - 1].isalnum() or st[j - 1] == "_"):
+        j -= 1
+    if j < 2 or st[j - 2:j] != "${":
+        return False
+    val = m.group("v")
+    if sep == "=" or val[:1] in ("-", "=", "+", "?"):
+        closes = _sr_shell_close_map(st)[0]
+        close = closes.get(j - 2, -1)
+        if close >= 0 and ve <= close + 1 and _sr_is_placeholder_span(st, j - 2, close + 1):
+            return True
+    return False
+
+
+def _sr_shell_json_safe(st: str, s0: int, e0: int) -> bool:
+    """Span contains no bare `"` and only whole JSON escapes (matches CLI `_json_safe_span`)."""
+    k = s0
+    while k > 0 and st[k - 1] == "\\":
+        k -= 1
+    return (s0 - k) % 2 == 0 and _SR_JSON_SAFE_RE.fullmatch(st, s0, e0) is not None
+
+
+def _sr_shell_json_safe_end(st: str, s0: int, e0: int) -> int:
+    """Longest prefix of `st[s0:e0]` that crosses no bare `"` and splits no JSON escape."""
+    k = s0
+    while k > 0 and st[k - 1] == "\\":
+        k -= 1
+    if (s0 - k) % 2 != 0:
+        return s0
+    return _SR_JSON_SAFE_RE.match(st, s0, e0).end()
+
+
+def _sr_outer_shell_key_kind(st: str, start: int, raw_json: bool):
+    """If `${...}` at `start` is the value of an immediately preceding secret-named assignment or
+    password flag (`TOKEN=${1:-v}`, `API_KEY="${OTHER:-"v"}"`, `--password "${1:-v}"`), return that
+    outer key's `sr_key_kind`; else None."""
+    i = start
+    if i > 0 and st[i - 1] in ("'", '"'):
+        i -= 1
+        if raw_json and i > 0 and st[i - 1] == "\\":
+            i -= 1
+    lim = max(0, i - 64)
+    while i > lim and st[i - 1] in " \t":
+        i -= 1
+    if i <= 0:
+        return None
+    if st[i - 1] not in (":", "=") and i == start:
+        p = i
+        plim = max(0, p - 32)
+        while p > plim and (st[p - 1].isalnum() or st[p - 1] in "_.-") and st[p - 1].isascii():
+            p -= 1
+        if p > 0 and st[p - 1] == "=":
+            i = p
+    if st[i - 1] in (":", "="):
+        i -= 1
+        lim = max(0, i - 64)
+        while i > lim and st[i - 1] in " \t":
+            i -= 1
+        if i > 0 and st[i - 1] in ("'", '"'):
+            i -= 1
+            if raw_json and i > 0 and st[i - 1] == "\\":
+                i -= 1
+    elif i == start or st[i:start].strip(" \"'\\") != "":
+        return None
+    end_k = i
+    lo = max(0, end_k - 128)
+    j = end_k
+    while j > lo and (st[j - 1].isalnum() or st[j - 1] in "_.-") and st[j - 1].isascii():
+        j -= 1
+    if j == end_k:
+        return None
+    key = st[j:end_k]
+    if j > 0 and st[j - 1] == "\\" and st[j - 1:j + 1] in ("\\n", "\\t", "\\r") and j < end_k:
+        key = key[1:]
+    return sr_key_kind(key.lstrip("-"))
+
+
+def _sr_check_shell_param(raw_json):
+    """Standalone or assigned `${VAR<op><value>}` (`:=`, `=`, `:-`, `-`, `:+`, `+`, `:?`, `?`):
+    redact `<value>` when `VAR` (or an immediately preceding assigned key/flag) names a secret and
+    `<value>` is non-empty and not a placeholder (or `${` nesting exceeds `_SR_SHELL_MAX_DEPTH`)."""
+    def check(m):
+        st = m.string
+        pos = m.start()
+        vs = m.end()
+        closes, depths, unclosed_deep = _sr_shell_close_map(st)
+        close = closes.get(pos, -1)
+        if close < 0:
+            end = unclosed_deep.get(pos, -1)
+            if end <= vs:
+                return None
+            kind = sr_key_kind(m.group("k"))
+            if kind is None:
+                kind = _sr_outer_shell_key_kind(st, pos, raw_json)
+                if kind is None:
+                    return None
+            if raw_json:
+                end = _sr_shell_json_safe_end(st, vs, end)
+                if end <= vs:
+                    return None
+            return (vs, end)
+        if close <= vs:
+            return None
+        kind = sr_key_kind(m.group("k"))
+        if kind is None:
+            kind = _sr_outer_shell_key_kind(st, pos, raw_json)
+            if kind is None:
+                return None
+        status = _sr_shell_default_status(st, pos, close, closes, depths)
+        if raw_json and not _sr_shell_json_safe(st, vs, close):
+            if status == 2:
+                end = _sr_shell_json_safe_end(st, vs, close)
+                return (vs, end) if end > vs else None
+            return None
+        v = st[vs:close]
+        if not v.strip() or v.startswith("[REDACTED"):
+            return None
+        if status == 0:
+            return None
+        if status == 2 or "?" in m.group("op"):
+            return (vs, close)
+        us, ue = _sr_unquote_span(st, vs, close)
+        if us >= ue:
+            return None
+        if not _sr_secret_value_checked(kind, st[us:ue], False):
+            return None
+        return (vs, close)
+    return check
+
+
+def _sr_glued_defer(m):
+    """When `glued_password` matches inside `${...}`, or matches a quoted multi-part value or
+    any value containing `${` (e.g. `PGPASSWORD="${DB_USER:-bob} secret"`,
+    `PGPASSWORD=${PGPASSWORD="<v>"}`, `echo ${PGPASSWORD=please set <v>}`), defer to
+    `quoted_assignment`/`shell_param`/`weakpass` unless a vendor token prefix sits before `k`."""
+    st, ks, ke, vs, ve = m.string, m.start("k"), m.end("k"), m.start("v"), m.end("v")
+    lo = max(0, ks - 256)
+    j = ks
+    while j > lo and (st[j - 1].isalnum() or st[j - 1] in "_-"):
+        j -= 1
+    in_shell = j >= 2 and st[j - 2:j] == "${"
+    if not in_shell:
+        val = m.group("v")
+        pre_val = st[ke + 1:vs]
+        if "${" not in val:
+            if pre_val not in ('"', "'", '\\"') or st.startswith(pre_val, ve):
+                return False
+    return _SR_CLASSIC_PFX_RE.search(st, j, ks) is None and "a4sx_" not in st[j:ks]
+
+
+def sr_is_placeholder(value: str) -> bool:
+    """A value that stands in for a secret: `${SECRET_KEY}`, `${TOKEN:-}`, `${{ secrets.X }}`,
+    `$TOKEN`, `<your token>`, `{{ token }}`, `****`, `YOUR_API_KEY`, `OPENAI_API_KEY`, `true`/`null`,
+    or a marker. A shell expansion with a non-empty, non-placeholder default/alt (or `${` nesting
+    deeper than `_SR_SHELL_MAX_DEPTH`) is not a placeholder."""
+    v = value.strip()
+    if v.startswith("${") and v.endswith("}"):
+        closes, depths, _ = _sr_build_shell_close_map(v)
+        if closes.get(0, -1) == len(v) - 1:
+            if _SR_SHELL_HEADER.match(v, 0, len(v) - 1) is not None:
+                return _sr_shell_default_status(v, 0, len(v) - 1, closes, depths) == 0
+            if depths.get(0, 1) > _SR_SHELL_MAX_DEPTH:
+                return False
+    return _sr_is_plain_placeholder(v)
 
 
 def sr_basic_credential(value: str) -> bool:
@@ -1804,8 +2213,7 @@ def sr_auth_value(value: str) -> bool:
     return len(t) >= 8 if head in _SR_KNOWN_SCHEMES else (any(c.isdigit() for c in t) or len(t) >= 20)
 
 
-def sr_secret_value(kind, value) -> bool:
-    """Whether a scalar under a key of this `kind` (see sr_key_kind) is the secret itself."""
+def _sr_secret_value_checked(kind, value, is_ph) -> bool:
     if kind is None or isinstance(value, bool):
         return False
     if isinstance(value, int):
@@ -1813,10 +2221,14 @@ def sr_secret_value(kind, value) -> bool:
     if not isinstance(value, str):
         return False
     v = value.strip()
+    if kind == "per_token" and _SR_PLAIN_NUM.fullmatch(v) is not None:
+        return False
     if v.isdigit():                     # `token: 4096` is a count; a PIN or a numeric password is not
-        need = {"secret": 12, "auth": 6}.get(kind, 4)
+        need = {"secret": 12, "auth": 6, "per_token": 12}.get(kind, 4)
         return len(v) >= need
-    if kind == "pin" or len(v) < 3 or sr_is_placeholder(v):
+    if kind == "pin" or len(v) < 3:
+        return False
+    if (sr_is_placeholder(v) if is_ph is None else is_ph):
         return False
     if kind == "auth":
         return sr_auth_value(v)
@@ -1825,6 +2237,11 @@ def sr_secret_value(kind, value) -> bool:
     if kind == "pwd" and v.startswith(("/", "~")):
         return False
     return True
+
+
+def sr_secret_value(kind, value) -> bool:
+    """Whether a scalar under a key of this `kind` (see sr_key_kind) is the secret itself."""
+    return _sr_secret_value_checked(kind, value, None)
 
 
 # --- rules ----------------------------------------------------------------------------------------
@@ -1856,8 +2273,10 @@ def _sr_span(*groups):
 
 
 _SR_V2_PFX = r"sk-(?:proj|svcacct|admin|or-v1)-|AIza|ya29\.|1//|GOCSPX-|gsk_|xai-"
+_SR_AGE_KEY = (r"(?i:AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}"
+               r"|AGE-SECRET-KEY-PQ-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58,160})")
 _SR_CLASSIC_PFX = (r"gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|(?:sk|rk)_(?:live|test)_|whsec_|"
-                   r"ge_sess_|ge_(?:tok|emit|read|admin|adm|reg)_")
+                   r"ge_sess_|ge_(?:tok|emit|read|admin|adm|reg)_|(?i:AGE-SECRET-KEY-(?:PQ-)?1)")
 # #951 follow-up: a classic key body never runs into a newer key's letter-led prefix written right after
 # it (`ghp_<36>AIza…`, `sk_live_<24>ya29.…`): the body ends there and the newer key keeps its own start.
 # The lookahead is a fixed set of short literals, so each step stays constant-time.
@@ -1895,7 +2314,7 @@ _SR_CLASSIC_KEYS = (r"gh[pousr]_" + _sr_cbr("A-Za-z0-9", 20, 4096) + r"|github_p
                     r"AKIA[0-9A-Z]{16}|(?:sk|rk)_(?:live|test)_" + _sr_cbr("A-Za-z0-9", 16, 4096) + r"|"
                     r"whsec_" + _sr_cbr("A-Za-z0-9", 16, 4096) + r"|ge_sess_" + _sr_cbr("A-Za-z0-9_-", 6, 4096) + r"|"
                     r"ge_(?:tok|emit|read|admin|adm|reg)_" + _sr_cbr("A-Za-z0-9", 3, 4096) + r"|"
-                    r"[0-9a-f]{32}\.[A-Za-z0-9]{16}")
+                    r"[0-9a-f]{32}\.[A-Za-z0-9]{16}|" + _SR_AGE_KEY)
 # #920/#937: a key glued straight onto a letter or digit (`notesghp_…`, `idAKIA…`) has no `\b` before its
 # prefix, so it gets its own start (`v8`), but only with the exact vendor shape (fixed literal starts,
 # so linear) and a body that passes _sr_glued_key_like. Fleet tokens are base32 (`[a-z2-7]{52}`).
@@ -1904,7 +2323,7 @@ _SR_GLUED = (r"gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{
              r"sk-ant-(?:api|admin|oat|ort)[0-9]{2}-[A-Za-z0-9_-]{40,256}|sk-[A-Za-z0-9]{48}|"
              r"xox[baprs]-[0-9]{1,16}-[A-Za-z0-9-]{10,256}|AKIA[0-9A-Z]{16}|"
              r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{24,256}|whsec_[A-Za-z0-9]{32,256}|"
-             r"ge_(?:tok|emit|read|admin|adm|reg|sess)_[a-z2-7]{52}")
+             r"ge_(?:tok|emit|read|admin|adm|reg|sess)_[a-z2-7]{52}|" + _SR_AGE_KEY)
 # The classic shapes right after `_` or a URL escape (`CONF_ghp_…`, `?k=%20AKIA…`), group `v7`, #901:
 # `\b` never fires there. A body `_` that opens another key prefix ends the body (linear, as in
 # _SR_V2_KEYS_US below), and the fleet-token minimums are raised so `x_ge_read_all` stays a name.
@@ -1915,7 +2334,8 @@ _SR_CLASSIC_KEYS_US = (r"gh[pousr]_" + _sr_cbr("A-Za-z0-9", 20, 4096) + r"|githu
                        r"(?:sk|rk)_(?:live|test)_" + _sr_cbr("A-Za-z0-9", 16, 4096) + r"|whsec_" + _sr_cbr("A-Za-z0-9", 16, 4096)
                        + r"|"
                        r"ge_sess_" + _SR_CLS_US_BODY + r"{16,256}|"
-                       r"ge_(?:tok|emit|read|admin|adm|reg)_[A-Za-z0-9]{16,4096}|[0-9a-f]{32}\.[A-Za-z0-9]{16}")
+                       r"ge_(?:tok|emit|read|admin|adm|reg)_[A-Za-z0-9]{16,4096}|[0-9a-f]{32}\.[A-Za-z0-9]{16}|"
+                       + _SR_AGE_KEY)
 # After `_` a start can sit INSIDE a body run (`a_sk-proj-a_sk-proj-…`). A `_` that opens another key
 # prefix ends the body (#900), so each start scans only up to the next start and the rule stays linear
 # (#899's plain body re-scanned up to 256 characters per start: ~30x slower on that shape). The bodies
@@ -2003,14 +2423,15 @@ _SR_CLS_END = (r"(?:\b|(?=_)(?!(?<=gh[pousr])_|(?<=github)_pat_|(?<=[sr]k)_(?:li
                r"|(?=" + _SR_CLASSIC_PFX + "|" + _SR_V2_PFX + r"|[0-9a-f]{32}\.[A-Za-z0-9]{16}))")
 _SR_CLASSIC_PFX_RE = _sr_re.compile(_SR_CLASSIC_PFX + "|" + _SR_V2_PFX)
 _SR_FLEET_B32 = _sr_re.compile(r"ge_(?:tok|emit|read|admin|adm|reg|sess)_[a-z2-7]{52}")
+_SR_AGE_KEY_RE = _sr_re.compile(_SR_AGE_KEY)
 
 
 def _sr_glued_key_like(tok):
     """#937: a classic key that ends right before `_` (`ghp_…_notes`) or starts right after a letter or
     digit (`notesAKIA…`). The trailing `_` makes it look like an identifier, so it counts only as a
-    real key: a minted base32 fleet token, or a body that passes _sr_cls_key_like. `ge_read_all_items`
-    and `storage_read_bytes` stay names."""
-    if _SR_FLEET_B32.fullmatch(tok):
+    real key: a minted base32 fleet token, an age identity key, or a body that passes _sr_cls_key_like.
+    `ge_read_all_items` and `storage_read_bytes` stay names."""
+    if _SR_FLEET_B32.fullmatch(tok) or _SR_AGE_KEY_RE.fullmatch(tok):
         return True
     p = _SR_CLASSIC_PFX_RE.match(tok)
     return _sr_cls_key_like(tok[p.end():] if p else tok)
@@ -2118,7 +2539,7 @@ _SR_CLASSIC_KEYS_PREV = (
     r"AKIA[0-9A-Z]{16}|(?:sk|rk)_(?:live|test)_" + _sr_cb_prev("A-Za-z0-9") + r"{16,4096}|"
     r"whsec_" + _sr_cb_prev("A-Za-z0-9") + r"{16,4096}|ge_sess_" + _sr_cb_prev("A-Za-z0-9_-") + r"{6,4096}|"
     r"ge_(?:tok|emit|read|admin|adm|reg)_" + _sr_cb_prev("A-Za-z0-9") + r"{3,4096}|"
-    r"[0-9a-f]{32}\.[A-Za-z0-9]{16}")
+    r"[0-9a-f]{32}\.[A-Za-z0-9]{16}|" + _SR_AGE_KEY)
 _SR_CLS_US_BODY_PREV = (r"(?:" + _SR_NOT_V2_PREV + r"[A-Za-z0-9-]|_(?!" + _SR_CLASSIC_PFX + "|" + _SR_V2_PFX
                         + r"))")
 _SR_CLASSIC_KEYS_US_PREV = (
@@ -2127,7 +2548,8 @@ _SR_CLASSIC_KEYS_US_PREV = (
     + r"{20,4096}|xox[baprs]-" + _sr_cb_prev("A-Za-z0-9-") + r"{10,4096}|AKIA[0-9A-Z]{16}|"
     r"(?:sk|rk)_(?:live|test)_" + _sr_cb_prev("A-Za-z0-9") + r"{16,4096}|whsec_" + _sr_cb_prev("A-Za-z0-9")
     + r"{16,4096}|ge_sess_" + _SR_CLS_US_BODY_PREV + r"{16,256}|"
-    r"ge_(?:tok|emit|read|admin|adm|reg)_[A-Za-z0-9]{16,4096}|[0-9a-f]{32}\.[A-Za-z0-9]{16}")
+    r"ge_(?:tok|emit|read|admin|adm|reg)_[A-Za-z0-9]{16,4096}|[0-9a-f]{32}\.[A-Za-z0-9]{16}|"
+    + _SR_AGE_KEY)
 _SR_V2_NB_BODY_PREV = r"(?:(?!_?(?:" + _SR_CLASSIC_PFX + "|" + _SR_V2_PFX + r"))[A-Za-z0-9_-])"
 _SR_V2_KEYS_NB_PREV = (
     r"sk-(?:proj|svcacct|admin|or-v1)-" + _SR_V2_NB_BODY_PREV + r"{20,4096}|AIza" + _SR_V2_NB_BODY_PREV
@@ -3107,7 +3529,7 @@ def _sr_check_quoted_m(m, raw_json):
             # or it spans more lines than a password plausibly would. A TRIPLE-quoted value after `=`
             # may open with a line break: the usual Python form (`password = """\n...\n"""`). After
             # `:` such a value is more likely code after a docstring (`"""Return the token: """`).
-            if sr_is_placeholder(v) or v[:1] in (",", "+", ")", ";", "]", "}"):
+            if _sr_is_placeholder_span(m.string, m.start(g), m.end(g)) or v[:1] in (",", "+", ")", ";", "]", "}"):
                 return None
             # A one-line quoted value that opens with whitespace AND holds shell or code syntax is code
             # after a CLOSED string: `grep "^SECRET_KEY=" .env | cut ...` (the `"` after `=` ends
@@ -3137,7 +3559,8 @@ def _sr_check_json(raw_json):
             return m.span("v3") if sr_secret_value(kind, int(m.group("v3"))) else None
         for g in ("v", "v2", "v4"):
             if m.group(g) is not None:
-                return m.span(g) if sr_secret_value(kind, m.group(g)) else None
+                is_ph = _sr_is_placeholder_span(m.string, m.start(g), m.end(g))
+                return m.span(g) if _sr_secret_value_checked(kind, m.group(g), is_ph) else None
         return None
     return check
 
@@ -3164,8 +3587,11 @@ def _sr_check_nested(m):
     code reference (`read_api_key`, `Optional[str]`)."""
     kind = sr_key_kind(_sr_nested_key(m))
     v = m.group("v")
-    if (kind is None or not sr_secret_value(kind, v) or not _SR_NOT_CODE_VALUE.match(v.strip())
-            or _SR_SHELL_REF.match(v.strip())):
+    vs = v.strip()
+    s0, e0 = m.span("v")
+    is_ph = _sr_is_placeholder_span(m.string, s0, e0)
+    if (kind is None or not _sr_secret_value_checked(kind, v, is_ph) or not _SR_NOT_CODE_VALUE.match(vs)
+            or (_SR_SHELL_REF.match(vs) and not _sr_shell_default_has_secret_span(m.string, s0, e0))):
         return None
     # Code between two strings, not a value (as in quoted_assignment): `token = ", fn(x), "`,
     # `TOKEN=" | grep -A "`, `key = " + x + "`. A secret neither opens with a space, `,;)]}` or
@@ -3287,10 +3713,11 @@ SR_PRECHECK = {
     "bearer": ("bearer",),
     "digest": ("response", "cnonce"),
     "aws_signature": ("signature", "security-token", "x-amz-credential"),
-    "quoted_assignment": ("key", "secret", "token", "passw", "passphrase", "credential"),
+    "shell_param": ("${",),
+    "quoted_assignment": ("key", "secret", "token", "passw", "passphrase", "passcode", "credential"),
     "json_assignment": ("pass", "secret", "token", "key", "cred", "auth", "pwd", "pin", "otp", "cookie"),
     "nested_assignment": ("pass", "secret", "token", "key", "cred", "auth", "pwd"),
-    "assignment": ("key", "secret", "token", "passw", "bearer", "credential"),
+    "assignment": ("key", "secret", "token", "passw", "passphrase", "passcode", "bearer", "credential"),
     "weakpass": ("passw",),
     "glued_password": ("passw",),
     "glued_bearer": ("bearer",),
@@ -3412,7 +3839,7 @@ def sr_rules(raw_json=False):
     # quote, or it is triple-quoted. The whole value is replaced and the quotes are kept. Starts at
     # the keyword; every branch is bounded and stops at its own closing quote.
     kw = _sr_ci("api_key", "api-key", "apikey", "secret", "token", "passwd", "password", "passphrase",
-                "credential", "private_key", "private-key", "privatekey", *_SR_KEY_WORDS)
+                "passcode", "credential", "private_key", "private-key", "privatekey", *_SR_KEY_WORDS)
     if raw_json:
         # Raw JSONL: the quotes around the value are JSON-escaped (`\"`), and a JSON escape inside it
         # (`\n`, `\\`) is taken whole, so the span never cuts one in half; `\"` ends the value.
@@ -3432,6 +3859,12 @@ def sr_rules(raw_json=False):
                   r"|'(?=[^']{0," + n + r"}?[\s\"])(?!" + _SR_MARK + r")(?P<v2>[^']{1," + n + r"})')")
     rules.append(("quoted_assignment", _sr_re.compile(
         kw + q + r"[\"']?[ \t]{0,8}(?P<sep>[:=])[ \t]{0,8}" + quoted), _sr_check_quoted(raw_json)))
+    # Shell parameter expansions whose variable (or immediately preceding assigned secret key/flag)
+    # names a secret (`: ${API_KEY:=val}`, `${DB_PASSWORD:-val}`, `${API_KEY:+alt}`,
+    # `API_KEY="${OTHER:-${THIRD:-val}}"`, `TOKEN=${1:-val}`, `API_KEY="${API_KEY:-"val"}"`).
+    # Header-only regex + single O(N) cached brace map (_sr_shell_close_map); runs after
+    # `quoted_assignment` so multi-word quoted values are masked whole.
+    rules.append(("shell_param", _SR_SHELL_HEADER, _sr_check_shell_param(raw_json)))
     # JSON (or a Python dict) embedded in TEXT: `{"api_key": "X"}`, `'password': 'X'`, escaped
     # `{\"secret\": \"X\"}`, a bare number (`{\"pin\": 4821}`). The assignment rule needs `[:=]` right
     # after the keyword, and the quote that closes the key sits in between. Starts only at a quote.
@@ -3472,24 +3905,60 @@ def sr_rules(raw_json=False):
     def check_assignment(m):
         if m.group("k")[:4].lower() == "pass" and weak_more.match(m.string, m.end("v")):
             return None
+        val = m.group("v")
+        if (m.group("k").lower() == "token" and sr_key_kind(_sr_nested_key(m)) == "per_token"
+                and _SR_PLAIN_NUM.fullmatch(val) is not None):
+            return None
+        if _sr_in_shell_param_placeholder(m):
+            return None
         return m.span("v")
     rules.append(("assignment", _sr_re.compile(
-        r"(?P<k>" + _sr_ci("api_key", "api-key", "apikey", "secret", "token", "passwd", "password", "bearer",
-                           "credential", "private_key", "private-key", "privatekey", *_SR_KEY_WORDS) + r")"
+        r"(?P<k>" + _sr_ci("api_key", "api-key", "apikey", "secret", "token", "passwd", "password", "passphrase",
+                           "passcode", "bearer", "credential", "private_key", "private-key", "privatekey",
+                           *_SR_KEY_WORDS) + r")"
         + ws + r"{0,64}[:=]" + ws + r"{0,64}" + q + r"['\"]?(?i:" + SR_CODE_VALUE + ")" +
-        r"(?P<v>[A-Za-z0-9._\-/+]{8," + n + r"})" + q + r"(?:['\"](?!" + v + r"))?"), check_assignment))
+        r"(?P<v>[A-Za-z0-9._\-/+]{8," + n + r"})" + q + r"(?:['\"](?!" + v + r"))?"),
+        check_assignment))
     # A password/passwd assignment with a SHORT or special-character value (`password=123qwe@`).
     # Quote/space-free, so prose like `password = **"pali"**` is not swept up. A `,` or `;` ends the
     # value unless more value follows it (`a,b`), so `password=x, user=bob` keeps its comma. A value
     # that is a whole marker is never touched again, so a second pass changes nothing; a marker with a
     # tail (`[REDACTED-SECRET]-FAKEtail`: a vendor-token rule ran first) is redacted whole. A closing
     # quote is consumed only when nothing follows it, so no tail can end up glued to the marker.
-    # Placeholders (`${DB_PASSWORD}`, `<your password>`) are left alone.
+    # Placeholders (`${DB_PASSWORD}`, `${DB_PASSWORD:-}`, `<your password>`) are left alone; a shell
+    # expansion with a non-empty, non-placeholder default (`${DB_PASSWORD:-default}`) is redacted.
     def check_weakpass(m):
         val = m.group("v")
-        if not val.startswith("[REDACTED") and (sr_is_placeholder(val) or val.startswith(("${", "<", "{{"))):
+        st, vs, ve = m.string, m.start("v"), m.end("v")
+        if not val.startswith("[REDACTED"):
+            if (_sr_is_placeholder_span(st, vs, ve) or val.startswith(("<", "{{", "${{"))
+                    or _sr_in_shell_param_placeholder(m)):
+                return None
+            if "${" in val:
+                closes, _, unclosed_deep = _sr_shell_close_map(st)
+                if val.startswith("${") and "}" not in val:
+                    close = closes.get(vs, -1)
+                    if close >= 0 and _sr_is_placeholder_span(st, vs, close + 1):
+                        return None
+                sh = st.find("${", vs, ve)
+                if sh >= 0:
+                    close = closes.get(sh, -1)
+                    if close >= ve:
+                        end = close + 1
+                        if not raw_json or _sr_shell_json_safe(st, vs, end):
+                            return (vs, end)
+                    elif sh in unclosed_deep:
+                        end = unclosed_deep[sh]
+                        if raw_json:
+                            end = _sr_shell_json_safe_end(st, vs, end)
+                        if end > ve:
+                            return (vs, end)
+        return (vs, ve)
+
+    def check_glued_pw(m):
+        if _sr_glued_defer(m):
             return None
-        return m.span("v")
+        return check_weakpass(m)
     weak_value = ("(?i:" + SR_TYPING_VALUE + ")(?!" + _SR_MARK + r"(?:\)|(?!" + v + r"|[,;]" + v + r")))"
                   r"(?P<v>(?:" + v + r"|[,;](?=" + v + r")){3," + n + r"})" + q + r"(?:['\"](?!" + v + r"))?")
     rules.append(("weakpass", _sr_re.compile(
@@ -3595,7 +4064,7 @@ def sr_rules(raw_json=False):
     # run this one FIRST, before every token rule (the server's `token`, the CLI's own key rules); it takes
     # the value only and the token rule then takes the token with the keyword. Only right after a letter or
     # digit and with `=` right after the keyword, where weakpass gives the same output.
-    rules.append(("glued_password", glued_pw, check_weakpass))
+    rules.append(("glued_password", glued_pw, check_glued_pw))
     # #1393 (#1449 review): a second `Bearer <token>` GLUED onto a token (`Bearer <tok>Bearer <tok2>`, also after
     # `=`/`==` padding or a `.`, and inside `Authorization:`): the first token's rule (`auth_header`, `bearer`,
     # a `ghp_…` body) takes the word `Bearer` and the second token survived. Callers run this one first,
@@ -3726,7 +4195,10 @@ def _sr_check_cmd(kind, raw_json=False):
         if g is None:
             return None
         v = m.group(g)
-        if sr_is_placeholder(v) or v[:1] in ("$", "%", "=", "-") or v.lower() in _SR_CMD_PROSE:
+        s0, e0 = m.span(g)
+        if (_sr_is_placeholder_span(m.string, s0, e0) or v[:1] in ("%", "=", "-")
+                or (v[:1] == "$" and not _sr_shell_default_has_secret_span(m.string, s0, e0))
+                or v.lower() in _SR_CMD_PROSE):
             return None
         if kind == "user":
             u = next((m.group(x) for x in ("u", "u2", "u3") if m.group(x) is not None), "")
@@ -7964,7 +8436,7 @@ def _migrate_config(new: str | None = None, old: str | None = None) -> str:
     - both exist, unmarked (e.g. something wrote ~/.config/<new>/session first) -> copy each old
       entry the new dir does NOT have (never overwrite), mark; use new.
     - the copy fails -> use the OLD dir (fallback: nothing is lost, retried next run).
-    The old dir is never deleted, moved or modified."""
+    The old dir is never deleted or moved, and nothing in it is changed (main() makes the dir itself private)."""
     if new is None or old is None:
         dn, do = _cfg_dirs()
         new, old = new or dn, old or do
@@ -7998,6 +8470,27 @@ def _migrate_config(new: str | None = None, old: str | None = None) -> str:
     print(f"{PROG}: copied your config {_tilde(old)} -> {_tilde(new)} (the old dir is kept).",
           file=sys.stderr)
     return new
+
+
+def _cfg_dir_private(d: str) -> None:
+    """a4sx's own config dir is for this account only: group's and others' rights are taken off a dir an older version
+    made. At every start, by main(). Only the dir itself, never its parents or the files in it. A link and a dir of
+    another account stay as they are, and a failure (a read-only file system) never stops a4sx. Windows has its own
+    check (_pf_win_cfg_dir)."""
+    if pf_win():
+        return
+    try:
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return
+    try:
+        st = os.fstat(fd)
+        if st.st_uid == os.geteuid() and st.st_mode & 0o077:
+            os.fchmod(fd, st.st_mode & 0o7700)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def _rewrite_legacy_base(lib_file: str | None = None) -> bool:
@@ -10334,8 +10827,7 @@ def cmd_fetch(a) -> int:
     if not isinstance(internal, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", internal):
         sys.exit("transcript has an invalid internal sessionId — cannot resume")
     path = os.path.join(CACHE_DIR, f"{internal}.jsonl")
-    with open(path, "wb") as f:
-        f.write(data)
+    pf_write_private(path, data)
     print(json.dumps({"collection": cid, "session": mem["id"], "internal_sid": internal,
                       "recorded_cwd": rec_cwd, "path": path}))
     _hint(f"`{PROG} launch {SESSION_FLAG} {cid}` fetches and resumes it in one step (a fresh local copy)")
@@ -10577,7 +11069,7 @@ def cmd_squash(a) -> int:
     _cid, _mid, raw = _fetch_session_bytes(base, token, a.name)
     _a4sx_makedirs(CACHE_DIR)
     leaf = os.path.join(CACHE_DIR, f"squash-src-{cid}.jsonl")
-    open(leaf, "wb").write(raw)
+    pf_write_private(leaf, raw)
     pct = f" (~{round(100 * cur / win)}% of {win // 1000}k)" if (win and cur) else ""
     print(f"{PROG}: {a.name} → {cid}   current context ~{round(cur/1000)}k{pct}", file=sys.stderr)
     print(f"{PROG}: leaf transcript cached at {leaf}", file=sys.stderr)
@@ -10742,9 +11234,7 @@ def cmd_craft(a) -> int:
             last = nu
     _a4sx_makedirs(CACHE_DIR)
     out_path = os.path.join(CACHE_DIR, f"{new_sid}.jsonl")
-    with open(out_path, "w", encoding="utf-8") as f:
-        for rec in records:
-            f.write(json.dumps(rec) + "\n")
+    pf_write_private(out_path, "".join(json.dumps(rec) + "\n" for rec in records).encode("utf-8"))
     # Push crafted. No CLIENT scrub: sources were already scrubbed on their own upload, and the
     # server re-scrubs with PROVENANCE_RULES skipped, which keeps our freshly-minted uuids intact.
     from urllib.parse import urlencode
@@ -32006,18 +32496,19 @@ def _pf_win_dir_private(path: str, st=None, _offer: bool = True) -> str | None:
 
 
 def _a4sx_makedirs(path: str, root: str | None = None, mode: int = 0o777) -> None:
-    """os.makedirs(path, mode, exist_ok=True) for a dir of an a4sx tree. Windows (where makedirs ignores the mode
-    and inherits the parent's ACL): `root` (CFG_DIR when not given) and every dir below it down to `path` that
-    is missing is made by pf_mkdir_private, private from the moment it exists; the parents of `root` are made
-    plainly. Existing dirs are left alone here: the checks in front of secrets repair or refuse them."""
-    if not pf_win():
+    """os.makedirs(path, mode, exist_ok=True) for a dir of an a4sx tree. CFG_DIR (`root`, or not given) and every dir below
+    it down to `path` that is missing is made 0700. Windows (where makedirs ignores the mode and inherits the parent's
+    ACL): `root` (CFG_DIR when not given) and the missing dirs below it are made by pf_mkdir_private, private from the
+    moment they exist. The parents of `root` are made plainly. Existing dirs are left alone here: _cfg_dir_private and
+    the checks in front of secrets repair or refuse them."""
+    root = os.path.abspath(root or CFG_DIR)
+    if not pf_win() and root != os.path.abspath(CFG_DIR):
         os.makedirs(path, mode=mode, exist_ok=True)
         return
-    root = os.path.abspath(root or CFG_DIR)
     path = os.path.abspath(path)
     rel = os.path.relpath(path, root)
     if rel == os.pardir or rel.startswith(os.pardir + os.sep):   # not in the tree: nothing of ours to protect
-        os.makedirs(path, exist_ok=True)
+        os.makedirs(path, mode=mode, exist_ok=True)
         return
     os.makedirs(os.path.dirname(root), exist_ok=True)
     chain, cur = [root], root
@@ -32025,6 +32516,9 @@ def _a4sx_makedirs(path: str, root: str | None = None, mode: int = 0o777) -> Non
         cur = os.path.join(cur, part)
         chain.append(cur)
     for d in chain:
+        if not pf_win():
+            os.makedirs(d, mode=0o700, exist_ok=True)
+            continue
         try:
             pf_mkdir_private(d)
         except FileExistsError:
@@ -37749,8 +38243,9 @@ def _ipc_launch_locked(pre: dict, argv: list[str], env: dict, port: int | None, 
     herdr_info: dict = {}   # filled by _herdr_before_start / _herdr_restore_tick, shown by `cell diagnose`
     if mesh is not None and proxy_argv is not None:   # tier (b) has no local proxy and no log here
         proxy_argv, pass_fds = _launch_notices_pipe(pre, proxy_argv, pass_fds, notices)
-        tick = _mesh_off_watch(proxy_log, holder, "cell" if isinstance(mesh.get("cell"), dict) else "session", tick)
         mcell = mesh["cell"] if isinstance(mesh.get("cell"), dict) else {}
+        tick = _mesh_off_watch(proxy_log, holder, "cell" if mcell else "session", tick,
+                               **({"cell": mcell["name"]} if isinstance(mcell.get("name"), str) else {}))
         tick = _cell_diag_tick(overlay, name, {   # 0.38.0: the snapshot `a4sx cell diagnose` reads inside the cell
             "cell": mcell.get("name") or name, "mesh_id": mesh.get("mesh_id"),
             "mesh_name": mesh.get("mesh_name") or mcell.get("mesh_name"), "tier": mesh.get("tier"),
@@ -39676,6 +40171,13 @@ _MESH_UP_RE = re.compile(r"^ipc-proxy: mesh: mesh mode is on\b")
 MESH_OFF_FIX_GIVEN = ("Install OpenSSL 3", "brew install python openssl@3", "Run the a4sx installer again")
 
 
+#: why the mesh is off, as a sentence of a4sx's own, for the codes that have one (never a code, never a server's words)
+MESH_OFF_WHY = {"openssl_unusable": "a4sx can't use this computer's OpenSSL"}
+# tester-approved (cell01, 2026-12-22), verbatim — texts-mesh-off-launch-1, a4sx msg c1faf6d8
+MESH_OFF_TEXT_LAUNCH = ("This cell is running, but it isn't connected to its mesh, so it can't send or receive messages. "
+                        "Reason: {reason}. What to do: {prog} cell diagnose --cell {name}")
+
+
 def _mesh_off_fix(reason: str) -> str | None:
     """The fix for a mesh-off reason, when one is known and the reason doesn't already give it."""
     if not reason.startswith("openssl:") or any(f in reason for f in MESH_OFF_FIX_GIVEN):
@@ -39878,12 +40380,12 @@ def _log_follow_check(st: dict, fd: int) -> None:
     st["ident"] = ident
 
 
-def _mesh_off_watch(proxy_log: str, holder: dict, what: str, then=None):
+def _mesh_off_watch(proxy_log: str, holder: dict, what: str, then=None, cell: str | None = None):
     """A supervisor tick that tells the session (and, once Claude Code has exited, the terminal: _LaunchNotices,
     #2080) when the ipc-proxy turns mesh mode off (its reason goes only to `proxy_log` otherwise): the person must
     learn that this cell runs without the mesh. A proxy that can't
     register yet and keeps trying says so once; then the line that ends it (up after all, or off for the
-    session) is shown too. Reads only what the proxy appends after this launch; the harness keeps running."""
+    session) is shown too. `cell`: the cell's name, for the command that says what to do. Reads only what the proxy appends after this launch; the harness keeps running."""
     st = {**_log_follow_start(proxy_log), "done": False, "retrying": False}
 
     def scan():
@@ -39936,6 +40438,11 @@ def _mesh_off_watch(proxy_log: str, holder: dict, what: str, then=None):
                                 session_details=for_session(reason))
                 elif kind == "off":
                     st["done"] = True
+                    why = MESH_OFF_WHY.get(reason.split(":", 1)[0])
+                    if why and cell:
+                        notices.say("mesh-off", MESH_OFF_TEXT_LAUNCH.format(reason=why, prog=PROG, name=cell),
+                                    f"full log: {proxy_log}")
+                        break
                     if st["retrying"]:
                         head = (f"this {what} stopped trying and runs WITHOUT the mesh for this session: other "
                                 "cells can't reach it (local peers keep working).")
@@ -41444,9 +41951,9 @@ def _launch_seed(base: str, token: str, sess: str, interactive: bool, from_compa
     # can stamp its parent (the base it was seeded from) server-side -> the library becomes a tree.
     try:
         _a4sx_makedirs(LINEAGE_DIR)
-        with open(os.path.join(LINEAGE_DIR, f"{new_sid}.json"), "w", encoding="utf-8") as lf:
-            json.dump({"parent_cid": meta.get("cid"), "parent_version": meta.get("version"),
-                       "base_internal": meta["internal_sid"]}, lf)
+        pf_write_private(os.path.join(LINEAGE_DIR, f"{new_sid}.json"),
+                         json.dumps({"parent_cid": meta.get("cid"), "parent_version": meta.get("version"),
+                                     "base_internal": meta["internal_sid"]}).encode("utf-8"))
     except Exception:
         pass  # lineage is best-effort; never block a launch
     print(f"{PROG}: new local session {new_sid} seeded from base {meta['internal_sid']} "
@@ -42570,7 +43077,7 @@ def _launch_fetch_meta(base: str, token: str, name: str | None, interactive: boo
         sys.exit("transcript has an invalid internal sessionId — cannot resume")
     _a4sx_makedirs(CACHE_DIR)
     path = os.path.join(CACHE_DIR, f"{internal}.jsonl")
-    open(path, "wb").write(data)
+    pf_write_private(path, data)
     return {"internal_sid": internal, "path": path, "cid": cid, "version": col.get("version") or "",
             "acquired_from": col.get("acquired_from"),
             "from_compact": bool(use_compact) or boundary_mode, "resumed_version": resumed,
@@ -43029,7 +43536,7 @@ def _bin_cleanup(exe: str | None = None) -> None:
 # `python3 tools/stamp_ipc_proxy_sha.py`. The sibling sits next to this file's realpath (or, when that dir
 # is not writable, in the user cache as ipc_proxy-<sha>.py) and is fetched on first use, so a CLI that was
 # updated by an older `update` (which replaced amdx.py only) still works.
-IPC_PROXY_SHA = "38d3fce98c0315e51a1bf5a632003d9148b1ac681251d99c100f2bd6c439bda0"
+IPC_PROXY_SHA = "811357ae42926bf82044b93f7f94ba4ec0f2e78a68e199cd5ffb6719453fad72"
 IPC_PROXY_FILE = "ipc_proxy.py"
 IPC_PROXY_PATH = f"/cli/{IPC_PROXY_FILE}"
 #: The pin line. `update` reads the NEW build's pin with it, and tools/stamp_ipc_proxy_sha.py writes it.
@@ -48633,21 +49140,97 @@ def _mesh_validate_flows(doc) -> str | None:
     return None
 
 
+# The file with this computer's blocks and permissions (flows.json) and what is said about it
+# tester-approved (cell01, 2026-12-22), verbatim — texts-local-block-1
+MESH_TEXT_FLOWS_BAD = ("Nothing was changed: {path} can't be used ({why}). Repair it, or move it away and set your blocks and "
+                       "permissions again. Without the file nobody is blocked.")
+MESH_TEXT_DENY_MOVES = ("If that cell moves to another computer, set the block again. To keep a cell or person out for good, "
+                        "use the mesh's access rules.")
+#: {why}, the same words as ipc_proxy.BLOCKS_WHY: the kind of fault only, never anything from the file itself
+MESH_FLOWS_WHY = {"unreadable": "it can't be opened or read", "too_big": "it is larger than {n} MiB",
+                  "json": "it isn't valid JSON, line {n}", "encoding": "it isn't UTF-8 text",
+                  "invalid": "its content isn't a valid list of allows and blocks"}
+
+
+class MeshFlowsError(ValueError):
+    """A flows document that can't be used: `why` is one of MESH_FLOWS_WHY, filled in."""
+
+    def __init__(self, said, why):
+        super().__init__(said)
+        self.why = why
+
+
+def _mesh_cell_addresses() -> dict[str, frozenset]:
+    """aid -> every aid of the same cell, for the cells of this computer: the local one (identity.json) and the one in each
+    mesh (made from the certificate in its key folder). As ipc_proxy.CellAddresses: a local deny for any of them means the
+    cell. A file that can't be read is left out."""
+    out: dict[str, frozenset] = {}
+    agents, root, names = os.path.join(_mesh_state_root(), "agents"), _mesh_key_root(), set()
+    for d in (agents, root):
+        try:
+            names.update(n for n in os.listdir(d)[:4096] if MESH_NAME_RE.fullmatch(n))
+        except OSError:
+            pass
+
+    def small(path, mask):
+        with os.fdopen(pf_open_regular(path), "rb") as f:
+            raw = f.read(65537) if pf_owned_private(path, os.fstat(f.fileno()), mask=mask) else b""
+        return raw if len(raw) <= 65536 else b""
+    for name in names:
+        g = set()
+        try:
+            d = os.path.join(agents, name)   # the file may be group-writable (umask 002): its folder must not be
+            aid = json.loads(small(os.path.join(d, "identity.json"), 0)).get("aid") if pf_owned_private(d, mask=0o022) else None
+            if isinstance(aid, str) and MESH_AID_RE.fullmatch(aid):
+                g.add(aid)
+        except (OSError, ValueError, AttributeError, RecursionError):
+            pass
+        base = os.path.join(root, name, "mesh")
+        try:
+            mids = [m for m in os.listdir(base)[:4096] if MESH_ID_RE.fullmatch(m)]
+        except OSError:
+            mids = []
+        for mid in mids:
+            try:
+                der = small(os.path.join(base, mid, "cert.der"), 0o077)
+                i = der.find(MESH_ED25519_SPKI_PREFIX)   # §2.5's fixed shape: its one key
+                if i >= 0:
+                    g.add(mesh_aid_from_spki(der[i:i + 44]))
+            except (OSError, ValueError):
+                pass
+        for x in g:
+            out[x] = out.get(x, frozenset()) | g
+    return out
+
+
+def _mesh_no_constant(name: str):
+    raise ValueError(name)
+
+
 def _mesh_read_flows(path: str) -> dict:
     """The flows document; an absent file is an empty one. Invalid content raises ValueError."""
     try:
         raw = _mesh_read_small(path)
     except FileNotFoundError:
         return {"version": 1, "rev": 0, "flows": []}
-    except (OSError, UnicodeDecodeError) as e:
-        raise ValueError(f"unreadable ({e})") from None
+    except UnicodeDecodeError:
+        raise MeshFlowsError(MESH_FLOWS_WHY["encoding"], MESH_FLOWS_WHY["encoding"]) from None
+    except OSError:
+        raise MeshFlowsError(MESH_FLOWS_WHY["unreadable"], MESH_FLOWS_WHY["unreadable"]) from None
+    except ValueError as e:   # _mesh_read_small's own: too large, or not a regular file
+        why = (MESH_FLOWS_WHY["too_big"].format(n=MESH_FLOWS_MAX_BYTES >> 20) if str(e) == "file too large"
+               else MESH_FLOWS_WHY["unreadable"])
+        raise MeshFlowsError(why, why) from None
     try:
-        doc = json.loads(raw)
-    except ValueError as e:
-        raise ValueError(f"not valid JSON ({e})") from None
-    why = _mesh_validate_flows(doc)
-    if why:
-        raise ValueError(why)
+        doc = json.loads(raw.removeprefix("\ufeff"), parse_constant=_mesh_no_constant)   # as the proxies read it
+    except json.JSONDecodeError as e:   # the line only: a parser's own words can quote the file
+        why = MESH_FLOWS_WHY["json"].format(n=e.lineno)
+        raise MeshFlowsError(why, why) from None
+    except (ValueError, RecursionError):
+        raise MeshFlowsError(MESH_FLOWS_WHY["invalid"], MESH_FLOWS_WHY["invalid"]) from None
+    said = _mesh_validate_flows(doc)
+    if said:
+        raise MeshFlowsError(said, MESH_FLOWS_WHY["invalid"])
     return doc
 
 
@@ -48669,8 +49252,8 @@ def _mesh_update_flows(island: str, change) -> dict:
         try:
             doc = _mesh_read_flows(path)
         except ValueError as e:
-            sys.exit(f"{PROG}: refusing to write {_tilde(path)}: {e}. Proxies treat it as deny-all; "
-                     f"fix the file by hand or move it aside, then retry.")
+            sys.exit(f"{PROG}: " + MESH_TEXT_FLOWS_BAD.format(path=_mesh_clean(_tilde(path), 4096),
+                                                             why=getattr(e, "why", MESH_FLOWS_WHY["invalid"])))
         if change(doc) is False:   # nothing to change: the file and its rev stay as they are (#2174)
             return doc
         doc["rev"] = doc["rev"] + 1
@@ -48769,6 +49352,10 @@ def cmd_mesh_allow(a) -> int:
     dst = dst or dst_aid
 
     lifted = []
+    same = _mesh_cell_addresses()
+
+    def is_pair(d, pair):   # a deny set with another address of the same cell blocks it just the same, so it is lifted too
+        return all(d[k] == x or d[k] in same.get(x, ()) for k, x in zip(("from_aid", "to_aid"), pair))
 
     def change(doc):
         doc["flows"] = [f for f in doc["flows"] if (f["from_aid"], f["to_aid"]) != (src_aid, dst_aid)]
@@ -48776,8 +49363,8 @@ def cmd_mesh_allow(a) -> int:
         # v0.4 §23.2: an allow lifts the deny entries of exactly this pair (both pairs with --both)
         pairs = {(src_aid, dst_aid)} | ({(dst_aid, src_aid)} if direction == "both" else set())
         if doc.get("denies"):
-            lifted.extend(d for d in doc["denies"] if (d["from_aid"], d["to_aid"]) in pairs)
-            doc["denies"] = [d for d in doc["denies"] if (d["from_aid"], d["to_aid"]) not in pairs]
+            lifted.extend(d for d in doc["denies"] if any(is_pair(d, p) for p in pairs))
+            doc["denies"] = [d for d in doc["denies"] if not any(is_pair(d, p) for p in pairs)]
 
     doc = _mesh_update_flows(island, change)
     for d in lifted:
@@ -48906,6 +49493,11 @@ def cmd_mesh_deny(a) -> int:
     for d in added:
         print(f"denied {d['id']} {_mesh_label(d, 'from')} -x-> {_mesh_label(d, 'to')} (beats every allow and the "
               f"mesh's traffic policy; `{PROG} mesh deny --id {d['id']}` or `{PROG} mesh allow` lifts it)")
+    if added:
+        here = _mesh_cell_addresses()
+        # a cell of another computer, or a neighbour that is in a mesh: only such a cell can turn up elsewhere
+        if any(aid != "*" and len(here.get(aid, ())) != 1 for aid in (src_aid, dst_aid)):
+            print("  " + MESH_TEXT_DENY_MOVES)
     if added and not a.flow_id and not both:
         print(f"  This blocks only messages from {_mesh_label(added[0], 'from')} to {_mesh_label(added[0], 'to')}. To "
               f"block messages the other way too, run it again with --both.")
@@ -50589,21 +51181,34 @@ def _acl_host_rules(mid: str, rows: list[dict], me: str | None) -> tuple[list[di
                                     "from": a_ == mine})
                 pairs["allow"].add((a_, b_, f.get("direction", "one-way")))
                 break
+    same = _mesh_cell_addresses() if doc.get("denies") else {}
+
+    def here(x):   # the addresses a deny's side has in this mesh: a cell of this computer may be named by its local one
+        return ["*"] if x == "*" else sorted(y for y in {x} | same.get(x, frozenset()) if y in by_aid)
     for d in doc.get("denies") or []:
-        a_, b_ = d.get("from_aid"), d.get("to_aid")
-        for mine, other, side in ((a_, b_, "to"), (b_, a_, "from")):
-            if mine in own and other in by_aid and other != mine:
-                e = out.setdefault(mine, {"cell": own[mine].get("name"), "instance_id": own[mine]["instance_id"],
-                                          "allows": [], "denies": []})
-                e["denies"].append({"peer": by_aid[other]["instance_id"], "direction": side})
-                pairs["deny"].add((a_, b_))
-                break
+        for a_, b_ in ((x, y) for x in here(d.get("from_aid")) for y in here(d.get("to_aid"))):
+            if (a_, b_) in pairs["deny"]:
+                continue
+            for mine, other, side in ((a_, b_, "to"), (b_, a_, "from")):
+                if mine in own and other == "*":
+                    pairs["deny"].add((a_, b_))
+                    break
+                if mine in own and other in by_aid and other != mine:
+                    e = out.setdefault(mine, {"cell": own[mine].get("name"), "instance_id": own[mine]["instance_id"],
+                                              "allows": [], "denies": []})
+                    e["denies"].append({"peer": by_aid[other]["instance_id"], "direction": side})
+                    pairs["deny"].add((a_, b_))
+                    break
     rows_out = []
     for e in out.values():
         for x in e["allows"]:
             x.pop("from", None)
         rows_out.append(e)
     return sorted(rows_out, key=lambda e: e["instance_id"]), pairs
+
+
+def _acl_local_denies(pairs: dict, a_aid, b_aid) -> bool:
+    return any((f, t) in pairs["deny"] for f in (a_aid, "*") for t in (b_aid, "*"))
 
 
 def _acl_local_allows(pairs: dict, a_aid, b_aid) -> bool:
@@ -50755,7 +51360,7 @@ def _mesh_policy_explain(a, mid: str) -> int:
     q = urlencode({"src": frm["instance_id"], "dst": to["instance_id"], "cap": cap})
     r = _acl_get(base, token, f"/meshes/{_mesh_q(mid)}/policy/explain?{q}", "explain the pair")
     _local, pairs = _acl_host_rules(mid, rows, card.get("my_member_id"))
-    denied_here = (frm.get("aid"), to.get("aid")) in pairs["deny"]
+    denied_here = _acl_local_denies(pairs, frm.get("aid"), to.get("aid"))
     if getattr(a, "json", False):
         print(json.dumps({"v": CLI_JSON_V, "mesh_id": mid, "explain": r, "local_deny": denied_here}))
         return 0
@@ -51553,7 +52158,7 @@ def _acl_peer_states_grants(a, mid: str, base: str, token: str, rows: list[dict]
         if r.get("status") != "active":
             out[iid] = {"access": "unknown", "text": _mesh_clean(r.get("status") or "unknown", 12)}
             continue
-        if (ref.get("aid"), r.get("aid")) in pairs["deny"]:
+        if _acl_local_denies(pairs, ref.get("aid"), r.get("aid")):
             out[iid] = {"access": "blocked", "blocked_by": "local_deny", "text": MESH_PEER_STATES["local_deny"]}
             continue
         if iid in allowed:
@@ -51602,7 +52207,7 @@ def _acl_peer_states(a, mid: str, base: str, token: str, rows: list[dict], card:
         if r.get("status") != "active":
             out[iid] = {"access": "unknown", "text": _mesh_clean(r.get("status") or "unknown", 12)}
             continue
-        if (ref.get("aid"), r.get("aid")) in pairs["deny"]:
+        if _acl_local_denies(pairs, ref.get("aid"), r.get("aid")):
             out[iid] = {"access": "blocked", "blocked_by": "local_deny", "text": MESH_PEER_STATES["local_deny"]}
             continue
         if g is not None and groups.get(iid) == g:
@@ -53571,6 +54176,15 @@ def _cell_diag_scan_lines(lines, st: dict) -> None:
             st["errors"] = (st.get("errors") or [])[-(CELL_DIAG_ERRORS_KEEP - 1):] + [e]
 
 
+def _cell_diag_before(mark: str, t) -> bool:
+    """Whether a start mark's UTC time is before the event time `t` (seconds). False when either can't be read."""
+    import calendar
+    try:
+        return calendar.timegm(time.strptime(mark, "%Y-%m-%dT%H:%M:%SZ")) < t
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
 def _cell_diag_mesh_off(name: str) -> dict | None:
     """0.59.188 (owner's Mac, cell01 4f949c68): the last "mesh mode is off" line of the cell's proxy log (a launched
     cell's <state>/proxy.log, or an attached cell's A/p/<…>/proxy.log), with a4sx's fix for it and the traceback tail
@@ -53585,18 +54199,24 @@ def _cell_diag_mesh_off(name: str) -> dict | None:
                 paths.append(os.path.join(_cell_attach_proxy_dir(c["instance_id"]), CELL_ATTACH_PROXY_LOG))
     except (OSError, ConfigError, SystemExit, ValueError):
         pass
-    found = None
-    for path in paths:
+    def tail(path: str) -> list:
         try:
             with os.fdopen(pf_open_regular(path), "rb") as f:
                 f.seek(0, os.SEEK_END)
-                size = f.tell()
-                f.seek(max(0, size - CELL_DIAG_LOG_READ))
-                lines = f.read(CELL_DIAG_LOG_READ).decode("utf-8", "replace").splitlines()
+                f.seek(max(0, f.tell() - CELL_DIAG_LOG_READ))
+                return f.read(CELL_DIAG_LOG_READ).decode("utf-8", "replace").splitlines()
         except OSError:
-            continue
+            return []
+    found = stop = attached = None
+    for path in paths:
+        lines = tail(path)
         for i, line in enumerate(lines):
             ls = line.strip()
+            if path == paths[0] and ls.startswith("{") and '"ev"' in ls:   # a launched cell: the event says it stopped
+                ev = _cell_diag_ev(ls)
+                stop = None if ev in ("start", "mesh_up", "stop") else ls if ev == "mesh_stopped" else stop
+            elif ls.endswith(" " + CELL_ATTACH_START_MARK):
+                attached = ls.split(" ", 1)[0]
             if ls.endswith(" " + CELL_ATTACH_START_MARK) or (ls.startswith("{") and '"ev"' in ls
                                                               and _cell_diag_ev(ls) in ("start", "mesh_up")):
                 found = None   # review S2: a later start (or its mesh coming up) ends an earlier start's reason
@@ -53612,6 +54232,22 @@ def _cell_diag_mesh_off(name: str) -> dict | None:
                 found = {"reason": reason, "fix": _mesh_off_fix(reason), "trace": trace, "log": path}
             elif found and _MESH_UP_RE.match(ls):
                 found = None
+    if stop and not found:   # a launched cell's reason line is in its stderr log, next to the events
+        try:
+            ev = json.loads(stop)
+        except ValueError:
+            ev = {}
+        code = ev.get("code") if isinstance(ev, dict) else None
+        if attached is not None and not _cell_diag_before(attached, ev.get("t")):
+            code = None   # started attached since: the launched start's reason is an old one
+        if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code):
+            log = os.path.join(_ipc_state_dir(name), "proxy.stderr.log")
+            reason = code
+            if ev.get("source") == "proxy":   # a registry's own words stay out (#2080): an agent reads this too
+                said = [m.group(1) for ln in tail(log) if (m := _MESH_OFF_RE.match(ln.strip()))]
+                if said and said[-1].split(":", 1)[0] == code:
+                    reason = _launch_notice_clean(said[-1])[:400]
+            found = {"reason": reason, "fix": _mesh_off_fix(reason), "trace": [], "log": log, "event": True}
     if found:   # review S2: the live proxy says its mesh is up: the logged reason is an old one
         for c in rows:
             r = _cell_attach_proxy_status(c)
@@ -53770,6 +54406,21 @@ def _cell_diag_key_docs(name: str) -> list[tuple[str, dict | None, dict | None]]
     return out
 
 
+CELL_DIAG_BLOCKS_FILE = "blocks.json"   # must match ipc_proxy.BLOCKS_NOTES_FILE
+
+
+def _cell_diag_blocks(name: str) -> list[str]:
+    """What the cell's running proxy says about the person's blocks (its blocks.json: texts-local-block-1), else []."""
+    try:
+        d = json.loads(_mesh_read_small(os.path.join(_ipc_state_dir(name), CELL_DIAG_BLOCKS_FILE), offer=False))
+    except (OSError, ValueError, RecursionError):
+        return []
+    if not (isinstance(d, dict) and d.get("v") == 1 and isinstance(d.get("pid"), int) and _agent_host_pid_alive(d["pid"])
+            and isinstance(d.get("lines"), list)):
+        return []
+    return [x[:4096] for x in d["lines"][:64] if isinstance(x, str)]
+
+
 def _cell_diag_publish(p) -> dict | None:
     if not isinstance(p, dict):
         return None
@@ -53807,6 +54458,7 @@ def _cell_diag_collect(name: str, launch: dict | None = None, log: dict | None =
     down = None if mesh_off else _cell_diag_attach_down(name)
     notices = [{"at": r.get("at"), "text": r["text"]} for r in _cca_notices_kept(name)]   # #3309 S6: this cell's
     store = _cell_diag_store_python(name, runtime)
+    blocks = _cell_diag_blocks(name)
     meshes = []
     for mid, pv, dv in _cell_diag_key_docs(name):
         rows = []
@@ -53879,11 +54531,15 @@ def _cell_diag_collect(name: str, launch: dict | None = None, log: dict | None =
         keep["proxy_exit"] = lm["proxy_exit"]
     if (h := _cell_diag_herdr(lm.get("herdr"))) is not None:
         keep["herdr"] = h
+    if mesh_off and mesh_off.pop("event", False) and not mesh_off["reason"].startswith("openssl_unusable") \
+            and any((m.get("publish") or {}).get("mesh_stopped") for m in meshes):
+        mesh_off = None   # said with its mesh, below
     return {"v": 1, "agent": name, "cli": __version__, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "launch": keep, "meshes": meshes, "rules": log.get("rules"), "errors": errors,
             "python": _python_facts(),   # plan A: the Python of the lane (the launcher's: proxy and poller inherit it)
             **({"mesh_off": mesh_off} if mesh_off else {}), **({"proxy_down": down} if down else {}),
-            **({"notices": notices} if notices else {}), **({"store_python": store} if store else {}),
+            **({"notices": notices} if notices else {}), **({"blocks": blocks} if blocks else {}),
+            **({"store_python": store} if store else {}),
             # #3340: the cell's Python as its launcher recorded it (home as ~); `cell diagnose` reads it back
             **({"runtime": _tilde(runtime)} if isinstance(runtime, str) and runtime else {})}
 
@@ -53955,6 +54611,25 @@ CELL_TEXT_DIAG_INBOUND = {
     "hold": ("HOLDS every mesh message for its person's approval (crossSessionInbound: hold, or a start without a "
              "terminal)"),
 }
+# tester-approved (cell01, 2026-12-22), verbatim — texts-mesh-off-diagnose-openssl-2, a4sx msg 0eb7dc6d
+CELL_TEXT_DIAG_OFF_OPENSSL = ('Run "openssl version" in a terminal. If it fails, repair OpenSSL or remove your own '
+                              "LD_LIBRARY_PATH setting. Then start this cell again. If it stays off the mesh, the "
+                              "reason is in {log}.")
+# tester-approved (cell01, 2026-12-22), verbatim — texts-mesh-off-diagnose-other-1, a4sx msg c1faf6d8
+CELL_TEXT_DIAG_OFF_OTHER = "Start this cell again. If it stays off the mesh, the reason is in {log}."
+
+
+def _cell_diag_off_fix(reason, log) -> str:
+    """What to do for a cell off its mesh when no more specific fix is known. Never "start it again" where that takes
+    the cell back from another computer (cell_moved), or only fails again (client_update_required)."""
+    code = str(reason or "").split(":", 1)[0]
+    if code == "client_update_required":
+        return CELL_TEXT_DIAG_FIX["update"].format(prog=PROG)
+    if code == "cell_moved":
+        return "this cell " + _cell_moved_shown(None)
+    return (CELL_TEXT_DIAG_OFF_OPENSSL if code in MESH_OFF_WHY else CELL_TEXT_DIAG_OFF_OTHER).format(prog=PROG, log=log)
+
+
 CELL_TEXT_DIAG_FIX = {
     # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 8acc24e2 (#2872 piece 2: the stored setting too)
     "held": ("Your person: approve or deny the held messages in this cell's Claude Code, or restart the cell with "
@@ -54209,6 +54884,10 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
         out.append(f"full log: {off.get('log')}")
         if off.get("fix"):
             out.append(f"fix: {off['fix']}")
+        fixes.append(str(off["fix"]) if off.get("fix") else _cell_diag_off_fix(off.get("reason"), off.get("log")))
+    for t in doc.get("blocks") or []:   # the person's blocks: a file that can't be used, or is gone (one line each)
+        if isinstance(t, str):
+            out.append(_mesh_show(t, 4096).replace("\n", "⟦U+000A⟧").replace("\t", "⟦U+0009⟧"))
     for r in doc.get("notices") or []:   # 6a27f2b1 (D2): the full text of the long notices the watch shortened
         if isinstance(r, dict) and isinstance(r.get("text"), str):
             out.append((f"{_mesh_show(r.get('at'), 24)} " if r.get("at") else "") + _mesh_show(r["text"], 4096))
@@ -54221,10 +54900,11 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
     elif isinstance(doc.get("proxy_down"), dict):   # an attached cell's proxy that ended: its own last word
         out.append(f"reason: {_mesh_show(doc['proxy_down'].get('reason'), 400)}")
         out.append(f"full log: {doc['proxy_down'].get('log')}")
+        fixes.append(_cell_diag_off_fix(None, doc["proxy_down"].get("log")))
     elif not meshes:
         fixes.append(CELL_TEXT_DIAG_FIX["no_mesh"].format(**fx))
     want_rules_fix = rules.get("ok") is False and rules.get("mode") != "preset"
-    seen_peer = rotated = False
+    seen_peer = rotated = not_on = False   # not_on: a mesh this cell isn't on now
     flow_since: list = []   # per mesh: when its own list last came while messages flow there, else None
     for m in meshes:
         parts = [f"mesh {_mesh_show(m.get('mesh_id'))}: this cell {_mesh_show(m.get('instance_id') or '?')}"]
@@ -54247,6 +54927,7 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
         unregistered = not stopped and m.get("registered") is False
         named = pub.get("published") is False and bool(pub.get("error"))   # the publish line names a reason
         said_state = False
+        not_on = not_on or stopped or (not warming and (unregistered or pub.get("published") is False))
         if warming:   # the server answered 503 (starting up): what the cell does next, never "flow"
             out.append("  " + (CELL_TEXT_DIAG_WARMING_NEW if unregistered else CELL_TEXT_DIAG_WARMING))
             said_state = True
@@ -54269,7 +54950,8 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
         flow_since.append(flowing_at)   # review B1: a paused, unlisted or warming mesh is None, never missing
         if stopped:   # #2309 F3: the proxy runs on, its mesh mode ended
             out.append(f"  state: {_cell_off_mesh_text(pub['mesh_stopped'])}")
-            fixes.append(CELL_TEXT_DIAG_FIX["off_mesh"].format(**fx))
+            if not (off and pub["mesh_stopped"] in MESH_OFF_WHY):
+                fixes.append(CELL_TEXT_DIAG_FIX["off_mesh"].format(**fx))
         if skew_bad:
             direction = "behind" if skew > 0 else "ahead of"
             out.append(f"  clock: this host's clock is {abs(skew)} s {direction} the registry's; set the system clock (NTP)")
@@ -54365,7 +55047,7 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
     if fixes:
         out.append("what needs your person (a cell can't change these):" if in_cell else "what to do:")
         out += [f"  - {f}" for f in fixes]
-    else:
+    elif not not_on:   # never while the cell is off its mesh: the lines above say what is known
         out.append("nothing here needs your person." if in_cell else "nothing to fix found here.")
     return out
 
@@ -55627,13 +56309,13 @@ def _mesh_pairing_key_path(tier: str, mesh_id: str | None = None) -> str:
     return os.path.join(_mesh_key_root(), MESH_KEY_FILE)
 
 
-def _mesh_key_meta(key_path: str) -> dict | None:
+def _mesh_key_meta(key_path: str, *, offer: bool = True) -> dict | None:
     """The sidecar of a stored key (no secret in it), or None when absent or not a private file of ours."""
     meta = key_path[:-4] + ".json" if key_path.endswith(".key") else key_path + ".json"
     if not (_ipc_private_file_ok(meta) and _ipc_private_file_ok(key_path)):
         return None
     try:
-        d = json.loads(_mesh_read_small(meta))
+        d = json.loads(_mesh_read_small(meta, offer=offer))
     except (OSError, ValueError):
         return None
     return d if isinstance(d, dict) else None
@@ -66591,6 +67273,8 @@ def _mesh_cells_doc(lst: dict, srv: dict | None, running: list) -> dict:
 #: (local.state_text) say it, by the proxy's code; the deck and the extension show the same words
 CELL_TEXT_OFF_MESH = {
     "credential_store": "running, off the mesh: restart to accept the new sign-in",
+    # tester-approved (cell01, 2026-12-22), verbatim — texts-mesh-off-openssl-1, a4sx msg c1faf6d8
+    "openssl_unusable": "running, off the mesh: a4sx can't use this computer's OpenSSL",
     "": "running, off the mesh: restart it to bring it back",
 }
 
@@ -66614,6 +67298,10 @@ def _cell_mesh_stopped(c: dict) -> str | None:
             code = (doc.get("publish") or {}).get("mesh_stopped") if isinstance(doc, dict) else None
             if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code):
                 return code
+        off = _cell_diag_mesh_off(c["name"]) if isinstance(c.get("name"), str) else None
+        code = off["reason"].split(":", 1)[0] if off else ""   # its mesh never started: no peer view, only its log
+        if code in MESH_OFF_WHY:
+            return code
     except Exception:   # noqa: BLE001 — a hint only
         return None
     return None
@@ -80592,6 +81280,7 @@ DEPLOY_DRIVER_STATES = {"starting": ("running", None), "idle": ("running", None)
 DEPLOY_FAILING_TURNS = 3
 DEPLOY_PROFILE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 DEPLOY_CELL_FILE = "cell.json"
+DEPLOY_REVOKED_NOTE = "revoked.json"
 DEPLOY_STATUS_FILE = "status.json"
 DEPLOY_HEARTBEAT_FILE = "heartbeat.json"
 DEPLOY_LOG_FILE = "cell.log"
@@ -81209,9 +81898,46 @@ DEPLOY_TEXT_NOT_DEPLOYED = ("There is no cell named «{name}» set up on this co
 DEPLOY_TEXT_UNDEPLOY_TASK = ("Windows didn't let a4sx remove the background task of «{name}» ({why}), so nothing else "
                              "was removed. Try again; if it keeps failing, remove the task \\a4sx\\cell-{name} in Task "
                              "Scheduler, then run `{prog} cell undeploy {name}` again.")
-# tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 2a5ace92
-DEPLOY_TEXT_UNDEPLOYED = ("Removed the cell «{name}» from this computer: its background task, its key and its files. "
-                          "It still exists in «{mesh}» until it is removed there, which also revokes its key: {url}")
+# tester-approved (cell01, 2026-12-22, 77a20d13), verbatim — texts-undeploy-revoke-1
+DEPLOY_TEXT_WIN_UNDEPLOYED = ("Removed the cell «{name}» from this computer: its background task, its key and its files. "
+                              "Its key was revoked, which also removes it from «{mesh}».")
+# tester-approved (cell01, 2026-12-22, 77a20d13), verbatim — texts-undeploy-revoke-1
+DEPLOY_TEXT_WIN_UNDEPLOYED_KEY_GONE = ("Removed the cell «{name}» from this computer: {what}. Its key was already no "
+                                       "longer valid at {host}.")
+# tester-approved (cell01, 2026-12-22, 77a20d13), verbatim — texts-undeploy-revoke-1
+DEPLOY_TEXT_WIN_UNDEPLOYED_NO_KEY = ("Removed the cell «{name}» from this computer: {what}. Its key wasn't on this "
+                                     "computer, so a4sx couldn't revoke it, and the cell may still be in «{mesh}». "
+                                     "Remove it in the mesh console: {url}")
+# tester-approved (cell01, 2026-12-22, 77a20d13), verbatim — texts-undeploy-revoke-1
+DEPLOY_TEXT_WIN_UNDEPLOYED_KEY_UNREADABLE = ("Removed the cell «{name}» from this computer: {what}. Its key file couldn't "
+                                             "be read, so a4sx couldn't revoke it, and the cell may still be in "
+                                             "«{mesh}». Remove it in the mesh console: {url}")
+# tester-approved (cell01, 2026-12-22, 77a20d13), verbatim — texts-undeploy-revoke-1
+DEPLOY_TEXT_WIN_UNDEPLOYED_MOVED = ("Removed the cell «{name}» from this computer: {what}. It was moved to another "
+                                    "computer, so its key here had already been replaced, and a4sx revoked nothing: "
+                                    "this leaves the moved cell as it is.")
+# tester-approved (cell01, 2026-12-22, 77a20d13), verbatim — texts-undeploy-revoke-1
+DEPLOY_TEXT_WIN_UNDEPLOYED_OTHER_KEY_KEPT = ("Removed the cell «{name}» from this computer: its background task and its "
+                                             "files. The key of that name on this computer is another cell's, so a4sx "
+                                             "left it in place and revoked nothing. This cell's own key wasn't there, "
+                                             "so the cell may still be in «{mesh}». Remove it in the mesh console: {url}")
+# tester-approved (cell01, 2026-12-22, 77a20d13), verbatim — texts-undeploy-revoke-1
+DEPLOY_TEXT_WIN_UNDEPLOYED_LEFTOVERS_NO_KEY = ("Removed what was left of the cell «{name}» on this computer, and its "
+                                               "background task. Its key wasn't there, so a4sx couldn't revoke it; if "
+                                               "the cell still shows in the mesh console, remove it there: {url}")
+# tester-approved (cell01, 2026-12-22, 77a20d13), verbatim — texts-undeploy-revoke-1
+DEPLOY_TEXT_WIN_UNDEPLOYED_LEFTOVERS_KEY_UNCONFIRMED = ("Removed what was left of the cell «{name}» on this computer, "
+                                                        "and its background task. a4sx couldn't confirm that the key of "
+                                                        "that name in «{mesh}» belongs to this cell, so it revoked no "
+                                                        "key and left it in place; if the cell still shows in the mesh "
+                                                        "console, remove it there: {url}")
+# tester-approved (cell01, 2026-12-22, 77a20d13), verbatim — texts-undeploy-revoke-1
+DEPLOY_WIN_WHAT = {True: "its background task, its key and its files", False: "its background task and its files"}
+# tester-approved (cell01, 2026-12-22, 77a20d13), verbatim — texts-undeploy-revoke-1
+DEPLOY_TEXT_WIN_UNDEPLOYED_REVOKE_FAILED = ("Removed the cell «{name}» from this computer: {what}. a4sx couldn't confirm "
+                                            "that its key was revoked ({why}), so the key may still work and the cell "
+                                            "may still be in «{mesh}». Remove it in the mesh console, which also revokes "
+                                            "its key: {url}")
 # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 61c57c65
 DEPLOY_TEXT_HELD = {"paused": ("The cell «{name}» is paused in «{mesh}», so it doesn't start. It starts by itself once "
                                "«{definer}» resumes it."),
@@ -81277,8 +82003,8 @@ DEPLOY_TEXT_HELP_PROFILE = ("check that the code was made for this launch profil
 DEPLOY_TEXT_HELP_INSTALL_GIT = ("if Git for Windows is missing, let a4sx keep its own copy for its cells without asking "
                                 f"(a version a4sx checks before use, about {DEPLOY_GIT_DISK_MB} MB, for this Windows "
                                 "account; no administrator rights needed)")
-# tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 61c57c65
-DEPLOY_TEXT_HELP_UNDEPLOY = "remove a deployed cell from this computer: its background task, its key and its files"
+# tester-approved (cell01, 2026-12-22, 77a20d13), verbatim — texts-undeploy-revoke-1
+DEPLOY_TEXT_HELP_UNDEPLOY = "revoke a deployed cell's key and remove it from this computer: its background task, its key and its files"
 # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 61c57c65
 DEPLOY_TEXT_HELP_STATUS = "how a cell set up on this computer is doing"
 # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg 61c57c65
@@ -86015,41 +86741,302 @@ def _deploy_task_is_ours(name: str) -> bool:
     return os.path.normcase(got_exe) == os.path.normcase(exe) and info.get("args") == subprocess.list2cmdline(args)
 
 
+_DEPLOY_WIN_OUTCOMES = frozenset({
+    "revoked", "key_gone", "no_key", "key_unreadable", "moved", "other_key", "leftovers_key_unconfirmed", "failed",
+})
+_DEPLOY_WIN_OK_OUTCOMES = frozenset({"revoked", "key_gone", "moved", "task_only"})
+
+
+def _deploy_console_cells_url(base: str) -> str:
+    return f"{_scheme_for(base)}://{base}{MESH_CONSOLE_CELLS}"
+
+
+def _deploy_self_revoke(base: str, token: str, timeout: int = 15):
+    """Self-revoke a cell key (§20.6a): POST /meshes/cells/self/revoke with 404 fallback to
+    POST /library/keys/self/revoke. Never raises; network/unexpected errors return (0, None)."""
+    try:
+        st, r = _http("POST", base, MESH_CELL_SELF_REVOKE, token=token, timeout=timeout)
+        if st == 404 and _server_error(r)[0] in ("not_found", None, ""):
+            st, r = _http("POST", base, "/library/keys/self/revoke", token=token, timeout=timeout)
+        return st, r
+    except Exception:
+        return 0, None
+
+
+def _deploy_key_moved(base: str, key_path: str | None, token: str | None, iid: str | None, *,
+                      check_sidecar: bool = True, check_server: bool = True) -> bool:
+    """True when this cell's key here was replaced by a start on another computer (v0.9 §30):
+    its sidecar's `moved_away` note (filtered by `iid`, no network), else GET /me/mesh/cells 403 `cell_moved`."""
+    if check_sidecar and key_path:
+        meta = _mesh_key_meta(key_path, offer=False)
+        if isinstance(meta, dict) and _cell_moved_ok(meta.get("moved_away")) is not None:
+            if iid is None or meta.get("instance_id") == iid:
+                return True
+    if check_server and token:
+        try:
+            st, r = _http("GET", base, "/me/mesh/cells", token=token, timeout=15)
+        except Exception:
+            return False
+        return st == 403 and _server_error(r)[0] == "cell_moved"
+    return False
+
+
+def _deploy_win_revoke(base: str, key_path: str | None, iid: str | None) -> dict:
+    """Self-revoke a deployed Windows cell's key before local removal, guarding against another instance's key
+    (`other_key`), unconfirmed keys (missing `iid` or sidecar), and §30 moves (sidecar + pre-check + self-revoke
+    403 cell_moved + post-check N1 race). Never leaks the raw key; `del token` always runs."""
+    if not key_path or not os.path.lexists(key_path):
+        return {"outcome": "no_key", "had_key": False, "keep_key": False, "why_kind": None, "status": None}
+    side = key_path[:-4] + ".json" if key_path.endswith(".key") else key_path + ".json"
+    meta = _deploy_read_json(side)
+    side_iid = meta.get("instance_id") if isinstance(meta, dict) and isinstance(meta.get("instance_id"), str) else None
+    if iid and side_iid and side_iid != iid:
+        return {"outcome": "other_key", "had_key": False, "keep_key": True, "why_kind": None, "status": None}
+    if not iid or not side_iid:
+        return {"outcome": "leftovers_key_unconfirmed", "had_key": False, "keep_key": True, "why_kind": None,
+                "status": None}
+    if _deploy_key_moved(base, key_path, None, iid, check_server=False):
+        return {"outcome": "moved", "had_key": True, "keep_key": False, "why_kind": None, "status": None}
+    token = None
+    root = os.path.join(_state_home(), "a4sx")
+    if _deploy_chain_real(os.path.dirname(key_path), root) and _deploy_one_name(key_path):
+        try:
+            raw = _mesh_read_small(key_path, offer=False).strip()
+            if raw:
+                token = raw
+        except (OSError, ValueError, UnicodeDecodeError):
+            token = None
+    if not token:
+        return {"outcome": "key_unreadable", "had_key": True, "keep_key": False, "why_kind": None, "status": None}
+    try:
+        if _deploy_key_moved(base, key_path, token, iid, check_sidecar=False):
+            return {"outcome": "moved", "had_key": True, "keep_key": False, "why_kind": None, "status": None}
+        st, r = _deploy_self_revoke(base, token)
+        if st == 204 or (st == 200 and isinstance(r, dict) and r.get("status") == "revoked"):
+            if _deploy_key_moved(base, key_path, token, iid, check_sidecar=False):
+                return {"outcome": "moved", "had_key": True, "keep_key": False, "why_kind": None, "status": None}
+            return {"outcome": "revoked", "had_key": True, "keep_key": False, "why_kind": None, "status": None}
+        if st == 200:
+            return {"outcome": "failed", "had_key": True, "keep_key": False, "why_kind": "no_answer", "status": 200}
+        if st == 403 and _server_error(r)[0] == "cell_moved":
+            return {"outcome": "moved", "had_key": True, "keep_key": False, "why_kind": None, "status": None}
+        if st == 401:
+            return {"outcome": "key_gone", "had_key": True, "keep_key": False, "why_kind": None, "status": None}
+        if st == 0 or st >= 500:
+            return {"outcome": "failed", "had_key": True, "keep_key": False, "why_kind": "no_answer",
+                    "status": st if st >= 500 else None}
+        return {"outcome": "failed", "had_key": True, "keep_key": False, "why_kind": "refused", "status": st}
+    finally:
+        del token
+
+
+def _deploy_win_note(d: str, doc: dict) -> None:
+    """Write `revoked.json` (ids & outcome only — NEVER the key) so a retry after an interrupted local
+    removal still reports what happened and never revokes again or claims success after a failure."""
+    root = os.path.join(_state_home(), "a4sx")
+    if not _deploy_chain_real(d, root):
+        return
+    outcome = doc.get("outcome")
+    if outcome not in _DEPLOY_WIN_OUTCOMES:
+        return
+    why_kind = doc.get("why_kind") if doc.get("why_kind") in ("no_answer", "refused") else None
+    st = doc.get("status") if type(doc.get("status")) is int else None
+    safe = {
+        "v": 1,
+        "t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "outcome": outcome,
+        "mesh_id": doc.get("mesh_id") if isinstance(doc.get("mesh_id"), str) else None,
+        "mesh_name": doc.get("mesh_name") if isinstance(doc.get("mesh_name"), str) else None,
+        "instance_id": doc.get("instance_id") if isinstance(doc.get("instance_id"), str) else None,
+        "base": doc.get("base") if isinstance(doc.get("base"), str) else None,
+        "had_key": bool(doc.get("had_key")),
+        "why_kind": why_kind,
+        "status": st,
+        "signin": bool(doc.get("signin")),
+    }
+    try:
+        _ipc_write_private(os.path.join(d, DEPLOY_REVOKED_NOTE), json.dumps(safe, indent=1) + "\n")
+    except OSError:
+        pass
+
+
+def _deploy_win_noted_doc(d: str, iid: str | None = None) -> dict | None:
+    """Read `revoked.json` in `d`, validated and filtered by `iid` when given."""
+    doc = _deploy_read_json(os.path.join(d, DEPLOY_REVOKED_NOTE))
+    if not isinstance(doc, dict) or doc.get("v") != 1 or doc.get("outcome") not in _DEPLOY_WIN_OUTCOMES:
+        return None
+    if iid is not None and doc.get("instance_id") != iid:
+        return None
+    return doc
+
+
+def _deploy_win_noted(d: str, iid: str | None = None) -> str | None:
+    doc = _deploy_win_noted_doc(d, iid)
+    return doc["outcome"] if doc is not None else None
+
+
+def _deploy_win_remove_record(d: str, *, keep_note: bool = False) -> None:
+    """Remove the cell's folder in a fixed order: everything except cell.json and revoked.json, then cell.json,
+    then revoked.json (unless `keep_note=True` to preserve a failure note until task unregister succeeds),
+    then rmdir(d) last."""
+    root = os.path.join(_state_home(), "a4sx")
+    if not _deploy_chain_real(d, root):
+        return
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return
+    head = [x for x in names if x not in (DEPLOY_CELL_FILE, DEPLOY_REVOKED_NOTE)]
+    tail = ([DEPLOY_CELL_FILE] if DEPLOY_CELL_FILE in names else []) + (
+        [] if keep_note else ([DEPLOY_REVOKED_NOTE] if DEPLOY_REVOKED_NOTE in names else []))
+    for n in head + tail:
+        _deploy_remove_path(os.path.join(d, n))
+    if not keep_note:
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+
+
+def _deploy_win_undeployed_text(outcome: str, name: str, mesh: str, base: str, *, had_key: bool = True,
+                                why_kind: str | None = None, signin: bool = False) -> str:
+    """Format the stamped Windows undeploy text for `outcome` (+ DEPLOY_TEXT_UNDEPLOYED_SIGNIN if `signin`)."""
+    host = _deploy_host(base)
+    url = _deploy_console_cells_url(base)
+    shown_mesh = _deploy_shown(mesh or "?")
+    what = DEPLOY_WIN_WHAT[bool(had_key)]
+    if outcome == "task_only":
+        return DEPLOY_TEXT_UNDEPLOYED_TASK_ONLY.format(name=name)
+    if outcome == "revoked":
+        text = DEPLOY_TEXT_WIN_UNDEPLOYED.format(name=name, mesh=shown_mesh)
+    elif outcome == "key_gone":
+        text = DEPLOY_TEXT_WIN_UNDEPLOYED_KEY_GONE.format(name=name, what=what, host=host)
+    elif outcome == "no_key":
+        text = DEPLOY_TEXT_WIN_UNDEPLOYED_NO_KEY.format(name=name, what=what, mesh=shown_mesh, url=url)
+    elif outcome == "key_unreadable":
+        text = DEPLOY_TEXT_WIN_UNDEPLOYED_KEY_UNREADABLE.format(name=name, what=what, mesh=shown_mesh, url=url)
+    elif outcome == "moved":
+        text = DEPLOY_TEXT_WIN_UNDEPLOYED_MOVED.format(name=name, what=what)
+    elif outcome == "other_key":
+        text = DEPLOY_TEXT_WIN_UNDEPLOYED_OTHER_KEY_KEPT.format(name=name, mesh=shown_mesh, url=url)
+    elif outcome == "leftovers_no_key":
+        return DEPLOY_TEXT_WIN_UNDEPLOYED_LEFTOVERS_NO_KEY.format(name=name, url=url)
+    elif outcome == "leftovers_key_unconfirmed":
+        return DEPLOY_TEXT_WIN_UNDEPLOYED_LEFTOVERS_KEY_UNCONFIRMED.format(name=name, mesh=shown_mesh, url=url)
+    else:
+        why = f"no answer from {host}" if why_kind != "refused" else f"{host} refused it"
+        text = DEPLOY_TEXT_WIN_UNDEPLOYED_REVOKE_FAILED.format(name=name, what=what, why=why, mesh=shown_mesh, url=url)
+    return text + (DEPLOY_TEXT_UNDEPLOYED_SIGNIN if signin else "")
+
+
+def _deploy_win_undeploy_emit(a, outcome: str, name: str, mesh: str, base: str, *, mid: str | None = None,
+                              iid: str | None = None, had_key: bool = True, keep_key: bool = False,
+                              why_kind: str | None = None, status: int | None = None, signin: bool = False) -> int:
+    text = _deploy_win_undeployed_text(outcome, name, mesh, base, had_key=had_key, why_kind=why_kind, signin=signin)
+    rc = 0 if outcome in _DEPLOY_WIN_OK_OUTCOMES else 1
+    if getattr(a, "json", False):
+        jdoc = {
+            "v": CLI_JSON_V,
+            "ok": rc == 0,
+            "name": name,
+            "outcome": outcome,
+            "local_removed": True,
+            "key_removed": bool(had_key and not keep_key),
+            "mesh_id": mid,
+            "mesh_name": _deploy_shown(mesh) if mesh else None,
+            "instance_id": iid,
+            "host": _deploy_host(base),
+            "url": _deploy_console_cells_url(base),
+            "text": text,
+        }
+        if outcome == "failed":
+            jdoc["why"] = why_kind or "no_answer"
+            if status is not None:
+                jdoc["status"] = status
+        print(json.dumps(jdoc))
+        return rc
+    print(text, file=sys.stderr if rc else sys.stdout)
+    return rc
+
+
 def cmd_cell_undeploy(a) -> int:
-    """`cell undeploy <name>` (a4sx msg 1be4675a): the local stop (a relaunch stays quiet), the runner ended and its
-    tree verified gone (else: stop here, the task and the record kept, so it can be tried again), then the key, then
-    the files, every path of the cell checked gone, and the task LAST. Success is said only when all of that held."""
+    """`cell undeploy <name>`: local stop, end runner, self-revoke the cell's key (§20.6a, with §30 move & other-key
+    guards), write `revoked.json`, always complete local removal (key, files, record, then task LAST), drop from
+    `_mesh_cells_list()`, and exit 0 only when the key is confirmed no longer valid or already replaced."""
     _deploy_not_elevated()
     _deploy_pin_state_home()
+    d_n19 = _deploy_cell_dir(None, a.name or "")
     if MESH_CELL_NAME_RE.fullmatch(a.name or "") and \
-            _deploy_read_json(os.path.join(_deploy_cell_dir(None, a.name), DEPLOY_CELL_FILE)) is None and \
-            _deploy_task_is_ours(a.name):   # N19: no record left, but our task: by its name, in all four places
+            _deploy_read_json(os.path.join(d_n19, DEPLOY_CELL_FILE)) is None and \
+            _deploy_task_is_ours(a.name):   # N19: no record left, but our task: read lone revoked.json, keep unproven keys
+        noted = _deploy_win_noted_doc(d_n19)
         left = _deploy_leftovers(a.name)
-        for p in left:
+        keys_dir = os.path.join(_mesh_key_root(), "cells")
+        key_files = [p for p in left if os.path.dirname(os.path.dirname(p)) == keys_dir]
+        actual_keys = [p for p in key_files if p.endswith(".key")]
+        keep_note_n19 = (noted is not None and noted["outcome"] not in _DEPLOY_WIN_OK_OUTCOMES
+                         and (not actual_keys or noted["outcome"] in ("other_key", "leftovers_key_unconfirmed")))
+        to_remove = [p for p in left if p not in key_files] if actual_keys else list(left)
+        mesh_labels = []
+        for kp in actual_keys:
+            mid_k = os.path.basename(os.path.dirname(kp))
+            meta_k = _deploy_read_json(kp[:-4] + ".json")
+            lbl = (meta_k.get("mesh_name") if isinstance(meta_k, dict) and isinstance(meta_k.get("mesh_name"), str)
+                   and meta_k.get("mesh_name").strip() else mid_k)
+            if lbl not in mesh_labels:
+                mesh_labels.append(lbl)
+        def empty_n19_parents():
+            for p in (os.path.join(_mesh_key_root(), a.name, "mesh"), os.path.join(_mesh_key_root(), a.name),
+                      os.path.dirname(d_n19)):
+                if _deploy_chain_real(p):
+                    try:
+                        os.rmdir(p)
+                    except OSError:
+                        pass
+        pre_remove = [p for p in to_remove if not (keep_note_n19 and os.path.normcase(p) == os.path.normcase(d_n19))]
+        for p in pre_remove:
             _deploy_remove_path(p)
-        for p in (os.path.join(_mesh_key_root(), a.name, "mesh"), os.path.join(_mesh_key_root(), a.name),
-                  os.path.dirname(_deploy_cell_dir(None, a.name))):
-            if _deploy_chain_real(p):
+        if keep_note_n19:
+            _deploy_win_remove_record(d_n19, keep_note=True)
+            rem_n19 = []
+            if os.path.isdir(d_n19) and _deploy_chain_real(d_n19):
                 try:
-                    os.rmdir(p)
+                    rem_n19 = [x for x in os.listdir(d_n19) if x != DEPLOY_REVOKED_NOTE]
                 except OSError:
-                    pass
-        still = [p for p in left if os.path.lexists(p)]
+                    rem_n19 = [d_n19]
+            elif os.path.lexists(d_n19):
+                rem_n19 = [d_n19]
+            if rem_n19:
+                _deploy_exit(DEPLOY_TEXT_UNDEPLOY_FAILED_PATH.format(
+                    name=a.name, path=os.path.join(d_n19, rem_n19[0]) if rem_n19[0] != d_n19 else d_n19, prog=PROG))
+        else:
+            empty_n19_parents()
+        still = [p for p in pre_remove if os.path.lexists(p)]
         if still:
             _deploy_exit(DEPLOY_TEXT_UNDEPLOY_FAILED_PATH.format(name=a.name, path=still[0], prog=PROG))
         got = _deploy_unregister_task(a.name)
         if not got.get("ok"):
             _deploy_exit(DEPLOY_TEXT_UNDEPLOY_TASK_LAST.format(name=a.name, why=_mesh_clean(got.get("error") or "",
                                                                                           160)))
-        if not left:   # only when it is true (cell01 5bf4146e)
-            print(DEPLOY_TEXT_UNDEPLOYED_TASK_ONLY.format(name=a.name))
-            return 0
-        mids = sorted({os.path.basename(os.path.dirname(p)) for p in left
-                       if os.path.dirname(os.path.dirname(p)) == os.path.join(_mesh_key_root(), "cells")})
+        if keep_note_n19:
+            _deploy_win_remove_record(d_n19, keep_note=False)
+            empty_n19_parents()
+            if os.path.lexists(d_n19):
+                _deploy_exit(DEPLOY_TEXT_UNDEPLOY_FAILED_PATH.format(name=a.name, path=d_n19, prog=PROG))
+        if noted is not None and (not actual_keys or noted["outcome"] in ("other_key", "leftovers_key_unconfirmed")):
+            base = noted.get("base") or _mesh_reg_base()
+            return _deploy_win_undeploy_emit(
+                a, noted["outcome"], a.name, noted.get("mesh_name") or noted.get("mesh_id") or "?", base,
+                mid=noted.get("mesh_id"), iid=noted.get("instance_id"), had_key=bool(noted.get("had_key")),
+                keep_key=noted["outcome"] in ("other_key", "leftovers_key_unconfirmed"), why_kind=noted.get("why_kind"),
+                status=noted.get("status"), signin=bool(noted.get("signin")))
         base = _mesh_reg_base()
-        print(DEPLOY_TEXT_UNDEPLOYED.format(name=a.name, mesh=_deploy_shown(", ".join(mids) or "?"),
-                                           url=f"{_scheme_for(base)}://{base}{MESH_CONSOLE_CELLS}"))
-        return 0
+        if not left:   # only when truly nothing was left (cell01 5bf4146e)
+            return _deploy_win_undeploy_emit(a, "task_only", a.name, "", base, had_key=False)
+        if actual_keys:
+            return _deploy_win_undeploy_emit(a, "leftovers_key_unconfirmed", a.name, ", ".join(mesh_labels) or "?",
+                                             base, had_key=False, keep_key=True)
+        return _deploy_win_undeploy_emit(a, "leftovers_no_key", a.name, "", base, had_key=False)
     target, d, cell = _deploy_find(a)
     try:
         _deploy_write_plain(os.path.join(d, DEPLOY_STOP_FILE),
@@ -86060,14 +87047,37 @@ def cmd_cell_undeploy(a) -> int:
     if left is not None:
         _deploy_exit(DEPLOY_TEXT_UNDEPLOY_FAILED_PID.format(name=a.name, prog=PROG, **left))
     mid = cell.get("mesh_id") if isinstance(cell.get("mesh_id"), str) and MESH_ID_RE.fullmatch(cell["mesh_id"]) else None
+    iid = cell.get("instance_id") if isinstance(cell.get("instance_id"), str) and cell["instance_id"] else None
+    base = cell.get("base") or _mesh_reg_base()
+    mesh_name = cell.get("mesh_name") or mid or ""
+    signin = (cell.get("model_access") or "host-signin") == "host-signin"
     paths = _deploy_cell_paths(target, d, cell, a.name)
     key = _deploy_key_path(target, mid, a.name) if mid else None
-    if key and os.path.lexists(key):
+    noted = _deploy_win_noted_doc(d, iid)
+    if noted is not None and noted["outcome"] in ("revoked", "key_gone", "moved"):
+        keep_key = False
+        if key and os.path.lexists(key):
+            side_meta = _deploy_read_json(key[:-4] + ".json")
+            side_iid = (side_meta.get("instance_id") if isinstance(side_meta, dict)
+                        and isinstance(side_meta.get("instance_id"), str) else None)
+            if iid and side_iid and side_iid != iid:
+                keep_key = True
+        res = {"outcome": noted["outcome"], "had_key": bool(noted.get("had_key", True)), "keep_key": keep_key,
+               "why_kind": None, "status": None}
+    elif noted is not None and noted["outcome"] == "failed" and (not key or not os.path.lexists(key)):
+        res = {"outcome": "failed", "had_key": bool(noted.get("had_key", True)), "keep_key": False,
+               "why_kind": noted.get("why_kind") or "no_answer", "status": noted.get("status")}
+    else:
+        res = _deploy_win_revoke(base, key, iid)
+        _deploy_win_note(d, {"outcome": res["outcome"], "mesh_id": mid, "mesh_name": cell.get("mesh_name"),
+                             "instance_id": iid, "base": base, "had_key": res["had_key"],
+                             "why_kind": res.get("why_kind"), "status": res.get("status"), "signin": signin})
+    if key and os.path.lexists(key) and not res["keep_key"]:
         try:
             _deploy_event_log("stopped", f"{BRAND_NAME} cell {a.name}: undeployed")
         except Exception:
             pass
-    def empty_parents():   # keys\\<name>\\mesh, keys\\<name>, deploy\\: only when empty
+    def empty_parents():   # keys\<name>\mesh, keys\<name>, deploy\: only when empty
         for p in (os.path.join(_mesh_key_root(), a.name, "mesh"), os.path.join(_mesh_key_root(), a.name),
                   os.path.dirname(d)):
             if _deploy_chain_real(p):
@@ -86075,32 +87085,55 @@ def cmd_cell_undeploy(a) -> int:
                     os.rmdir(p)
                 except OSError:
                     pass
-    for p in [x for x in paths if x != d]:   # the key and the other folders first
+    key_side = (key[:-4] + ".json") if key else None
+    skip_paths = {key, key_side} if (res["keep_key"] and key) else set()
+    to_remove = [x for x in paths if x != d and x not in skip_paths]
+    for p in to_remove:   # the key (when ours) and the other folders first; keep sidecar paired if .key removal fails
+        if key_side and p == key_side and key and os.path.lexists(key):
+            continue
         _deploy_remove_path(p)
-    left = [p for p in paths if p != d and os.path.lexists(p)]
-    if left:   # review G5: the record (cell.json, run.json) stays, so the next undeploy can try again
-        _deploy_exit(DEPLOY_TEXT_UNDEPLOY_FAILED_PATH.format(name=a.name, path=left[0], prog=PROG))
-    _deploy_remove_record(d)   # the cell's record last, just before the task (cell.json the very last file)
-    empty_parents()
-    if os.path.lexists(d):
-        _deploy_exit(DEPLOY_TEXT_UNDEPLOY_FAILED_PATH.format(name=a.name, path=d, prog=PROG))
+    still = [p for p in to_remove if os.path.lexists(p)]
+    if still:   # review G5: the record (cell.json, revoked.json, run.json) stays, so the next undeploy can try again
+        _deploy_exit(DEPLOY_TEXT_UNDEPLOY_FAILED_PATH.format(name=a.name, path=still[0], prog=PROG))
+    keep_note = res["outcome"] not in _DEPLOY_WIN_OK_OUTCOMES
+    _deploy_win_remove_record(d, keep_note=keep_note)
+    if keep_note:
+        rem = []
+        if os.path.isdir(d) and _deploy_chain_real(d):
+            try:
+                rem = [x for x in os.listdir(d) if x != DEPLOY_REVOKED_NOTE]
+            except OSError:
+                rem = [d]
+        elif os.path.lexists(d):
+            rem = [d]
+        if rem:
+            _deploy_exit(DEPLOY_TEXT_UNDEPLOY_FAILED_PATH.format(name=a.name, path=os.path.join(d, rem[0]) if rem[0] != d else d, prog=PROG))
+    else:
+        empty_parents()
+        if os.path.lexists(d):
+            _deploy_exit(DEPLOY_TEXT_UNDEPLOY_FAILED_PATH.format(name=a.name, path=d, prog=PROG))
     got = _deploy_unregister_task(a.name)   # last (a4sx msg 1be4675a)
     if not got.get("ok"):
         _deploy_exit(DEPLOY_TEXT_UNDEPLOY_TASK_LAST.format(name=a.name, why=_mesh_clean(got.get("error") or "", 160)))
+    if keep_note:
+        _deploy_win_remove_record(d, keep_note=False)
+        empty_parents()
+        if os.path.lexists(d):
+            _deploy_exit(DEPLOY_TEXT_UNDEPLOY_FAILED_PATH.format(name=a.name, path=d, prog=PROG))
     try:
         lst = _mesh_cells_list()   # the key is gone: the next read drops its entry
-        if any(isinstance(c, dict) and c.get("name") == a.name and c.get("mesh_id") == mid
-               for c in lst.get("cells") or []):
+        if res["keep_key"]:
+            if iid and any(isinstance(c, dict) and c.get("instance_id") == iid for c in lst.get("cells") or []):
+                _mesh_cells_list_set(lambda l: l.update(cells=[x for x in l["cells"] if x.get("instance_id") != iid]))
+        elif any(isinstance(c, dict) and c.get("name") == a.name and c.get("mesh_id") == mid
+                 for c in lst.get("cells") or []):
             _mesh_cells_list_set(lambda l: l.update(cells=[x for x in l["cells"] if not (
                 x.get("name") == a.name and x.get("mesh_id") == mid)]))
     except (Exception, SystemExit):
         pass
-    base = cell.get("base") or _mesh_reg_base()
-    signin = (cell.get("model_access") or "host-signin") == "host-signin"
-    print(DEPLOY_TEXT_UNDEPLOYED.format(name=a.name, mesh=_deploy_shown(cell.get("mesh_name") or mid or ""),
-                                       url=f"{_scheme_for(base)}://{base}{MESH_CONSOLE_CELLS}")
-          + (DEPLOY_TEXT_UNDEPLOYED_SIGNIN if signin else ""))
-    return 0
+    return _deploy_win_undeploy_emit(
+        a, res["outcome"], a.name, mesh_name, base, mid=mid, iid=iid, had_key=res["had_key"],
+        keep_key=res["keep_key"], why_kind=res.get("why_kind"), status=res.get("status"), signin=signin)
 
 
 def cmd_cell_signin(a) -> int:
@@ -87848,6 +88881,8 @@ def main() -> int:
         _set_cfg_dir(_pick_cfg_dir(*_cfg_dirs()))   # cmd_uninstall rewrites a legacy base once it isn't a dry run
     else:
         _set_cfg_dir(_migrate_config())
+        for d in _cfg_dirs():   # the old one too: it keeps its copy of everything
+            _cfg_dir_private(d)
         _rewrite_legacy_base()
         _rename_notice()
     ap = argparse.ArgumentParser(
@@ -88328,6 +89363,7 @@ def main() -> int:
     q.set_defaults(fn=cmd_cell_deploy)
     q = cs.add_parser("undeploy", help=DEPLOY_TEXT_HELP_UNDEPLOY, description=DEPLOY_TEXT_HELP_UNDEPLOY)
     q.add_argument("name")
+    q.add_argument("--json", action="store_true")
     q.set_defaults(fn=cmd_cell_undeploy)
     q = cs.add_parser("status", help=DEPLOY_TEXT_HELP_STATUS, description=DEPLOY_TEXT_HELP_STATUS)
     q.add_argument("name")
