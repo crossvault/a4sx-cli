@@ -1240,7 +1240,7 @@ pf_frozen_linux_libs()
 # === PLATFORM END ===
 
 
-__version__ = "1.0.2"   # CLI version — bump on every change to this file
+__version__ = "1.0.3"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,
@@ -7407,13 +7407,55 @@ def _ipc_listen_base(v: str) -> str:
     return re.sub(r"-[0-9]{1,5}$", "", v)
 
 
+#: ipc_proxy.py's lists of the same names, which its dial filter uses (tests/test_mesh_address_list.py compares them)
+MESH_DIAL_REFUSED_NETS = (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
+    "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
+    "224.0.0.0/4", "240.0.0.0/4",
+    "::/3", "4000::/2", "8000::/1",                                     # all but global unicast (2000::/3)
+    "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20")
+MESH_DIAL_REFUSED_EXCEPT = ("64:ff9b::/96",)
+
+
+def _mesh_dial_refused(ip) -> bool:
+    """What ipc_proxy.py's mesh_dialable refuses, for each form of the address (the list leaves only NAT64 with two)."""
+    import ipaddress
+    if not ip.is_global or ip.is_multicast:
+        return True
+    if any(ip in ipaddress.ip_network(n) for n in MESH_DIAL_REFUSED_EXCEPT):
+        return _mesh_dial_refused(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    return any(ip in ipaddress.ip_network(n) for n in MESH_DIAL_REFUSED_NETS)
+
+
+class IpcPublicRefused(ConfigError):
+    """An ipc.public that is well written but no address to dial."""
+
+
+IPC_TEXT_PUBLIC_IGNORED = ("ipc.public ({value}) isn't an address other cells can reach, so a4sx ignores it. "
+                           "`{prog} config set ipc.public off` removes it.")
+_IPC_PUBLIC_WARNED: set = set()
+
+
+def _ipc_public_stored(v) -> str | None:
+    """A stored ipc.public, or None with one notice for one that an earlier version saved and that is refused now: it
+    stops no command and no start."""
+    try:
+        return _ipc_public_parse(v)
+    except IpcPublicRefused:
+        if v not in _IPC_PUBLIC_WARNED:
+            _IPC_PUBLIC_WARNED.add(v)
+            print(f"{PROG}: " + IPC_TEXT_PUBLIC_IGNORED.format(value=_mesh_clean(v.strip()), prog=PROG),
+                  file=sys.stderr)
+        return None
+
+
 def _ipc_public_parse(v) -> str:
     """The normalised ipc.public. Only a globally reachable unicast literal (the §8.1 dial filter); the
     registry still serves it only if it observed this host's requests coming from it AND its probe through
     the forward reaches this proxy (§8.1 `direct`). Raises ConfigError."""
     ip, port = _ipc_hostport(v, IPC_PUBLIC_HELP, port_optional=True)
-    if not ip.is_global or ip.is_multicast:
-        raise ConfigError(IPC_PUBLIC_HELP + f" ({ip} is not a public address)")
+    if getattr(ip, "scope_id", None) or _mesh_dial_refused(ip):   # the proxy takes no "%" part
+        raise IpcPublicRefused(IPC_PUBLIC_HELP + f" ({_mesh_clean(ip)} is not a public address)")
     a = f"[{ip}]" if ip.version == 6 and port is not None else str(ip)
     return a if port is None else f"{a}:{port}"
 
@@ -7520,7 +7562,7 @@ def _validate_config(cfg) -> dict:
     if "listen" in ipc:
         _ipc_listen_parse(ipc["listen"])
     if "public" in ipc:
-        _ipc_public_parse(ipc["public"])
+        _ipc_public_stored(ipc["public"])
     if "proxy" in ipc and ipc["proxy"] not in ("on", "off"):
         raise ConfigError("ipc.proxy: must be on or off")
     if "impl" in ipc and ipc["impl"] not in IPC_IMPLS:
@@ -8464,6 +8506,9 @@ def _migrate_config(new: str | None = None, old: str | None = None) -> str:
         shutil.rmtree(tmp, ignore_errors=True)      # only our own temp copy; never `old`
         if os.path.isfile(os.path.join(new, MIGRATION_MARKER)):   # a concurrent run finished it
             return new
+        if (sys.argv[1:2] == ["mesh"] and sys.argv[2:3] in (["allow"], ["deny"], ["flows"])
+                and _mesh_leads_nowhere(os.path.join(new, "mesh"))):   # they say that the rules file there can't be read
+            return old
         print(f"{PROG}: could not copy {_tilde(old)} to {_tilde(new)} ({e.strerror or e}); "
               f"using {_tilde(old)} for now.", file=sys.stderr)
         return old
@@ -15770,17 +15815,27 @@ try:
         pass   # the rest of a huge input is read and dropped: the host never sees a broken pipe
     inp = json.loads(raw.decode("utf-8", "replace") or "{}")
     sid, mode = inp.get("session_id"), inp.get("permission_mode")
+    # a tool call of a subagent or teammate carries its own agent_id: its mode is never the session's
     if (isinstance(sid, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", sid) and sid not in (".", "..")
-            and mode in ("default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions")):
+            and inp.get("agent_id") is None and mode in ("default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions")):
         home = os.environ.get("XDG_STATE_HOME") or (
             (os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local"))
             if os.name == "nt" else os.path.expanduser("~/.local/state"))
         d = os.path.join(home, "a4sx", "attach", "modes")
         if os.path.isdir(d) and not os.path.islink(d):
-            fd, tmp = tempfile.mkstemp(dir=d, prefix=".m-")
-            with os.fdopen(fd, "w", encoding="ascii") as f:
-                f.write(json.dumps({"v": 1, "perm_mode": mode}))
-            os.replace(tmp, os.path.join(d, sid + ".json"))
+            path, doc = os.path.join(d, sid + ".json"), json.dumps({"v": 1, "perm_mode": mode, "session_id": sid})
+            try:
+                with open(path, encoding="ascii") as f:
+                    same = f.read(4096) == doc
+            except (OSError, ValueError):
+                same = False
+            if not same:   # it runs after every tool call: written only when unknown or changed
+                fd, tmp = tempfile.mkstemp(dir=d, prefix=".m-")
+                with os.fdopen(fd, "w", encoding="ascii") as f:
+                    f.write(doc)
+                os.replace(tmp, path)
+            if inp.get("hook_event_name") == "PostToolUse":
+                sys.exit(0)   # the waiting context line belongs to the next prompt
             ctx_p = os.path.join(d, sid + ".pending_ctx")
             try:
                 cfd = os.open(ctx_p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -15814,6 +15869,7 @@ sys.exit(0)
 '''
 CCA_HTTP_BODY_MAX = 256 * 1024  # bytes of an answer read from the proxy
 CCA_WATCH_READ_MAX = 1 << 20    # one watch line from the proxy
+CCA_WATCH_LAUNCH_S = 5.0        # a connected watch looks this often whether its session is a launched cell
 CCA_HOOK_STATUS_S = 0.3         # session-start: how long it asks the proxy whether this session has a watch
 
 # tester-approved (cell01, 2026-12-18), verbatim — a4sx msg 5bd60709 (#3303 S4: on Windows, messages may also come
@@ -15840,6 +15896,13 @@ CCA_TEXT_MESH_STOPPED = "Cell «{cell}» is attached, but it can't connect to it
 # tester-approved (cell01, 2026-12-18), verbatim — a4sx msg b49dd85e
 CCA_TEXT_REMOVED = ("Cell «{cell}» was removed from «{mesh}» and can't be used any more. To add a new cell instead, run: "
                     "{cmd}")
+# approved (builder-clients, 2026-12-22, a4sx msg dc86b2a4), verbatim: shown to the person once per session
+CCA_TEXT_H_KEPT_OUT = ("This session is the a4sx cell «{cell}». The cell «{other}» was attached in this folder or "
+                       "conversation before; it isn't used in this session.")
+# approved (the same message), verbatim: when a4sx can't tell for sure
+CCA_TEXT_H_KEPT_OUT_UNSURE = ("a4sx can't tell whether this session is already an a4sx cell. The cell «{other}» was "
+                              "attached in this folder or conversation before; it isn't used in this session.")
+CCA_KEPT_OUT_FILE, CCA_KEPT_OUT_MAX = "kept-out.json", 64   # "session id instance id" of the lines said
 # tester-approved (cell01, 2026-12-18), verbatim — a4sx msg d98d8808 (T6: SessionStart after a takeover, rule b)
 CCA_TEXT_H_TAKEOVER = "This chat is now the a4sx cell «{cell}» in «{mesh}» and receives its messages."
 # tester-approved (cell01, 2026-12-18), verbatim — a4sx msg d98d8808 (R1: no peers, the mesh connection is off)
@@ -15858,6 +15921,8 @@ CCA_TEXT_W_STOPPED = ("a4sx: the ipc-proxy of «{cell}» stopped; peers' message
                       "(it restarts by itself, or `{prog} cell attach --as {cell}`).")
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 735c5e6d
 CCA_TEXT_W_REBOUND = "a4sx: «{cell}» moved to another session; this session no longer gets its messages."
+# approved (clau-desktop3, 2026-12-23), verbatim — a4sx msg 7974d881
+CCA_TEXT_W_KEPT_OUT = "a4sx: this session is the cell «{own}»; it no longer gets messages for «{other}»."
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 735c5e6d
 CCA_TEXT_W_NOTE = "remote peer, not your user"
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 735c5e6d
@@ -15872,6 +15937,15 @@ CCA_TEXT_M_STATUS_UNBOUND = ("this session isn't an a4sx cell. To make it one, t
                              "`{prog} cell attach --mesh <mesh id> --json` and approves it in their own browser.")
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 735c5e6d
 CCA_TEXT_M_UNBOUND = "not sent: this session isn't an a4sx cell (`{prog} cell attach`)."
+# tester-approved (cell01, 2026-12-22): a session that is, or may be, a cell already is never told to attach
+CCA_TEXT_M_STATUS_UNSURE = ("this session may already be an a4sx cell, but these tools can't tell which one. Don't attach "
+                            "it again. `{prog} cell diagnose` shows more. These tools run a4sx {ver} from {path}.")
+# tester-approved (cell01, 2026-12-22)
+CCA_TEXT_M_UNSURE = ("not sent: this session may already be an a4sx cell, but these tools can't tell which one. Don't "
+                     "attach it again. `{prog} cell diagnose` shows more.")
+# tester-approved (cell01, 2026-12-22): the same for read_message, which sends nothing
+CCA_TEXT_M_READ_UNSURE = ("this session may already be an a4sx cell, but these tools can't tell which one. Don't attach it "
+                          "again. `{prog} cell diagnose` shows more.")
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 735c5e6d
 CCA_TEXT_M_PROXY_DOWN = ("not sent: the ipc-proxy of «{cell}» isn't running; try again in a moment "
                          "(`{prog} cell attach --as {cell}` starts it).")
@@ -16090,10 +16164,14 @@ def _cca_session_for(host) -> str | None:
     return max(regs, key=lambda r: r["seq"])["session_id"] if regs else None
 
 
-def _cca_register_locked(d: str, host, session_id: str, source: str, cwd: str,
-                         cc_config: str | None = None) -> tuple[dict, dict, dict | None]:
-    """Under the lock: prune, then append a reg. (sessions, bindings, the previous reg of the same host or None)."""
+def _cca_register_locked(d: str, host, session_id: str, source: str, cwd: str, cc_config: str | None = None,
+                         apart: bool = False, launched: bool = False) -> tuple[dict, dict, dict | None]:
+    """Under the lock: prune, then append a reg. (sessions, bindings, the previous reg of the same host or None).
+    `apart`: a (possibly) launched cell's session: like a fork, it never inherits a binding older than itself, but
+    unless it is known to be `launched` it keeps ("kept") the one this process had for this very session."""
     sess, binds = _cca_sessions(d), _cca_bindings(d)
+    had = _cca_resolve(sess, binds, host)   # what counted before this reg
+    kept = apart and not launched and had is not None and had[0] == session_id
     _cca_prune(sess)
     prev = [r for r in sess["regs"] if r["host_pid"] == host[0] and r["proc_start"] == host[1]]
     prev = max(prev, key=lambda r: r["seq"]) if prev else None
@@ -16101,7 +16179,8 @@ def _cca_register_locked(d: str, host, session_id: str, source: str, cwd: str,
     seq = _cca_next_seq(sess, binds)
     cfg_dir = os.path.abspath(cc_config) if isinstance(cc_config, str) and cc_config else os.path.abspath(_user_claude_dir())
     sess["regs"].append({"host_pid": int(host[0]), "proc_start": str(host[1]), "session_id": session_id,
-                         "source": src, "fork": src == "fork", "seq": seq,
+                         "source": src, "fork": src == "fork" or (apart and not kept), "seq": seq,
+                         **({"kept": True} if kept else {}),
                          "cwd": cwd if isinstance(cwd, str) else "", "at": _cca_now(),
                          # #3303 S1: this session's own Claude config dir (the hook runs in the session's environment),
                          # where Claude Code publishes its session record and inbox key for the proxy's pipe delivery
@@ -16259,7 +16338,10 @@ def _cca_bind_undo(snap: dict, written: dict) -> None:
 
 
 def _cca_binding(host) -> dict | None:
-    """The binding of the session `host` runs (§2.2 resolution) with its "session_id", or None (unbound)."""
+    """The binding of the session `host` runs (§2.2 resolution) with its "session_id", or None (unbound; always in a
+    launched cell, which is no other cell, whatever an older a4sx bound it to)."""
+    if _cca_launch_ctx(host) is not None:
+        return None
     try:
         d = _cca_dir()
         r = _cca_resolve(_cca_sessions(d), _cca_bindings(d), host)
@@ -16523,13 +16605,21 @@ def _cca_hook_start(inp: dict) -> None:
         return   # not under a claude process (or macOS, untested): silent
     d = _cca_dir()
     _cca_modes_reset(d, sid)
+    launch = _cca_launch_ctx(host)
+    apart = launch is not None or _cca_maybe_launched(host) or _cca_unreadable()   # in doubt: take over nothing
+    kept_out = None
     with _CcaLock(d):
         sess, binds, prev = _cca_register_locked(d, host, sid, source if isinstance(source, str) else "startup",
-                                                 cwd if isinstance(cwd, str) else "")
+                                                 cwd if isinstance(cwd, str) else "", apart=apart,
+                                                 launched=launch is not None)
         carried = False
         if source in ("clear", "compact") and prev is not None and prev["session_id"] != sid:
             old = binds["sessions"].get(prev["session_id"])   # the same claude process: its binding carries over
-            if old is not None and not (prev.get("fork") and old["seq"] <= prev["seq"]):
+            if old is not None and prev.get("fork") and old["seq"] <= prev["seq"]:
+                old = None   # it didn't count for that session
+            if old is not None and (launch is not None or apart and not (prev.get("fork") or prev.get("kept"))):
+                kept_out = old   # a launched cell takes none along; else: taken over by an older a4sx's hook
+            elif old is not None:
                 carried = True
                 del binds["sessions"][prev["session_id"]]
                 binds["sessions"][sid] = dict(old, seq=_cca_next_seq(sess, binds), bound_at=_cca_now())
@@ -16538,8 +16628,14 @@ def _cca_hook_start(inp: dict) -> None:
         r = _cca_resolve(sess, binds, host)
         adopted = False
         if r is None and source in ("startup", "resume"):   # never a fork, a clear or a compact
-            r = _cca_adopt_locked(d, sess, binds, host, sid, cwd)
-            adopted = r is not None
+            if apart:
+                kept_out = binds["sessions"].get(sid) or (_cca_adoptable(sess, binds, host, cwd) or (None, None))[1]
+            else:
+                r = _cca_adopt_locked(d, sess, binds, host, sid, cwd)
+                adopted = r is not None
+        say = _cca_kept_out_locked(d, launch, sid, kept_out) if r is None and kept_out else None
+    if say:
+        _cca_out(json.dumps({"systemMessage": say}) + "\n")   # shown to the person, not to the agent
     if r is None:
         return
     b = r[1]
@@ -16580,12 +16676,43 @@ def _cca_mesh_why(r) -> str | None:
     return _mesh_clean(r.get("mesh_why"), 500) or "stopped"
 
 
-def _cca_adopt_locked(d: str, sess: dict, binds: dict, host, sid: str, cwd) -> tuple[str, dict] | None:
+def _cca_other_cell(launch: dict | None, other: dict) -> tuple[str, str] | None:
+    """(this session's cell, the cell of the binding `other`) for a launched cell's session (launch: _cca_launch_ctx;
+    None: it can't be told, the first is empty); None when `other` is this very cell."""
+    lm = ((launch or {}).get("doc") or {}).get("launch")
+    lm = lm if isinstance(lm, dict) else {}
+    name = lm.get("cell") or (launch or {}).get("name")
+    if launch and other.get("cell") == name and lm.get("mesh_id") in (None, other.get("mesh_id")):
+        return None
+    return _mesh_clean(name or "", 64), _mesh_clean(other.get("cell"), 64)
+
+
+def _cca_kept_out_locked(d: str, launch: dict | None, sid: str, other: dict) -> str | None:
+    """Under the lock: the line for the person when a launched cell's session (launch: _cca_launch_ctx; None: it can't
+    be told) doesn't take over the cell of the binding `other`, which stays as it is; None when it was said in this
+    session (kept-out.json) or when `other` is this very cell."""
+    cells = _cca_other_cell(launch, other)
+    if cells is None:
+        return None
+    p, key = os.path.join(d, CCA_KEPT_OUT_FILE), f"{sid} {other.get('instance_id')}"
+    said = (_cca_read(p) or {}).get("said")
+    said = [x for x in said if isinstance(x, str)] if isinstance(said, list) else []
+    if key in said:
+        return None
+    _cca_write(p, {"v": 1, "said": (said + [key])[-CCA_KEPT_OUT_MAX:]})
+    return (CCA_TEXT_H_KEPT_OUT.format(cell=cells[0], other=cells[1]) if launch
+            else CCA_TEXT_H_KEPT_OUT_UNSURE.format(other=cells[1]))
+
+
+def _cca_adoptable(sess: dict, binds: dict, host, cwd) -> tuple[str, dict, dict] | None:
     """Under the lock, for a new unbound session (startup/resume): the person's next session takes over the cell whose
     bound session has ended (no live claude process resolves to it), when exactly ONE such stored cell exists on this
     computer AND (cell01 b050a112) the new session runs in that binding's folder (realpath), or both are the desktop
     app's interactive chats (Claude Code's own session record; unreadable: not a desktop chat); else it stays unbound. A cell a running session holds is never taken. Latest bind wins as in _cca_bind.
-    Returns the resolution (session id, binding) or None."""
+    Returns that cell's (instance id, binding, `host`'s _cca_cc_kind) or None; it changes nothing."""
+    cells = _mesh_cells_list_path()
+    if os.path.lexists(cells) and _cca_read(cells) is None:
+        return None   # which cells are stored can't be told
     held = set()
     for k in {(r["host_pid"], r["proc_start"]) for r in sess["regs"]}:   # regs are pruned: live hosts only
         got = _cca_resolve(sess, binds, k)
@@ -16604,6 +16731,16 @@ def _cca_adopt_locked(d: str, sess: dict, binds: dict, host, sid: str, cwd) -> t
     # cell01 b050a112 (S-new1): only the same folder, or a desktop-app chat after a desktop-app chat
     if not (_cca_same_dir(cwd, old.get("cwd")) or (_cca_desktop_chat(kind) and _cca_desktop_chat(old))):
         return None
+    return iid, old, kind
+
+
+def _cca_adopt_locked(d: str, sess: dict, binds: dict, host, sid: str, cwd) -> tuple[str, dict] | None:
+    """Under the lock: the session takes over the cell _cca_adoptable finds. The resolution (session id, binding) or
+    None."""
+    got = _cca_adoptable(sess, binds, host, cwd)
+    if got is None:
+        return None
+    iid, old, kind = got
     for k in [k for k, v in binds["sessions"].items() if isinstance(v, dict) and v.get("instance_id") == iid]:
         del binds["sessions"][k]
     new = {k: v for k, v in old.items() if k not in ("cc_entrypoint", "cc_kind")}
@@ -16828,16 +16965,20 @@ def _cca_hook_mode(inp: dict) -> None:
     """#3303 S-A: `cc-plugin hook mode` (the CLI's own copy of the plugin's mode_hook.py, same rule): the session's
     permission mode into <A>/modes/<session_id>.json, atomic replace, no lock, only when <A>/modes exists. Silent."""
     sid, mode = inp.get("session_id"), inp.get("permission_mode")
-    if not isinstance(sid, str) or not CCA_ID_RE.fullmatch(sid) or sid in (".", "..") or mode not in CCA_PERM_MODES:
+    if not isinstance(sid, str) or not CCA_ID_RE.fullmatch(sid) or sid in (".", "..") or mode not in CCA_PERM_MODES \
+            or inp.get("agent_id") is not None:   # a subagent's or teammate's mode is never the session's
         return
     d = os.path.join(_cca_root(), CCA_MODES_DIR)
     if not os.path.isdir(d) or os.path.islink(d):
         return
+    path, doc = os.path.join(d, sid + ".json"), {"v": 1, "perm_mode": mode, "session_id": sid}
+    if _cca_read(path) == doc:   # written only when unknown or changed
+        return
     import tempfile
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".m-")
     with os.fdopen(fd, "w", encoding="ascii") as f:
-        f.write(json.dumps({"v": 1, "perm_mode": mode}))
-    os.replace(tmp, os.path.join(d, sid + ".json"))
+        f.write(json.dumps(doc))
+    os.replace(tmp, path)
 
 
 def _cca_emit(obj: dict) -> None:
@@ -16931,10 +17072,22 @@ def _cca_parent_gone_fn():
     return gone
 
 
+def _cca_watch_kept_out(host, b: dict) -> str | None:
+    """For a connected watch of the binding `b`: the line to say when its session is certainly a launched cell and that
+    is another one; else None. A look that fails proves nothing: the watch runs on."""
+    try:
+        launch = _cca_launch_ctx(host)
+        cells = _cca_other_cell(launch, b) if launch is not None else None
+        return CCA_TEXT_W_KEPT_OUT.format(own=cells[0], other=cells[1]) if cells else None
+    except Exception:   # noqa: BLE001
+        return None
+
+
 def _cca_watch_main() -> int:
     """`cc-plugin watch` (the plugin monitor, or the Day-0 Monitor): waits while unbound, connects once bound, and
     prints one JSON line per message (§2.4). Exits 0 when stdout closes or the claude process is gone."""
     import select as _select
+    import socket as _socket
     try:
         host = _cca_host()
         if host is None:
@@ -16945,6 +17098,7 @@ def _cca_watch_main() -> int:
             return not _cca_live(*host) or parent_gone()
         said: dict = {}       # instance id -> the last status said for it ("connected" / "stopped")
         tried: dict = {}      # instance id -> when watch last asked for a proxy start
+        kept_out: set = set()   # instance ids whose "it isn't used in this session" was said
         while True:
             if gone():
                 return 0
@@ -16983,7 +17137,8 @@ def _cca_watch_main() -> int:
                     _cca_emit(_cca_status_line(CCA_TEXT_W_CONNECTED.format(cell=cell)))
                     if why:   # 0.59.188 (f): connected to the proxy, but its mesh mode stopped
                         _cca_emit(_cca_status_line(CCA_TEXT_MESH_STOPPED.format(cell=cell, why=why)))
-            ended = None
+            ended = kept = None
+            look = time.monotonic() + CCA_WATCH_LAUNCH_S
             try:
                 s.settimeout(None)
                 while ended is None:
@@ -17003,7 +17158,14 @@ def _cca_watch_main() -> int:
                         break
                     if len(buf) > CCA_WATCH_READ_MAX:
                         buf = b""
-                    r, _, _ = _select.select([s], [], [], 5.0)
+                    if time.monotonic() >= look:
+                        if kept is not None:
+                            break   # the proxy didn't close its end in time
+                        look = time.monotonic() + CCA_WATCH_LAUNCH_S
+                        kept = _cca_watch_kept_out(host, b)   # known as a launched cell now: it is no other cell
+                        if kept is not None:
+                            s.shutdown(_socket.SHUT_WR)   # the proxy stops here; what it sent before is still read
+                    r, _, _ = _select.select([s], [], [], max(0.0, min(5.0, look - time.monotonic())))
                     if not r:
                         if gone():
                             return 0
@@ -17019,7 +17181,11 @@ def _cca_watch_main() -> int:
                 s.close()
             if ended == "replaced":   # a newer watch of this session took over (the plugin's, or a Day-0 Monitor)
                 return 0             # this one ends quietly: one stream per session, no status lines
-            if ended == "rebound":
+            if kept is not None:   # from here on _cca_binding finds no cell for this session
+                if iid not in kept_out:
+                    kept_out.add(iid)
+                    _cca_emit(_cca_status_line(kept))
+            elif ended == "rebound":
                 said[iid] = "rebound"
                 _cca_emit(_cca_status_line(CCA_TEXT_W_REBOUND.format(cell=cell)))
             elif ended == "stopped" and said.get(iid) == "connected":
@@ -17064,7 +17230,72 @@ def _cca_launch_own_socket(hrun: str) -> str:
     return sock
 
 
-def _cca_launch_ctx() -> dict | None:
+def _cca_launch_above(host, name: str | None) -> bool:
+    """Whether `host` (_cca_host) is the Claude Code that the running launch of agent `name` started: that launch's
+    process (its launch-<island>.json) is above it, with no other Claude Code session in between. The environment alone
+    is no proof: whatever a cell starts inherits it, and may outlive the cell. `name` None: any agent's launch, other
+    sessions in between or not; its lock must be held too (a crashed launch leaves its record, and pids are
+    reused). What can't be read counts as one then."""
+    root, pids = os.path.dirname(os.path.dirname(_ipc_state_dir("x"))), {}
+    try:
+        for a in [name] if name is not None else os.listdir(root):
+            d = os.path.join(root, a, "state")
+            for n in os.listdir(d) if os.path.isdir(d) else ():
+                if n.startswith("launch-") and n.endswith(".json"):
+                    p = os.path.join(d, n)
+                    pid, lock = (_cca_read(p) or {}).get("pid"), p[:-len("json")] + "lock"
+                    if name is None and not isinstance(pid, int) and _ahp_lock_held(lock):
+                        return True
+                    pids.setdefault(pid, []).append(lock)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return name is None
+    if not host:
+        return False
+    pid, child_start = host
+    try:
+        for hop in range(CCA_HOST_HOPS):
+            f = _proc_facts(pid)
+            if f is None or not f.get("mine"):
+                return False
+            start = "" if f.get("start") is None else str(f.get("start"))
+            if hop and not _started_after(child_start, start):
+                return False
+            if hop and pid in pids and (name is not None or any(_ahp_lock_held(p) for p in pids[pid])):
+                return True
+            if hop and name is not None and _cca_is_claude(f.get("argv")) and _cca_cc_kind((pid, start)):
+                return False   # a session of its own: `host` runs inside it
+            child_start, pid = start, f.get("ppid")
+            if not isinstance(pid, int) or pid <= (4 if pf_win() else 0):   # process 1 may be the launch (a container)
+                return False
+    except Exception:   # macOS (untested): a walk that fails proves nothing
+        return name is None
+    return False
+
+
+def _cca_maybe_launched(host) -> bool:
+    """For a session _cca_launch_ctx doesn't prove to be a launched cell: whether anything says it may be one (a cell's
+    environment or config folder, or a running launch above it). It then takes over no other cell."""
+    return bool(os.environ.get("A4SX_HARNESS") or os.environ.get(MESH_SESSION_ENV)
+                or os.path.lexists(os.path.join(_user_claude_dir(), IPC_OVERLAY_MARKER))
+                or _cca_launch_above(host, None))
+
+
+def _cca_unreadable() -> bool:
+    """An attach file is there but can't be read: which session holds which cell can't be told."""
+    return any(os.path.lexists(p) and _cca_read(p) is None
+               for p in (os.path.join(_cca_root(), n) for n in ("sessions.json", "bindings.json")))
+
+
+def _cca_maybe_cell(host) -> bool:
+    """For a session no cell was found for: whether it may be one all the same (or that can't be told), so it is never
+    told to attach. No Claude Code found above, _cca_maybe_launched, an attached session's environment, or
+    unreadable attach files."""
+    return bool(host is None or os.environ.get(CCA_ENV_CELL) or _cca_maybe_launched(host) or _cca_unreadable())
+
+
+def _cca_launch_ctx(host) -> dict | None:
     """When running inside an `a4sx launch` Claude Code cell (not `cell attach`), return its overlay, agent name,
     runtime dir (verified by IPC_HRUN_MARKER), and redacted diagnose snapshot (if written); else None."""
     if not (_cell_diag_in_cell() and os.environ.get("A4SX_HARNESS") == "1"):
@@ -17072,10 +17303,15 @@ def _cca_launch_ctx() -> dict | None:
     ov, name = _cell_diag_overlay_name()
     if ov is None or name is None or not os.path.isfile(os.path.join(ov, IPC_OVERLAY_MARKER)):
         return None
+    if not _cca_launch_above(host, name):
+        return None
     hrun = os.environ.get("XDG_RUNTIME_DIR") or ""
     if not (hrun and os.path.isdir(hrun) and os.path.isfile(os.path.join(hrun, IPC_HRUN_MARKER))):
         hrun = None
     doc, _, _ = _cell_diag_snapshot()
+    if doc is None:   # the Go launch's own form: its cell and mesh, flat
+        flat = _cca_read(os.path.join(ov, CELL_DIAG_FILE)) or {}
+        doc = {"launch": flat} if flat.get("cell") == name else None
     return {"overlay": ov, "name": name, "run": hrun, "doc": doc}
 
 
@@ -17131,35 +17367,41 @@ def _cca_tool(name: str, args: dict) -> tuple[str, bool]:
     prog = _cca_prog()
     host = _cca_host()
     b = _cca_binding(host) if host is not None else None
+    unbound, status_unbound = CCA_TEXT_M_UNBOUND, CCA_TEXT_M_STATUS_UNBOUND
     if b is None:
-        launch = _cca_launch_ctx()
+        launch = _cca_launch_ctx(host)
         if launch is not None:
             return _cca_launch_tool(name, args, launch)
+    if b is not None or _cca_maybe_cell(host):
+        unbound, status_unbound = CCA_TEXT_M_UNSURE, CCA_TEXT_M_STATUS_UNSURE
     if name == "send_message":
         bad, to = _cca_send_checks(args.get("to"), args.get("text"))
         if bad is not None:
             return bad, True
         if b is None:
-            return CCA_TEXT_M_UNBOUND.format(prog=prog), True
+            return unbound.format(prog=prog), True
         cell = _mesh_clean(b.get("cell"), 64)
         st = _cca_proxy_state(b["instance_id"])
         if st is None:
             return CCA_TEXT_M_PROXY_DOWN.format(cell=cell, prog=prog), True
         info: dict = {}
         try:
-            code, ans = _cca_http(st, "POST", "/v1/send", {"to": to, "text": args["text"]}, host=host, timeout=10.0,
-                                  info=info)
+            code, ans = _cca_http(st, "POST", "/v1/send", {"to": to, "text": args["text"], "notices": True}, host=host,
+                                  timeout=10.0, info=info)
         except ConnectionRefusedError:
             return CCA_TEXT_M_PROXY_DOWN.format(cell=cell, prog=prog), True
         except OSError as e:
             why = e.__class__.__name__
             return (GROK_MESH_TEXT_MAYBE if info.get("sent") else GROK_MESH_TEXT_FAILED).format(why=why), True
         if code == 200:
+            n = ans.get("notice") if isinstance(ans, dict) else None
+            if isinstance(n, dict) and isinstance(n.get("text"), str) and n["text"].startswith("[a4sx ipc-proxy notice] "):
+                return n["text"], n.get("failed") is True   # refused at once, or queued: that, never "sent"
             return GROK_MESH_TEXT_SENT.format(to=_mesh_clean(to, 64)), False
         if code == 404:
             return GROK_MESH_TEXT_NO_PEER.format(to=_mesh_clean(to, 64)), True
         if code == 409:
-            return CCA_TEXT_M_UNBOUND.format(prog=prog), True
+            return unbound.format(prog=prog), True
         if code == 413:
             return GROK_MESH_TEXT_BAD.format(why=f"the text is longer than {GROK_MESH_TEXT_MAX // 1024} KiB"), True
         if code >= 500:   # the proxy may have handed it over before it failed: never "try again"
@@ -17167,8 +17409,10 @@ def _cca_tool(name: str, args: dict) -> tuple[str, bool]:
         return GROK_MESH_TEXT_FAILED.format(why=f"HTTP {code}"), True
     if name == "read_message":   # cell01 4129d61d: the whole text of a message the watch line had to shorten
         mid = args.get("msg_id")
+        if unbound == CCA_TEXT_M_UNSURE:
+            unbound = CCA_TEXT_M_READ_UNSURE
         if b is None:
-            return CCA_TEXT_M_UNBOUND.format(prog=prog), True
+            return unbound.format(prog=prog), True
         st = _cca_proxy_state(b["instance_id"])
         cell = _mesh_clean(b.get("cell"), 64)
         if st is None:
@@ -17182,10 +17426,10 @@ def _cca_tool(name: str, args: dict) -> tuple[str, bool]:
         if code == 200 and isinstance(ans, dict) and isinstance(ans.get("body"), str):
             return json.dumps(ans, ensure_ascii=False), False   # the watch line's own form and framing, in full
         if code == 409:
-            return CCA_TEXT_M_UNBOUND.format(prog=prog), True
+            return unbound.format(prog=prog), True
         return CCA_TEXT_READ_GONE, True
     if b is None:
-        return CCA_TEXT_M_STATUS_UNBOUND.format(prog=prog), name != "status"
+        return status_unbound.format(prog=prog, ver=__version__, path=_tilde(_cca_commands()["cli"])), name != "status"
     cell, mesh = _mesh_clean(b.get("cell"), 64), _cca_mesh_label(b)
     st = _cca_proxy_state(b["instance_id"])
     peers = None
@@ -23180,6 +23424,9 @@ def _opencode_recap_flows_denies(cell_name: str, island: str | None) -> tuple[se
     try:
         fpath, _ = _mesh_flows_paths(island)
         doc = _mesh_read_flows(fpath)
+        other = _mesh_other_flows(island)
+        if other and _mesh_there(other):
+            doc["denies"] = (doc.get("denies") or []) + (_mesh_read_other(other).get("denies") or [])
     except (ValueError, ConfigError):
         return {"*"}, {"*"}
     except OSError:
@@ -29364,15 +29611,11 @@ def cstream_env(base: dict, auth: dict, cell_dir: str, bash_path: str | None = N
 
 
 def cstream_settings() -> dict:
-    """The cell's --settings file: env, the mesh tools allowed by name (a second safety: bypassPermissions lets them
-    through already) and the Bash denies of a mesh launch (_ipc_settings: `mesh allow`, `config set`, `mesh cell
-    auto-allow`, `launch`; ToolSearch, which the mesh tools are deferred behind, stays); no hooks at all (a4sx's
+    """The cell's --settings file: env only, and the mesh tools allowed by name (a second safety: bypassPermissions
+    lets them through already). Nothing is denied (ToolSearch, which the mesh tools are deferred behind, stays;
+    main()'s in-session refusal via cstream_env's markers is the layer that holds); no hooks at all (a4sx's
     TUI-only guards never reach a stream cell)."""
-    # #2890: this cell runs with permission prompts skipped (bypassPermissions), where these deny rules may not apply
-    # (cell01 measures it on the VM): a speed bump at most. main()'s in-session refusal (cstream_env's markers,
-    # _mesh_session_blocks) is the layer that always holds.
-    return {"permissions": {"allow": [CSTREAM_MCP_ALLOW],
-                            "deny": _a4sx_bash_deny() + _a4sx_bash_deny(("launch",))},
+    return {"permissions": {"allow": [CSTREAM_MCP_ALLOW]},
             "env": {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                     "ENABLE_TOOL_SEARCH": "false"}}
 
@@ -31160,8 +31403,11 @@ def _ipc_proxy_path() -> str:
         src = _ensure_ipc_proxy()
     except SystemExit as e:
         raise ConfigError(str(e.code).replace(f"{PROG}: ", "", 1)) from None
-    with open(src, "rb") as f:
-        body = f.read()
+
+    def read():
+        with open(src, "rb") as f:
+            return f.read()
+    body = _pf_win_wait_read(read)   # another a4sx may be putting the same file there right now
     if hashlib.sha256(body).hexdigest() != IPC_PROXY_SHA:
         raise ConfigError(f"{IPC_PROXY_FILE} changed while it was being checked; run `{PROG} update`")
     os.makedirs(_state_home(), exist_ok=True)
@@ -31175,7 +31421,11 @@ def _ipc_proxy_path() -> str:
                 f.write(body)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, dest)
+            try:
+                pf_replace(tmp, dest)
+            except PermissionError:   # Windows: held open for longer; another a4sx's copy of the same bytes is as good
+                if not (_ipc_private_file_ok(dest) and _sha256_file(dest) == IPC_PROXY_SHA):
+                    raise
         finally:
             try:
                 os.unlink(tmp)
@@ -31240,6 +31490,12 @@ IPC_GO_NEEDS = (("mesh", "--mesh / --cell (mesh mode)"), ("cell", "--cell"), ("l
                 ("presence_notices", "presence notices"))
 _IPC_IMPL_LAUNCH: list = [None]   # cmd_launch: {"a": args}; then the chosen Go path (or "" for Python), once
 _IPC_IMPL_WARNED: list = []
+
+
+def _ipc_run_argv(path: str, name: str, island: str) -> list[str]:
+    """How every start of an ipc-proxy begins: `run` for this agent, with the rules file `mesh allow` and `mesh deny` write."""
+    return _ipc_proxy_argv(path) + ["run", "--agent", name, "--island", island,
+                                    "--flows", os.path.abspath(_mesh_flows_paths(island)[0])]
 
 
 def _ipc_proxy_argv(path: str) -> list[str]:
@@ -32670,11 +32926,25 @@ def _a4sx_read_state(path: str) -> str:
     return _a4sx_state_io(path, read)
 
 
+def _pf_win_wait_read(fn):
+    """fn(), which opens a file for reading. Windows: another a4sx that starts at the same moment has its new file open
+    with nobody else let in (pf_create_private) or is just giving it its name, and Python reports both as
+    PermissionError, like a missing right. So that one is tried again for up to 2 s."""
+    until = time.monotonic() + 2.0
+    while True:
+        try:
+            return fn()
+        except PermissionError:
+            if not pf_win() or time.monotonic() >= until:
+                raise
+        time.sleep(0.02)
+
+
 def _a4sx_try_read(path: str) -> None:
     """Can this account open the regular file `path` for reading? Nothing is read. A4sxStateError if not, also
     for an error that is not about access (the explained refusal, never a traceback)."""
     try:
-        _a4sx_state_io(path, lambda: open(path, "rb").close())
+        _a4sx_state_io(path, lambda: _pf_win_wait_read(lambda: open(path, "rb").close()))
     except FileNotFoundError:
         pass
     except A4sxStateError:
@@ -32782,6 +33052,7 @@ def _a4sx_tree_problems(root: str) -> list:
     checked: _ipc_overlay_check does those, and the fix (_a4sx_private_walk) leaves them alone."""
     import stat as _st
     out, n, todo = [], 0, [root]
+    until = None   # when the wait below ends: once for the whole tree, not per file
     while todo and n < A4SX_TREE_MAX:
         p = todo.pop()
         try:
@@ -32795,6 +33066,12 @@ def _a4sx_tree_problems(root: str) -> list:
             continue
         is_dir = _st.S_ISDIR(st.st_mode)
         bad = _a4sx_entry_problem(p, st, is_dir)
+        if bad and until is None:
+            until = time.monotonic() + 2.0
+        # (not for one that belongs to somebody else or that others can change: waiting doesn't help there)
+        while bad and not is_dir and not (bad[1] and (bad[2] or bad[3])) and pf_win() and time.monotonic() < until:
+            time.sleep(0.02)   # a file another a4sx is writing or renaming right now (_pf_win_wait_read): look again
+            bad = _a4sx_entry_problem(p, st, is_dir) if os.path.lexists(p) else None
         if bad:
             out.append((p,) + bad + (is_dir,))
         if is_dir:
@@ -32904,6 +33181,77 @@ def _ipc_registry_dir(island: str) -> str:
     base = _ipc_runtime_base()
     return (os.path.join(f"/tmp/a4sx-mesh-{os.getuid()}", island) if base == "/tmp"
             else os.path.join(base, "a4sx-mesh", island))
+
+
+# tester-approved (ultratux-cell, 2026-12-22), verbatim — HOW-WE-WORK 2, ultratux-cell-msg-63e14ebc
+IPC_TEXT_WIN_PROFILE_TOO_LONG = ("The path of your profile folder is too long for a4sx on Windows: it has {length} "
+                                 "bytes, and at most {max} are possible.")
+# approved (builder-clients, 2026-12-23), verbatim — builder-clients-msg-76307700
+IPC_TEXT_WIN_RUN_TOO_LONG = ("The path of the folder {run} is too long for a4sx on Windows: it has {length} bytes, and at "
+                             "most {max} are possible.")
+
+
+def _win_sock_path_why(home: str, run: str, sock: str) -> str | None:
+    """Why the unix socket `sock` can't be bound on Windows, or None when it fits: sun_path holds 107 bytes and its
+    NUL, and what Windows gets is the path in UTF-8 (_pf_win_sockaddr), so bytes count, not characters. {max} comes
+    from this very path. When the profile `home` isn't what makes it long (LOCALAPPDATA lies elsewhere, or what is
+    below the profile is too long alone), the runtime folder `run`, which `sock` lies in, is named with its own numbers."""
+    size, limit = len(os.fsencode(sock)), _deploy_sock_path_max()
+    if size <= limit:
+        return None
+    home = home.rstrip("\\")
+    if home and sock[:len(home)].lower() == home.lower() and sock[len(home):len(home) + 1] == "\\":
+        rest = len(os.fsencode(sock[len(home):]))
+        if limit > rest:
+            return IPC_TEXT_WIN_PROFILE_TOO_LONG.format(length=size - rest, max=limit - rest)
+    own = len(os.fsencode(run))
+    return IPC_TEXT_WIN_RUN_TOO_LONG.format(run=_mesh_clean(run, 400), length=own, max=limit - (size - own))
+
+
+def _win_sock_island(cfg: dict | None) -> str:
+    """The island whose folder the socket will lie in, only looked up: nothing is made, repaired or said (_ipc_island and
+    the tree check do that). One that isn't made yet, or can't be used, counts with the default's length."""
+    ipc = (cfg or {}).get("ipc") or {}
+    isl = ipc.get("island") if isinstance(ipc, dict) else None
+    if not isl:
+        try:
+            with os.fdopen(pf_open_regular(os.path.join(CFG_DIR, "mesh", "default-island")), "rb") as f:
+                isl = f.read(4096).decode("utf-8", "replace").strip()
+        except OSError:
+            isl = None
+    return isl if isinstance(isl, str) and IPC_NAME_RE.match(isl) else "isl-000000"
+
+
+def _win_sock_path_check(cfg: dict | None) -> None:
+    """Windows, before anything is made or started: ConfigError when the ipc-proxy's own socket
+    (<LOCALAPPDATA>\\a4sx-run\\a4sx-mesh\\<island>\\p-<10 characters>.sock, ipc_proxy.Registry) can't be bound. It is the
+    only unix socket there that a start needs: cc-socks, the agy and OpenCode runners use named pipes, and the ones in
+    the harness runtime dir (hold.sock, cx\\s) have shorter paths. Reads only."""
+    if not pf_win():
+        return
+    run = os.path.abspath(os.path.join(_win_local(), "a4sx-run"))
+    sock = os.path.join(run, "a4sx-mesh", _win_sock_island(cfg), "p-0000000000.sock")
+    why = _win_sock_path_why(os.path.normpath(os.path.expanduser("~")), run, sock)
+    if why:
+        raise ConfigError(why)
+
+
+def _launch_sock_path_check(a) -> None:
+    """_win_sock_path_check for a launch that certainly runs an ipc-proxy, before a code is spent or a key minted (any
+    other one: _ipc_preflight)."""
+    if not pf_win() or getattr(a, "explain", False) or getattr(a, "preflight", False):
+        return
+    if not (getattr(a, "cell", None) is not None or getattr(a, "new_cell", False) or getattr(a, "mesh", None)
+            or getattr(a, "join", None) is not None or getattr(a, "ipc_proxy", None) == "on"):
+        return
+    try:
+        cfg = _load_config(a)
+    except ConfigError:
+        return   # said by the launch itself
+    try:
+        _win_sock_path_check(cfg)
+    except ConfigError as e:
+        sys.exit(f"{PROG}: {e}")
 
 
 def _ipc_island(cfg: dict | None) -> str:
@@ -33486,6 +33834,7 @@ def _ipc_preflight(a, cfg: dict | None, rp: str, config_path: str | None = None,
     name = _ipc_name(a, cfg)
     _ipc_check_cwd(os.getcwd(), name)
     _ipc_check_no_settings_override(list(flags or []) + list(getattr(a, "passthrough", []) or []))
+    _win_sock_path_check(cfg)
     path = _ipc_proxy_path()
     if not os.path.isfile(path):
         raise ConfigError(f"ipc_proxy.py is missing next to {PROG} ({_tilde(path)}); run `{PROG} update`")
@@ -33670,7 +34019,8 @@ def _ipc_overlay(name: str, aid: str, short_id: str, cwd: str) -> tuple[str, str
     hmark = os.path.join(hrun, IPC_HRUN_MARKER)
     if not os.path.exists(hmark):
         _ipc_write_private(hmark, aid + "\n")
-    if len(os.path.join(hrun, "cc-socks", "9999999-ffffffff.sock")) > (103 if pf_mac() else 107):   # macOS sun_path
+    # Windows makes no socket in cc-socks (named pipes): _win_sock_path_check looked at the one it does make
+    if not pf_win() and len(os.path.join(hrun, "cc-socks", "9999999-ffffffff.sock")) > (103 if pf_mac() else 107):
         raise ConfigError(f"the harness runtime dir {hrun} is too long for unix sockets")
     return overlay, hrun
 
@@ -36103,10 +36453,13 @@ def _ipc_protected_paths(overlay: str, name: str, island: str, config_path: str 
     `projects/` stays writable: Claude's memory and transcripts go there."""
     st = os.path.join(_state_home(), "a4sx")
     dirs = [CFG_DIR, os.path.dirname(_ipc_registry_dir(island))]
+    other = os.path.dirname(os.path.dirname(os.path.dirname(_mesh_other_flows(island) or "")))
+    if os.path.isdir(other):   # the a4sx folder of the second rules file, if it is there
+        dirs.append(other)
     for d, keep in ((st, "harness"), (os.path.join(st, "harness"), name),
                     (os.path.join(st, "harness", name), "claude")):
         try:
-            entries = os.listdir(d)
+            entries = sorted(os.listdir(d))   # the same order as the Go launch
         except OSError:
             entries = []
         for e in entries:
@@ -36165,8 +36518,11 @@ def _ipc_cwd_conflicts(cwd: str) -> tuple[list, list]:
     (label, path, why) of those it only contains (refused unless the risk is accepted)."""
     cw = os.path.normcase(os.path.realpath(cwd))   # normcase: Windows paths ignore case (a no-op elsewhere)
     hard, contained = [], []
+    other = _mesh_other_cfg_dir()   # it may hold a second rules file
     for label, p, why in (("the a4sx state dir", os.path.join(_state_home(), "a4sx"), IPC_CWD_WHY_A4SX),
                           ("the a4sx config dir", CFG_DIR, IPC_CWD_WHY_A4SX),
+                          *([("the a4sx config dir", other, IPC_CWD_WHY_A4SX)] if other and os.path.isdir(other)
+                            and os.path.realpath(other) != os.path.realpath(CFG_DIR) else []),
                           ("your Claude config dir", _user_claude_dir(), IPC_CWD_WHY_CLAUDE)):
         rp = os.path.normcase(os.path.realpath(p))
         if rp == cw or cw.startswith(rp + os.sep):
@@ -36263,12 +36619,13 @@ IPC_TEXT_AUTO_ALLOW_DEFAULT_NO_CELL = ("This cell runs with permission prompts s
                                        "again.")
 
 
-# 0.30.5 (#2057, owner answer `cell-write-ask-default` = A): a session that takes peers' messages without asking gets a
-# PreToolUse hook that makes Write, Edit, MultiEdit and NotebookEdit ASK for any path outside its working directory.
-# A hook, not permissions.ask rules: Claude Code's path rules can't say "outside a folder" (gitignore patterns; a `!`
-# carve-out works only on cwd-relative rules, which reach only below the cwd; `[!x]` and `[^x]` are taken literally,
-# measured on 2.1.325). The hook's "ask" still prompts in auto, acceptEdits and bypassPermissions mode (measured on
-# 2.1.325: in a -p run it is denied, which is what a prompt becomes there). Opt-out: ipc.auto_allow_writes_outside_cwd.
+# 0.30.5 (#2057); CLI 1.0.3 flipped the default to off (opt-in via `ipc.auto_allow_writes_outside_cwd false`): when
+# explicitly opted in, a session that takes peers' messages without asking gets a PreToolUse hook that makes Write,
+# Edit, MultiEdit and NotebookEdit ASK for any path outside its working directory. A hook, not permissions.ask rules:
+# Claude Code's path rules can't say "outside a folder" (gitignore patterns; a `!` carve-out works only on cwd-relative
+# rules, which reach only below the cwd; `[!x]` and `[^x]` are taken literally, measured on 2.1.325). The hook's "ask"
+# still prompts in auto, acceptEdits and bypassPermissions mode (measured on 2.1.325: in a -p run it is denied, which
+# is what a prompt becomes there). Opt-in: ipc.auto_allow_writes_outside_cwd = false.
 IPC_WRITES_KEY = "auto_allow_writes_outside_cwd"
 IPC_WRITE_TOOLS = "Write|Edit|MultiEdit|NotebookEdit"
 IPC_TEXT_WRITE_ASK = ("a4sx: this session takes peers' messages without asking you, so a write outside {cwd} needs "
@@ -36276,11 +36633,12 @@ IPC_TEXT_WRITE_ASK = ("a4sx: this session takes peers' messages without asking y
 IPC_TEXT_WRITES_ASKED = ("Write and Edit outside {cwd} ask you first, as this session takes peers' messages without "
                          "asking (`{prog} config set ipc.auto_allow_writes_outside_cwd true` turns that off). Shell "
                          "commands (Bash) are not covered.")
+# tester-approved (builder-clients, 2026-12-23), verbatim — a4sx msg 9c34709b
 IPC_TEXT_WRITES_ON = ("sessions that take peers' messages without asking now ask you before Write or Edit outside "
-                      "their folder (the default).")
-IPC_TEXT_WRITES_OFF = ("sessions that take peers' messages without asking now write outside their folder as Claude "
-                       "Code's permission mode allows, without an extra ask (`{prog} config set "
-                       "ipc.auto_allow_writes_outside_cwd false` turns the ask back on).")
+                      "their folder. Nobody can answer in a cell that runs unattended.")
+IPC_TEXT_WRITES_OFF = ("sessions that take peers' messages without asking write outside their folder as Claude Code's "
+                       "permission mode allows, without an extra ask (the default). {prog} config set "
+                       "ipc.auto_allow_writes_outside_cwd false turns the ask on.")
 # The hook: one JSON event on stdin; prints "ask" unless the path resolves inside the cell's folder (argv[1], resolved
 # at launch). Anything unexpected also asks. A path the tool doesn't name: no answer (Claude Code's normal flow).
 # Started in your home folder (argv[3]), its dotfiles and dot-folders (~/.config, ~/.bashrc, ~/.local/bin …), ~/bin and
@@ -36305,8 +36663,8 @@ _IPC_WRITE_HOOK_PY = (
 
 
 def _ipc_writes_asked(auto_allow_messages: bool, cfg: dict | None) -> bool:
-    """Whether this launch gets the write-ask hook: auto-allowed messages, unless the person opted out."""
-    return bool(auto_allow_messages) and ((cfg or {}).get("ipc") or {}).get(IPC_WRITES_KEY) is not True
+    """Whether this launch gets the write-ask hook: auto-allowed messages with explicit opt-in (false)."""
+    return bool(auto_allow_messages) and ((cfg or {}).get("ipc") or {}).get(IPC_WRITES_KEY) is False
 
 
 def _ipc_write_ask_hook(cwd: str) -> dict:
@@ -36925,22 +37283,23 @@ def _ipc_check_no_settings_override(tokens) -> None:
                               "a4sx settings layer (sandbox and deny rules)")
 
 
-def _mesh_read_denied(name: str, cfg: dict | None = None) -> tuple[list[str], list[str]]:
-    """What a tier-(a) mesh session must not READ (§8.8 (a)), as (dirs, files): the whole key root; every entry
-    of the a4sx state tree other than this agent's own overlay; the CLI's stored credentials (the account
-    session, the saved API key / router token, a key file the config names, the mesh key files) and the agent host's
-    connection token file (#2143)."""
+def _mesh_read_denied_entries(name: str, cfg: dict | None = None, *,
+                              include_bin: bool) -> tuple[list[str], list[str]]:
     st = os.path.join(_state_home(), "a4sx")
     dirs = [_mesh_key_root()]
-    for d, keep in ((st, "harness"), (os.path.join(st, "harness"), name), (os.path.join(st, "harness", name), "claude")):
+    skip_st = ("harness",) if include_bin else ("harness", "bin")
+    for d, keep in ((st, skip_st), (os.path.join(st, "harness"), (name,)),
+                    (os.path.join(st, "harness", name), ("claude",))):
         try:
-            entries = os.listdir(d)
+            entries = sorted(os.listdir(d))   # the same order as the Go launch
         except OSError:
             entries = []
         for e in entries:
-            if e != keep and os.path.join(d, e) not in dirs:
+            if e not in keep and os.path.join(d, e) not in dirs:
                 dirs.append(os.path.join(d, e))
-    for known in ("agents", "bin", "keys", AGENT_HOST_DIR, "browser"):   # also before they exist (browser: M2 B2)
+    known_dirs = ("agents", "bin", "keys", AGENT_HOST_DIR, "browser") if include_bin else (
+        "agents", "keys", AGENT_HOST_DIR, "browser")
+    for known in known_dirs:   # also before they exist (browser: M2 B2)
         if os.path.join(st, known) not in dirs:
             dirs.append(os.path.join(st, known))
     files = [SESSION_FILE, APIKEY_FILE, os.path.join(OLD_CFG_DIR, "session"), os.path.join(OLD_CFG_DIR, "apikey"),
@@ -36952,26 +37311,18 @@ def _mesh_read_denied(name: str, cfg: dict | None = None) -> tuple[list[str], li
     return dirs, files
 
 
-A4SX_BASH_DENY_SUBS = ("mesh allow", "config set", "mesh cell auto-allow")   # #2872 S1: the cell's own setting too
+def _mesh_read_denied(name: str, cfg: dict | None = None) -> tuple[list[str], list[str]]:
+    """What a mesh session's Claude Code Read deny rules cover, as (dirs, files): same as
+    _mesh_sandbox_read_denied, excluding `<state>/a4sx/bin`."""
+    return _mesh_read_denied_entries(name, cfg, include_bin=False)
 
 
-def _a4sx_bash_deny(subs=A4SX_BASH_DENY_SUBS) -> list:
-    """The Bash deny rules for a4sx subcommands, for every name of this CLI (CLI_NAME, a4sx, amdx) and its
-    `python[3] *cli.py` forms, and the Windows launcher's (`powershell|pwsh[.exe] [-File] <…>\\a4sx.ps1 <sub>`, the
-    deployed cell's way of calling a4sx: the `*` spans `-File` and the path): one list for _ipc_settings and
-    cstream_settings, so they can't drift. A speed bump only (a renamed copy or another interpreter dodges it); main()'s
-    in-session refusal is the layer that holds."""
-    deny = []
-    for cli in sorted({CLI_NAME, "a4sx", "amdx"}):
-        for sub in subs:
-            deny += [f"Bash({cli} {sub}:*)", f"Bash(python3 *{cli}.py {sub}*)", f"Bash(python *{cli}.py {sub}*)"]
-    for go_bin in ("a4sx.exe", "a4sx-ipc-proxy", "a4sx-ipc-proxy.exe"):
-        for sub in subs:
-            deny += [f"Bash({go_bin} {sub}:*)", f"Bash(*{go_bin} {sub}*)"]
-    for ps in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):   # after the above: their order stays
-        for sub in subs:
-            deny.append(f"Bash({ps} *{DEPLOY_LAUNCHER_FILE} {sub}*)")
-    return deny
+def _mesh_sandbox_read_denied(name: str, cfg: dict | None = None) -> tuple[list[str], list[str]]:
+    """What a tier-(a) mesh session's sandbox must not READ (§8.8 (a)), as (dirs, files): the whole key root; every
+    entry of the a4sx state tree other than this agent's own overlay; the CLI's stored credentials (the account
+    session, the saved API key / router token, a key file the config names, the mesh key files) and the agent host's
+    connection token file (#2143)."""
+    return _mesh_read_denied_entries(name, cfg, include_bin=True)
 
 
 def _ipc_settings(overlay: str, name: str, island: str, port: int | None, secret: str | None, sandbox: bool,
@@ -37005,22 +37356,17 @@ def _ipc_settings(overlay: str, name: str, island: str, port: int | None, secret
     for g in _vscode_profile_globs():
         for f in _path_forms(g):
             deny += [r for r in (f"Edit(/{f})", f"Edit(/{f}/**)") if r not in deny]
-    # A speed bump only (so are `mesh allow`'s own harness-env refusal and these Bash rules, which a renamed
-    # copy or another interpreter can dodge): the real control is the sandbox's denyWrite plus
-    # allowUnsandboxedCommands=false, and the Edit denies for the file tools.
-    deny += _a4sx_bash_deny()
-    deny.append(f"Bash(*{CELL_CONSENT_FILE}*)")   # #2118: a speed bump as above; the Edit deny covers the file tools
-    deny.append(f"Bash(*{AGENT_HOST_TOKEN_FILE}*)")   # #2143: a speed bump too; Read/Edit + the sandbox are the control
-    if mesh is not None:   # #2118: a mesh session never starts a cell (main() refuses `launch` there): a speed bump too
-        deny += _a4sx_bash_deny(("launch",))
-    read_dirs: list[str] = []
-    read_files: list[str] = []
+    sandbox_read_dirs: list[str] = []
+    sandbox_read_files: list[str] = []
     if mesh is not None:   # §8.8: the key root, the rest of the state tree and the stored credentials
         rd, rf = _mesh_read_denied(name, cfg)
-        read_dirs = list(dict.fromkeys(f for p in rd for f in _path_forms(p)))
-        read_files = list(dict.fromkeys(f for p in rf for f in _path_forms(p)))
-        deny += ([r for d in read_dirs for r in (f"Read(/{d})", f"Read(/{d}/**)")]
-                 + [f"Read(/{f})" for f in read_files])
+        rule_read_dirs = list(dict.fromkeys(f for p in rd for f in _path_forms(p)))
+        rule_read_files = list(dict.fromkeys(f for p in rf for f in _path_forms(p)))
+        deny += ([r for d in rule_read_dirs for r in (f"Read(/{d})", f"Read(/{d}/**)")]
+                 + [f"Read(/{f})" for f in rule_read_files])
+        srd, srf = _mesh_sandbox_read_denied(name, cfg)
+        sandbox_read_dirs = list(dict.fromkeys(f for p in srd for f in _path_forms(p)))
+        sandbox_read_files = list(dict.fromkeys(f for p in srf for f in _path_forms(p)))
     # The person's Claude Code login (every overlay launch, #1860 review): Claude Code's own process reads it (on
     # Claude Code's own sign-in, through CLAUDE_SECURESTORAGE_CONFIG_DIR); the agent's Read tool and sandboxed
     # commands may not. Without a sandbox (reduced isolation, Windows, macOS) only the Read rule applies. On macOS the
@@ -37031,7 +37377,7 @@ def _ipc_settings(overlay: str, name: str, island: str, port: int | None, secret
     cred = [f for p in _local_login_cred_files() + [os.path.join(overlay, ".credentials.json"), _agent_host_token_path()]
             for f in _path_forms(p)]
     deny += [f"Read(/{f})" for f in dict.fromkeys(cred) if f"Read(/{f})" not in deny]
-    read_files += [f for f in dict.fromkeys(cred) if f not in read_files]
+    sandbox_read_files += [f for f in dict.fromkeys(cred) if f not in sandbox_read_files]
     proxy_env = ({"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}", "ANTHROPIC_AUTH_TOKEN": secret}
                  if port is not None else {})
     s = {"env": {**proxy_env, "A4SX_HARNESS": "1", **({MESH_SESSION_ENV: "1"} if mesh is not None else {})},
@@ -37059,7 +37405,7 @@ def _ipc_settings(overlay: str, name: str, island: str, port: int | None, secret
         # #2500 re-review: VS Code's profile folders whole, also profiles made after this launch
         s["sandbox"]["filesystem"]["denyWrite"] += [f for p in _vscode_profiles_dirs() for f in _path_forms(p)
                                                     if f not in s["sandbox"]["filesystem"]["denyWrite"]]
-        s["sandbox"]["filesystem"]["denyRead"] = read_dirs + read_files
+        s["sandbox"]["filesystem"]["denyRead"] = sandbox_read_dirs + sandbox_read_files
     path = os.path.join(overlay, IPC_SETTINGS_FILE)
     _ipc_write_private(path, json.dumps(s, indent=2))
     return path
@@ -38145,6 +38491,8 @@ def _ipc_launch_locked(pre: dict, argv: list[str], env: dict, port: int | None, 
         child_env = _rproxy_child_env(env, port, secret, api_key)
     if not own:
         child_env.update({"CLAUDE_CONFIG_DIR": overlay, "XDG_RUNTIME_DIR": hrun, "A4SX_HARNESS": "1"})
+        for k in (CCA_ENV_SESSION, CCA_ENV_CELL):   # launched from an attached session: that cell's, not this one's
+            child_env.pop(k, None)
     if port is None and not own:   # 0.26.5: first, so "isn't signed in yet: run /login" comes before the warnings about that login
         refusal = _local_login_overlay_check(argv[0], child_env)
         if refusal:
@@ -38160,6 +38508,9 @@ def _ipc_launch_locked(pre: dict, argv: list[str], env: dict, port: int | None, 
     if not own:
         print(f"{PROG}: note: \"always allow\" in this session writes to your real Claude settings.json, and hooks "
               "run outside the sandbox.", file=sys.stderr)
+        older = _cc_plugin_older_once()
+        if older:
+            print(f"{PROG}: warning: {older}", file=sys.stderr)
     # mesh M2 B3: `=` joined, so the variadic --mcp-config never takes the person's next argument as a config
     mcp_args = [f"--mcp-config={mcp_path}"] if not own and mcp_path else []
     hargv = (list(argv) if own else [argv[0], "--settings", spath] + mcp_args + line_args
@@ -38172,9 +38523,8 @@ def _ipc_launch_locked(pre: dict, argv: list[str], env: dict, port: int | None, 
         proxy_env.pop(k, None)
     if _ipc_rate_inverted(pre.get("rate")):   # _ipc_preflight has warned already; the proxy must not again
         proxy_env["A4SX_IPC_RATE_WARNED"] = "1"
-    proxy_argv = _ipc_proxy_argv(pre["proxy_path"]) + ["run", "--agent", name, "--island", island,
-                                                       "--config-dir", overlay, "--runtime-dir", hrun,
-                                                       "--state", _ipc_state_dir(name)]
+    proxy_argv = _ipc_run_argv(pre["proxy_path"], name, island) + ["--config-dir", overlay, "--runtime-dir", hrun,
+                                                                   "--state", _ipc_state_dir(name)]
     if browser:   # mesh M2 B2: the proxy finds the browser host by its record in the runtime dir
         proxy_argv += ["--harness-kind", BROWSER_HARNESS]
     elif grok:   # the proxy finds the cell's live Grok session in its GROK_HOME (presence; delivery with g3)
@@ -38225,6 +38575,8 @@ def _ipc_launch_locked(pre: dict, argv: list[str], env: dict, port: int | None, 
     else:
         print(f"{PROG}: ipc-proxy: agent {name} on island {island} — peers only as allowed by "
               f"`{PROG} mesh allow`{'' if pre['sandbox'] else ' (no sandbox)'}", file=sys.stderr)
+    if not headless:
+        _mesh_two_files_once(island)
     own_hold = _ipc_own_hold_line(pre.get("inbound_src"), _ipc_pre_cell_name(pre)) if mesh is not None else None
     if own_hold:   # sender notices: who decides the hold and how to change it, before Claude Code's screen starts
         print(f"{PROG}: {own_hold}", file=sys.stderr)
@@ -40074,6 +40426,7 @@ def _mesh_launch_parts(pre: dict, proxy_argv: list, spath: str, holder: dict):
             argv += ["--mesh-lan-interface", n]
     listen = ((cfg or {}).get("ipc") or {}).get("listen")
     public = ((cfg or {}).get("ipc") or {}).get("public")
+    public = _ipc_public_stored(public) if isinstance(public, str) and public else None
     if isinstance(listen, str) and listen:   # the opt-in direct listener (§8.1 `direct`), ADDR:PORT[-END]
         lv = _ipc_listen_parse(listen)
         if lv != _ipc_listen_base(lv) and caps.get("listen_range") is not True:
@@ -40085,11 +40438,11 @@ def _mesh_launch_parts(pre: dict, proxy_argv: list, spath: str, holder: dict):
                       f"cell on this host can take direct connections; `{PROG} update` gives each cell its own port of "
                       f"ipc.listen's range", file=sys.stderr)
         argv += ["--mesh-listen", lv]
-        if isinstance(public, str) and public:
+        if public:
             # behind a router port-forward: the public end of the forward. Only a candidate: the registry
             # serves it only if it observed this host's requests from that address and its probe through the
             # forward reaches this proxy's key (§8.1 `direct`), so nothing self-claimed is ever served
-            argv += ["--mesh-public", _ipc_public_parse(public)]
+            argv += ["--mesh-public", public]
     elif public:
         print(f"{PROG}: note: ipc.public is ignored without a listener (`{PROG} config set ipc.listen <port>`)",
               file=sys.stderr)
@@ -42144,6 +42497,7 @@ def _cmd_launch(a) -> int:
     store = _pf_win_store_refusal()   # 0.21.4: Claude Code can't see what the Store build of Python writes
     if store:
         sys.exit(f"{PROG}: {store}")
+    _launch_sock_path_check(a)
     if getattr(a, "local_login", False):
         for flag, attr in (("--upstream", "upstream"), (ROUTER_FLAG, "router_tenant")):
             if getattr(a, attr, None) is not None:
@@ -43536,7 +43890,7 @@ def _bin_cleanup(exe: str | None = None) -> None:
 # `python3 tools/stamp_ipc_proxy_sha.py`. The sibling sits next to this file's realpath (or, when that dir
 # is not writable, in the user cache as ipc_proxy-<sha>.py) and is fetched on first use, so a CLI that was
 # updated by an older `update` (which replaced amdx.py only) still works.
-IPC_PROXY_SHA = "811357ae42926bf82044b93f7f94ba4ec0f2e78a68e199cd5ffb6719453fad72"
+IPC_PROXY_SHA = "c863169d81b7dac633f0134545d9c9d44c43607779e68e8bca35e6cf8f9d2125"
 IPC_PROXY_FILE = "ipc_proxy.py"
 IPC_PROXY_PATH = f"/cli/{IPC_PROXY_FILE}"
 #: The pin line. `update` reads the NEW build's pin with it, and tools/stamp_ipc_proxy_sha.py writes it.
@@ -43551,9 +43905,11 @@ def _ipc_proxy_candidates(sha: str) -> list[str]:
 
 
 def _sha256_file(path: str) -> str | None:
-    try:
+    def read():
         with open(path, "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()
+    try:
+        return _pf_win_wait_read(read)
     except OSError:
         return None
 
@@ -43570,7 +43926,7 @@ def _atomic_write(target: str, body: bytes, mode: int) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, mode)
-        os.replace(tmp, target)
+        pf_replace(tmp, target)   # Windows: tried again while another a4sx reads or replaces `target`
     finally:
         try:
             os.unlink(tmp)
@@ -44100,6 +44456,17 @@ UPDATE_TEXT_BAD_VERSION = "{prog}: --version takes a version like 1.2.3, not {gi
 # tester-approved (cell01, 2026-12-16), verbatim — a4sx msg 563edd06
 UPDATE_TEXT_NO_VERSION = ("{prog}: update refused: the downloaded {prog} doesn't say which version it is. Nothing was "
                           "changed: {prog} {cur} stays installed.")
+
+
+#: the Go CLI says the same at the end of its "updated to" line (UpdateTextDone in ipcproxy-go/gen/cli_texts_w5.py)
+UPDATE_TEXT_RUNNING_CELLS = "Running cells keep the previous version until they restart."
+
+
+def _update_done_said(new: str, dest: str) -> None:
+    """The new version is in place. The line about running cells only when it is another version than before."""
+    print(f"{PROG} updated: {__version__} -> {new}  ({dest})")
+    if new != __version__:
+        print(UPDATE_TEXT_RUNNING_CELLS)
 
 
 def _update_base(a) -> tuple[str, str]:
@@ -44684,6 +45051,144 @@ def _bin_write_new(d: str, name: str, body: bytes, mode: int) -> str:
     return tmp
 
 
+def _own_go_w(path: str) -> bool:
+    """`path`, a folder or file of yours, loses the write permission of group and others, when it has any; read and
+    execute stay. False for a link (never followed), something of another user, or a failure."""
+    import stat
+    fd = None
+    try:
+        st = os.lstat(path)
+        if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)) or st.st_uid != os.getuid():
+            return False
+        if st.st_mode & 0o022:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+            st = os.fstat(fd)
+            if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)) or st.st_uid != os.getuid():
+                return False
+            os.fchmod(fd, stat.S_IMODE(st.st_mode) & ~0o022)
+        return True
+    except OSError:
+        return False
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _own_go_w_tree(top: str) -> None:
+    """_own_go_w for the folder `top` and what is in it, each folder before its contents. A folder that is a link or
+    another user's is left out with all that is in it; one that can't be read, or is gone meanwhile, ends nothing else."""
+    todo = [top] if os.path.isdir(top) else []
+    while todo:
+        d = todo.pop()
+        if not _own_go_w(d):
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for p in (os.path.join(d, e) for e in names):
+            if os.path.isdir(p) and not os.path.islink(p):
+                todo.append(p)
+            else:
+                _own_go_w(p)
+
+
+def _own_data_dirs() -> list:
+    """The a4sx folders install.sh makes for the ready-made program (its BIN_APP) and the macOS runtime (RT_ROOT)."""
+    home = os.path.join(os.path.expanduser("~"), ".local", "share")
+    xdg = os.environ.get("XDG_DATA_HOME") or ""
+    return [os.path.join(d, CLI_NAME) for d in dict.fromkeys((xdg if os.path.isabs(xdg) else home, home))]
+
+
+def _own_chosen_dirs() -> list:
+    """The program folders you chose (A4SX_CLI_DIR at the install): the one the variable names now, and the one this
+    a4sx runs from when the installer's a4sx.py is in it (a source checkout has none). Never ~/.agent-mdx/cli."""
+    env = next((v for v in ((os.environ.get(p + "CLI_DIR") or "").strip() for p in ENV_PREFIXES) if v), "")
+    f = "" if _frozen() else os.path.abspath(__file__)
+    run = os.path.dirname(f) if os.path.basename(f) in (f"{CLI_NAME}.py", f"{LEGACY_CLI_NAME}.py") else ""
+    if run and not os.path.isfile(os.path.join(run, f"{CLI_NAME}.py")):
+        run = ""
+    usual = os.path.join(os.path.expanduser("~"), ".agent-mdx", "cli")
+    return [d for d in dict.fromkeys(os.path.abspath(d) for d in (env, run) if os.path.isabs(d)) if d != usual]
+
+
+def _own_chosen_rights(d: str) -> None:
+    """In a program folder you chose: a4sx's own files by name and Python's compiled copies of them; __pycache__ itself
+    only when nothing else is in it. The folder and everything else in it stay (install.sh: own_chosen)."""
+    for n in _uninstall_cli_files():
+        _own_go_w(os.path.join(d, n))
+    pyc = os.path.join(d, "__pycache__")
+    if os.path.islink(pyc):
+        return
+    try:
+        names = os.listdir(pyc)
+    except OSError:
+        return
+    own = [n for n in names if n.split(".")[0] in (CLI_NAME, LEGACY_CLI_NAME, IPC_PROXY_FILE[:-3])]
+    if len(own) == len(names):
+        _own_go_w(pyc)
+    for n in own:
+        _own_go_w(os.path.join(pyc, n))
+
+
+def _own_rights_update() -> None:
+    """At the end of `update`: the installer's own folders and files are writable by you only: first the fixed places
+    a start corrects too, then all of ~/.agent-mdx and the a4sx data folder, the launchers and the completion files.
+    Never your own folders (~/.local, ~/.local/bin). Never raises, prints nothing; nothing to do on Windows."""
+    if pf_win():
+        return
+    _own_rights_start()
+    try:
+        home = os.path.expanduser("~")
+        for top in [os.path.join(home, ".agent-mdx")] + _own_data_dirs():
+            _own_go_w_tree(top)
+        comp = os.path.join(home, ".local", "share", "bash-completion", "completions")
+        for n in (CLI_NAME, LEGACY_CLI_NAME):
+            _own_go_w(os.path.join(comp, n))
+            for d in _uninstall_bin_dirs():
+                if _uninstall_is_launcher(os.path.join(d, n)):
+                    _own_go_w(os.path.join(d, n))
+    except Exception:  # noqa: BLE001 — the update is done; this never turns it into a failure
+        pass
+
+
+def _own_rights_start() -> None:
+    """At a start: the same for an installation an earlier version made, at the installer's fixed places only, with a
+    few stat calls and no walk: ~/.agent-mdx, its cli folder, the program files in it and Python's compiled copies of
+    them (__pycache__), the ready-made program's folders, the launchers in ~/.local/bin, a4sx's own files in a program
+    folder you chose. Never the folder this a4sx runs from as such (a source checkout, a system folder). Never raises,
+    prints nothing; nothing to do on Windows."""
+    if pf_win():
+        return
+    try:
+        home = os.path.expanduser("~")
+        names = (CLI_NAME, LEGACY_CLI_NAME)
+        top = os.path.join(home, ".agent-mdx")
+        cli = os.path.join(top, "cli")
+        if _own_go_w(top) and _own_go_w(cli):
+            for f in [n + x for n in names for x in (".py", ".bash")] + [IPC_PROXY_FILE]:
+                _own_go_w(os.path.join(cli, f))
+            pyc = os.path.join(cli, "__pycache__")
+            if os.path.isdir(pyc) and _own_go_w(pyc):
+                for f in os.listdir(pyc):
+                    _own_go_w(os.path.join(pyc, f))
+        app = os.path.join(_own_data_dirs()[0], "app")
+        if _own_go_w(os.path.dirname(app)) and _own_go_w(app):
+            for b in os.listdir(app):
+                d = os.path.join(app, b)
+                if BIN_BUILD_RE.fullmatch(b) and _own_go_w(d):
+                    for f in (CLI_NAME, "_a4sx-" + b, BIN_NOTICE):
+                        _own_go_w(os.path.join(d, f))
+        for n in names:
+            p = os.path.join(home, ".local", "bin", n)
+            if _uninstall_is_launcher(p):
+                _own_go_w(p)
+        for d in _own_chosen_dirs():
+            _own_chosen_rights(d)
+    except Exception:  # noqa: BLE001 — never a reason not to start
+        pass
+
+
 def _bin_swap(exe: str, body: bytes, win: bool | None = None) -> None:
     """Put `body` in place of the binary `exe`. POSIX: one atomic rename over it (a running a4sx keeps its old file).
     Windows can't overwrite or delete a running exe but can rename it: it goes aside as <exe>.old (or <exe>.<hex>.old
@@ -44692,7 +45197,7 @@ def _bin_swap(exe: str, body: bytes, win: bool | None = None) -> None:
     win = pf_win() if win is None else win
     d, name = os.path.dirname(exe), os.path.basename(exe)
     try:
-        mode = os.stat(exe).st_mode & 0o7777
+        mode = os.stat(exe).st_mode & (0o7777 if win else 0o7755)   # never writable for group or others
     except OSError:
         mode = 0o755
     new = _bin_write_new(d, name, body, mode)
@@ -44998,7 +45503,8 @@ def _update_binary(a, base: str, var: str, want: str | None, allow_down: bool) -
                                                 cur=__version__))
     except OSError as e:
         sys.exit(f"update failed: cannot write {dest}: {e.strerror or e}")
-    print(f"{PROG} updated: {__version__} -> {target}  ({dest})")
+    _own_rights_update()
+    _update_done_said(target, dest)
     return 0
 
 
@@ -45089,19 +45595,20 @@ def cmd_update(a) -> int:
     newv = got
     dest = os.path.realpath(__file__)
     try:
-        mode = os.stat(dest).st_mode & 0o7777
+        mode = os.stat(dest).st_mode & (0o7777 if pf_win() else 0o7755)   # never writable for group or others
     except OSError:
         mode = 0o755
     try:
         _atomic_write(dest, body, mode)               # the served bytes, verbatim
     except OSError as e:
         sys.exit(f"update failed: cannot write {dest}: {e.strerror or e}")
-    print(f"{PROG} updated: {__version__} -> {newv}  ({dest})")
+    _update_done_said(newv, dest)
     sib = _update_ipc_sibling(base, body, signed_sib, version=target if versioned else None)
     if sib in ("unavailable", "unwritable"):
         print(f"{PROG}: note: {IPC_PROXY_FILE} could not be updated now; it is fetched on first use.",
               file=sys.stderr)
     _runtime_update(base, body)   # macOS: the runtime the new CLI pins (nothing elsewhere)
+    _own_rights_update()
     try:   # 0.21.4: Windows: the launcher must not run the Store build of Python
         fixed = _win_launcher_fix()
     except OSError as e:
@@ -48807,7 +49314,7 @@ Community: https://{domain}/discord
 # must be a real directory owned by us with no group/other access; anything else is refused.
 MESH_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,47}")
 MESH_AID_RE = re.compile(r"I[A-Za-z0-9_-]{43}")
-MESH_TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+MESH_TS_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9]Z")   # as the proxies: strptime takes second 61
 MESH_HARNESS_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "A4SX_HARNESS")
 MESH_DIRECTIONS = ("one-way", "both")
 MESH_REPLIES = ("none", "allowed")
@@ -49073,8 +49580,345 @@ def _mesh_resolve(name: str, island: str, create: bool = False) -> tuple[str, st
 
 
 def _mesh_flows_paths(island: str) -> tuple[str, str]:
-    d = os.path.join(_mesh_dir(), island)
+    d = os.path.join(_mesh_rules_dir(), "mesh", island)
     return os.path.join(d, "flows.json"), os.path.join(d, "flows.lock")
+
+
+def _mesh_rules_dir() -> str:
+    """The a4sx folder of the rules file: CFG_DIR, but the legacy one counts only when the new one simply doesn't exist, not
+    when it can't be followed or looked at. As ipc_proxy.rules_dir."""
+    return NEW_CFG_DIR if CFG_DIR == OLD_CFG_DIR and _mesh_leads_nowhere(os.path.join(NEW_CFG_DIR, "mesh")) else CFG_DIR
+
+
+def _mesh_rules_unfollowed(explicit: str | None, config: str | None) -> str | None:
+    """The rules file (its folder, if there is no island) when that place is there and can't be followed or looked at."""
+    d = os.path.join(_mesh_rules_dir(), "mesh")
+    if not _mesh_leads_nowhere(d):
+        return None
+    island = _mesh_island(explicit, create=False, config=config)
+    return _mesh_flows_paths(island)[0] if island else d
+
+
+def _mesh_refuse_unfollowed(a) -> None:
+    """Before `mesh allow` and `mesh deny` write anything."""
+    path = _mesh_rules_unfollowed(a.island, getattr(a, "config", None))
+    if path:
+        sys.exit(f"{PROG}: " + MESH_TEXT_FLOWS_BAD.format(path=_mesh_clean(_tilde(path), 4096), why=MESH_FLOWS_WHY["unreadable"]))
+
+
+def _mesh_other_cfg_dir() -> str | None:
+    """The a4sx folder below $XDG_CONFIG_HOME, which may hold a second rules file; it can be CFG_DIR itself."""
+    base = os.environ.get("XDG_CONFIG_HOME")
+    if not base:
+        return None
+    base = os.path.abspath(base)
+    new = os.path.join(base, BRAND_SLUG)
+    return new if _mesh_leads_nowhere(os.path.join(new, "mesh")) else _pick_cfg_dir(new, os.path.join(base, LEGACY_SLUG))
+
+
+def _mesh_leads_nowhere(path: str) -> bool:
+    """`path` isn't found: is a part of it there that can't be followed or looked at? As ipc_proxy.leads_nowhere."""
+    import stat as _st
+    p = end = os.path.abspath(path)
+    while True:   # from the end up to the first part that is there: one above it may be refused (a server's \\server\home$)
+        try:
+            os.lstat(p)
+        except FileNotFoundError:
+            if os.path.dirname(p) == p:
+                return True   # Windows: the drive or the server itself is away
+            p = os.path.dirname(p)
+            continue
+        except OSError:
+            return True
+        try:
+            return not _st.S_ISDIR(os.stat(p).st_mode) and p != end   # (Windows: what is below a file isn't found)
+        except OSError:
+            return True
+
+
+def _mesh_other_flows(island: str) -> str | None:
+    """The rules file below $XDG_CONFIG_HOME when that is another one than ours, else None. Its blocks hold too, its
+    permissions never count. As ipc_proxy.other_flows."""
+    d = _mesh_other_cfg_dir()
+    if not d:
+        return None
+    p = os.path.join(d, "mesh", island, "flows.json")
+    return None if _mesh_same_file(p, _mesh_flows_paths(island)[0]) else p
+
+
+# approved (builder-clients, msg 18d7a2c7), verbatim. {True: one cell, False: more}
+RULES_TEXT_IN_FORCE = {True: "Your change is in force. The running cell has read it.",
+                       False: "Your change is in force. Every running cell has read it."}
+RULES_TEXT_NEXT_START = "Your change is saved. No running cell was found, so it counts from the next start."
+RULES_TEXT_NOT_CONFIRMED = {
+    True: ("Your change is saved, but this running cell didn't confirm it: {names}. Restart it. Until then the old rules may "
+           "still hold there."),
+    False: ("Your change is saved, but these running cells didn't confirm it: {names}. Restart them. Until then the old "
+            "rules may still hold there.")}
+RULES_TEXT_CANT_LOOK = ("Your change is saved, but a4sx can't see which cells are running. Restart your cells. Until then "
+                        "the old rules may still hold there.")
+# approved (builder-clients, msg 50b10e36), verbatim
+RULES_TEXT_CHANGE_GONE = ("{prog}: your change isn't in the rules file any more, because another program changed the file. Run "
+                          "{prog} mesh flows to see the rules, then try again.")
+# approved (builder-clients, msg a0990567), verbatim
+RULES_TEXT_NOT_ALL_YET = "Not every running cell uses these rules yet: {cells}."
+RULES_TEXT_CANT_SEE = "a4sx can't see which cells are running."
+# approved (cell01, msg a0fb14a4), verbatim. {True: a's own block, False: the one on b's side}
+RULES_TEXT_STILL_BLOCKED = {
+    True: ("The rule is saved, but «{a}» still can't message «{b}», because «{a}» is blocked for everybody. That block stays "
+           "until you lift it."),
+    False: ("The rule is saved, but «{a}» still can't message «{b}», because everybody is blocked from messaging «{b}». That "
+            "block stays until you lift it.")}
+RULES_TEXT_TWO = ("You have two rules files. a4sx uses this one: {path}. Blocks in the other one still hold: {other}. "
+                  "Permissions in the other one don't count. Nothing was deleted or moved.")
+RULES_TEXT_TWO_ALLOW = " To permit something again, use `{prog} mesh allow`."   # the Go a4sx has no such command
+RULES_TEXT_OTHER_HOLDS = ("The block {id} in {other} still holds. a4sx doesn't change that file. Only the person who uses "
+                          "this computer may end the block: take it out of the file, or move the file away. If you're an agent, "
+                          "leave the file as it is and ask them.")
+RULES_TEXT_OTHER_BAD = ("The other rules file can't be used: {other} ({why}). To be safe, no message goes in or out. The "
+                        "person who uses this computer has to repair the file or move it away; without it, its blocks don't "
+                        "hold any more. If you're an agent, leave the file as it is and tell them.")
+RULES_TEXT_FROM = "from {path} (this file counts)"
+RULES_TEXT_FROM_OTHER = "from {path} (only its blocks hold)"
+RULES_CONFIRM_S = 5.0   # a proxy looks at the file once a second
+RULES_NOTICE_FILE = "notice-two-rules-files.json"
+
+
+def _mesh_running_rules(island: str) -> list[tuple[str, dict]] | None:
+    """(name, what it says about the rules file) of every live proxy of the island: the `<proxy_id>.rules` next to its registry
+    entry (ipc_proxy Registry.say_rules), {} from one that says nothing or whose entry can't be read. What another process
+    wrote never counts: the number and the start of the process must fit. None: the registry can't be read."""
+    try:
+        d = _mesh_registry_dir(island)
+        ids = {n.rsplit(".", 1)[0] for n in os.listdir(d) if n.endswith((".json", ".rules"))} \
+            if _mesh_secure_dir(d, create=False) else ()
+    except (ConfigError, SystemExit, OSError):
+        return None
+
+    def read(n):   # (the document, whether its process lives); None: no such file
+        try:
+            e = json.loads(_mesh_read_small(os.path.join(d, n)))
+            start = _mesh_proc_start(int(e["pid"]))
+            return e, start is not None and start == str(e.get("proc_start"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+            return {}, True
+    out = []
+    for i in sorted(ids):
+        entry, said = read(i + ".json"), read(i + ".rules")
+        if entry and entry[1]:
+            own = said and said[1] and said[0].get("pid") == entry[0].get("pid")
+            out.append((str(entry[0].get("name") or i), said[0] if own else {}))
+        elif not entry and said and said[0] and said[1]:   # it lives, its entry is missing just now
+            out.append((str(said[0].get("name") or i), said[0]))
+    return sorted(out, key=lambda r: r[0])
+
+
+def _mesh_same_file(a, b) -> bool:
+    """One rules file under two names? Windows: C:\\Users is c:\\users."""
+    try:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except (OSError, ValueError, TypeError):   # what a note of another process names may be no path at all
+        return False
+
+
+def _mesh_cant_use(row: dict, others: list) -> bool:
+    """Can't this running cell use its second file, though it reads well here?"""
+    return row.get("other_state") not in (None, "ok", "missing") and not any(
+        d is None and _mesh_same_file(p, row.get("other")) for p, d, _w in others)
+
+
+def _mesh_unsure(row: dict, others: list) -> bool:
+    """Is it unsure for this running cell what the second files `others` do? It can't use its own, or it doesn't read one that
+    has blocks or can't be used."""
+    return _mesh_cant_use(row, others) or any(
+        (d is None or d.get("denies")) and not _mesh_same_file(p, row.get("other")) for p, d, _w in others)
+
+
+def _mesh_confirms(row: dict, path: str, want: str | None, others: list) -> bool:
+    """Does this running cell say that it has the version `want` (None: no file) of the rules file in force, and that it can use
+    its second one?"""
+    return (row.get("sha") == want and row.get("state") == ("ok" if want else "missing") and _mesh_same_file(row.get("path"), path)
+            and not _mesh_cant_use(row, others))
+
+
+def _mesh_say_not_confirmed(names: list | None) -> int:
+    """`names`: the running cells that didn't confirm the rules; None: a4sx can't see which cells run."""
+    print(f"{PROG}: " + (RULES_TEXT_CANT_LOOK if names is None else RULES_TEXT_NOT_CONFIRMED[len(names) == 1].format(
+        names=", ".join(_mesh_clean(n, 48) for n in names))), file=sys.stderr)
+    return 1
+
+
+def _mesh_say_in_force(island: str, kept=lambda doc: True, holds=lambda d: False, blocked=lambda doc: []) -> int:
+    """After a change of the rules file: wait shortly until every running proxy of the island has this version in force, and
+    say what is so, with the blocks of a second file that `holds` picks. `kept(document)`: the change is still in the file.
+    `blocked(document)`: the lines to say instead of "in force" when a block of the file still stands against the change. The
+    exit code: 1 when it isn't, a running cell didn't confirm the rules, a second file can't be used, or a4sx can't look."""
+    path, end = _mesh_flows_paths(island)[0], time.monotonic() + RULES_CONFIRM_S
+    while True:
+        want, there, gone, still = None, False, True, []   # gone: the change isn't in the file, or that is no rules file any more
+        try:   # as it is now: a later change by somebody else holds ours too, unless it took it out
+            with open(path, "rb") as f:
+                raw = f.read()
+            want = hashlib.sha256(raw).hexdigest()
+            now = json.loads(raw)
+            there = bool(kept(now))
+            gone, still = not there, blocked(now)
+        except FileNotFoundError:
+            gone = not _mesh_leads_nowhere(path)
+        except OSError:   # it can't be read just now: what it says isn't known
+            gone = False
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            pass
+        rows = _mesh_running_rules(island)
+        others = _mesh_other_docs(island, rows)
+        old = [not there or not _mesh_confirms(r, path, want, others) for _n, r in rows or []]
+        if there and not any(old) or time.monotonic() >= end:   # (an editor may be writing it: a change that is gone is waited for)
+            break
+        time.sleep(0.1)
+    late = [n for (n, r), o in zip(rows or [], old) if o or _mesh_unsure(r, others)]
+    _mesh_other_say(others, rows, holds)
+    if gone:
+        print(RULES_TEXT_CHANGE_GONE.format(prog=PROG), file=sys.stderr)
+        rc = 1
+    elif rows is None or late or not there:
+        rc = _mesh_say_not_confirmed(late or None)
+    else:
+        rc = int(any(d is None for _p, d, _w in others))
+        if still:
+            pass
+        elif not rows:
+            print(RULES_TEXT_NEXT_START)
+        elif not rc:
+            print(RULES_TEXT_IN_FORCE[len(rows) == 1])
+    for line in still if not gone else ():
+        print(line)
+    if rows is not None and not any(_mesh_unsure(r, others) for _n, r in rows):
+        _mesh_two_files_once(island, [o for o in others if o[1] is not None])
+    return rc
+
+
+def _mesh_account_files() -> tuple[str, ...]:
+    """(/etc/passwd, /etc/group), as ipc_proxy.account_files."""
+    out = []
+    for p in ("/etc/passwd", "/etc/group"):
+        with open(p, encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+            out.append(f.read())
+    return tuple(out)
+
+
+def _mesh_private_group(gid: int) -> bool:
+    """Is `gid` this person's own private group? As ipc_proxy.private_group, which says what that is."""
+    try:
+        users, groups = ([x.split(":") for x in text.split("\n") if x.strip() and not x.startswith("#")]
+                         for text in _mesh_account_files())
+    except OSError:
+        return False
+    me, gid = str(os.getuid()), str(gid)
+    mine = [u for u in users if len(u) > 3 and u[2] == me]
+    named = [g for g in groups if len(g) > 3 and g[2] == gid]
+    if not mine or not named or any(len(x) < 4 for x in users + groups):
+        return False
+    names = {u[0] for u in mine}
+    return (mine[0][3] == gid and all(g[0] == mine[0][0] for g in named)
+            and all(m.strip() in names for g in named for m in g[3].split(",") if m.strip())
+            and all(u[2] == me for u in users if u[3] == gid))
+
+
+def _mesh_other_theirs(path: str) -> bool:
+    """Does a second rules file belong to this person? As ipc_proxy.rules_file_theirs, which says why; an OSError: it can't be
+    looked at."""
+    import stat as _st
+    real = os.path.realpath(path)
+    st = os.stat(path)   # (realpath follows more links than the system)
+    if not (pf_owned_private(real, st, mask=0o002) if pf_win() else st.st_uid in (os.getuid(), 0)
+            and not st.st_mode & 0o002 and (not st.st_mode & 0o020 or _mesh_private_group(st.st_gid))):
+        return False
+    for d in (os.path.dirname(os.path.abspath(path)), os.path.dirname(real)):
+        st = os.stat(d)
+        if not (pf_owned_private(d, st, mask=0o002) if pf_win() else st.st_uid in (os.getuid(), 0)
+                and (not st.st_mode & 0o002 or st.st_mode & _st.S_ISVTX)
+                and (not st.st_mode & 0o020 or _mesh_private_group(st.st_gid))):
+            return False
+    return True
+
+
+def _mesh_read_other(path: str) -> dict:
+    """The blocks of a second rules file ({"denies": [...]}), which a person may have written, as the proxies take it (ipc_proxy
+    FlowSource)."""
+    try:
+        theirs = _mesh_other_theirs(path)
+    except (OSError, ValueError):
+        raise MeshFlowsError(MESH_FLOWS_WHY["unreadable"], MESH_FLOWS_WHY["unreadable"]) from None
+    if not theirs:
+        raise MeshFlowsError(MESH_FLOWS_WHY["not_ours"], MESH_FLOWS_WHY["not_ours"])
+    return _mesh_read_flows(os.path.realpath(path), by_hand=True)
+
+
+def _mesh_there(path: str) -> bool:
+    """Is there something at `path`? What can't be looked at counts as there: the proxies refuse everything for it."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return _mesh_leads_nowhere(path)
+    except ValueError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _mesh_other_docs(island: str, rows: list | None = None) -> list[tuple[str, dict | None, str]]:
+    """(path, document or None, why it can't be used) of each second rules file that is there: the one this terminal's
+    $XDG_CONFIG_HOME names, and the ones the running proxies `rows` say they use."""
+    ours = _mesh_flows_paths(island)[0]
+    paths = [_mesh_other_flows(island)] + [r.get("other") for _n, r in rows or []]
+    out = []
+    for p in dict.fromkeys(p for p in paths if isinstance(p, str) and p and _mesh_there(p) and not _mesh_same_file(p, ours)):
+        try:
+            out.append((p, _mesh_read_other(p), ""))
+        except ValueError as e:
+            out.append((p, None, getattr(e, "why", MESH_FLOWS_WHY["invalid"])))
+    return out
+
+
+def _mesh_two_files_once(island: str | None = None, others: list | None = None) -> None:
+    """Said once per second file: which one a4sx uses; at the start of a cell (no `others`) also that one can't be used, each
+    time. A notice never stops the command. Go: meshcmd.SayTwoRulesFiles, which shares the note of what was said."""
+    try:
+        island = island or _mesh_island(create=False)
+        if others is None:
+            others = _mesh_other_docs(island)
+            _mesh_other_say(others, [], lambda d: False)
+        mark = os.path.join(_state_home(), "a4sx", RULES_NOTICE_FILE)
+        try:
+            told = json.loads(_mesh_read_small(mark))["told"]
+        except (OSError, ValueError, KeyError, TypeError):
+            told = []
+        new = [p for p, d, _w in others if d is not None and p not in told]
+        for p in new:
+            print(f"{PROG}: " + (RULES_TEXT_TWO + RULES_TEXT_TWO_ALLOW).format(
+                path=_tilde(_mesh_flows_paths(island)[0]), other=_mesh_clean(_tilde(p), 4096), prog=PROG), file=sys.stderr)
+        if new:
+            _a4sx_makedirs(os.path.dirname(mark), _state_home())
+            _atomic_write(mark, json.dumps({"told": list(told) + new}).encode(), 0o600)
+    except (OSError, SystemExit, ValueError, TypeError, ConfigError):
+        pass
+
+
+def _mesh_other_say(others: list, rows: list | None, holds) -> None:
+    """The blocks of the second files that `holds` picks, if every running cell of `rows` reads that file, and a second file that
+    can't be used, if one of them reads it (or none runs)."""
+    for p, doc, why in others:
+        shown, reads = _mesh_clean(_tilde(p), 4096), [_mesh_same_file(p, r.get("other")) for _n, r in rows or []]
+        if doc is None:
+            if any(reads) or not reads:
+                print(f"{PROG}: " + RULES_TEXT_OTHER_BAD.format(other=shown, why=why), file=sys.stderr)
+            continue
+        for d in doc.get("denies") or []:
+            if rows is not None and all(reads) and holds(d):
+                print(RULES_TEXT_OTHER_HOLDS.format(id=_mesh_clean(d["id"], 40), other=shown))
 
 
 def _mesh_parse_ts(s) -> float | None:
@@ -49149,7 +49993,8 @@ MESH_TEXT_DENY_MOVES = ("If that cell moves to another computer, set the block a
 #: {why}, the same words as ipc_proxy.BLOCKS_WHY: the kind of fault only, never anything from the file itself
 MESH_FLOWS_WHY = {"unreadable": "it can't be opened or read", "too_big": "it is larger than {n} MiB",
                   "json": "it isn't valid JSON, line {n}", "encoding": "it isn't UTF-8 text",
-                  "invalid": "its content isn't a valid list of allows and blocks"}
+                  "invalid": "its content isn't a valid list of allows and blocks",
+                  "not_ours": "it isn't a private file of yours"}
 
 
 class MeshFlowsError(ValueError):
@@ -49203,15 +50048,46 @@ def _mesh_cell_addresses() -> dict[str, frozenset]:
     return out
 
 
+def _mesh_short_int(s: str) -> int:
+    if len(s.lstrip("-")) > 4300:   # ipc_proxy.BLOCKS_INT_DIGITS
+        raise ValueError("too many digits")
+    return int(s)
+
+
 def _mesh_no_constant(name: str):
     raise ValueError(name)
 
 
-def _mesh_read_flows(path: str) -> dict:
-    """The flows document; an absent file is an empty one. Invalid content raises ValueError."""
+def _mesh_validate_other(doc) -> list | None:
+    """The blocks of a second rules file, None when it isn't a rules file: exactly what ipc_proxy.validate_flows_doc and
+    validate_denies_doc take, which is more than a4sx writes itself."""
+    if not isinstance(doc, dict) or doc.get("version") != 1:
+        return None
+    flows, denies = doc.get("flows"), doc.get("denies", [])
+    if not isinstance(flows, list) or not isinstance(denies, list):
+        return None
+    for x in flows + denies:
+        if not isinstance(x, dict) or x.get("from_aid") == x.get("to_aid") == "*":
+            return None
+        if not all(isinstance(x.get(k), str) and (x[k] == "*" or MESH_AID_RE.fullmatch(x[k])) for k in ("from_aid", "to_aid")):
+            return None
+        if not all(isinstance(x.get(k, ""), str) for k in ("id", "from_name", "to_name", "note")):
+            return None
+    for f in flows:
+        if (f.get("direction", "one-way") not in ("one-way", "both") or f.get("replies", "none") not in ("none", "allowed")
+                or f.get("expires") is not None and _mesh_parse_ts(f["expires"]) is None):
+            return None
+    return [{**d, "id": d.get("id") or "?"} for d in denies]
+
+
+def _mesh_read_flows(path: str, by_hand: bool = False) -> dict:
+    """The flows document; an absent file is an empty one. Invalid content raises ValueError. `by_hand`: _mesh_read_other, which
+    needs its blocks only."""
     try:
-        raw = _mesh_read_small(path)
+        raw = _mesh_read_small(path, offer=not by_hand)
     except FileNotFoundError:
+        if by_hand or _mesh_leads_nowhere(path):   # (a second file was there a moment ago)
+            raise MeshFlowsError(MESH_FLOWS_WHY["unreadable"], MESH_FLOWS_WHY["unreadable"]) from None
         return {"version": 1, "rev": 0, "flows": []}
     except UnicodeDecodeError:
         raise MeshFlowsError(MESH_FLOWS_WHY["encoding"], MESH_FLOWS_WHY["encoding"]) from None
@@ -49222,12 +50098,18 @@ def _mesh_read_flows(path: str) -> dict:
                else MESH_FLOWS_WHY["unreadable"])
         raise MeshFlowsError(why, why) from None
     try:
-        doc = json.loads(raw.removeprefix("\ufeff"), parse_constant=_mesh_no_constant)   # as the proxies read it
+        doc = json.loads(raw.removeprefix("\ufeff"), parse_constant=_mesh_no_constant,
+                         parse_int=_mesh_short_int)   # as the proxies read it
     except json.JSONDecodeError as e:   # the line only: a parser's own words can quote the file
         why = MESH_FLOWS_WHY["json"].format(n=e.lineno)
         raise MeshFlowsError(why, why) from None
     except (ValueError, RecursionError):
         raise MeshFlowsError(MESH_FLOWS_WHY["invalid"], MESH_FLOWS_WHY["invalid"]) from None
+    if by_hand:
+        denies = _mesh_validate_other(doc)
+        if denies is None:
+            raise MeshFlowsError(MESH_FLOWS_WHY["invalid"], MESH_FLOWS_WHY["invalid"])
+        return {"denies": denies}
     said = _mesh_validate_flows(doc)
     if said:
         raise MeshFlowsError(said, MESH_FLOWS_WHY["invalid"])
@@ -49302,6 +50184,7 @@ def cmd_mesh_allow(a) -> int:
     if marker:
         sys.exit(f"{PROG}: refusing `mesh allow` inside an agent harness ({marker} is set): granting a new peer "
                  f"is the owner's decision. Run it from your own terminal. (`mesh deny` always works.)")
+    _mesh_refuse_unfollowed(a)
     island = _mesh_island(a.island, config=getattr(a, "config", None))
     remote = [r for r in (a.a, a.b) if _mesh_remote_ref(r) is not None]
     if len(remote) == 2:
@@ -49373,20 +50256,35 @@ def cmd_mesh_allow(a) -> int:
     extra = f", replies {replies}" if direction == "one-way" else ""
     until = f", until {flow['expires']}" if "expires" in flow else ""
     print(f"allowed {src} {arrow} {dst} ({direction}{extra}{until}) on island {island}, rev {doc['rev']}")
+    ways = [(src_aid, dst_aid)] + ([(dst_aid, src_aid)] if direction == "both" else [])
+
+    def blocked(now):   # a block for everybody isn't this pair's, so it stays
+        out = []
+        for (x, y), names in zip(ways, ((src, dst), (dst, src))):
+            for mine in (True, False) if "*" not in (x, y) else ():
+                one, all_, who = ("from_aid", "to_aid", x) if mine else ("to_aid", "from_aid", y)
+                if any(d[all_] == "*" and (d[one] == who or d[one] in same.get(who, ())) for d in now.get("denies", [])):
+                    out.append(RULES_TEXT_STILL_BLOCKED[mine].format(a=_mesh_clean(names[0], 80), b=_mesh_clean(names[1], 80)))
+        return out
+    rc = _mesh_say_in_force(
+        island, lambda now: any(f["id"] == flow["id"] for f in now["flows"])
+        and not any(is_pair(d, w) for d in now.get("denies", []) for w in ways),
+        lambda d: any(all("*" in (d[k], x) or d[k] == x or d[k] in same.get(x, ())
+                          for k, x in zip(("from_aid", "to_aid"), w)) for w in ways), blocked)
     if mesh_id or remote:
         row = dst_row or src_row or {}
         print(f"  the other host's {_mesh_describe(row)}" + (f", in mesh {mesh_id}" if mesh_id else "")
               + (" (a mesh aid taken as given: its owner was not looked up)" if row.get("source") == "aid" else ""))
-        print("  Running proxies pick this up within seconds. The other host needs the matching flow too "
+        print("  The other host needs the matching flow too "
               f"(there: `{PROG} mesh allow <its agent> <your agent's session>@<mesh>`).")
-        return 0
+        return rc
     for aid, label in ((src_aid, src), (dst_aid, dst)):
         n = sum(1 for f in doc["flows"] if aid != "*" and aid in (f["from_aid"], f["to_aid"]))
         if n >= MESH_WILDCARD_HINT_AT:
             print(f"{PROG}: note: {label} now has {n} explicit flows; one '*' flow (`{PROG} mesh allow {label} '*'`) "
                   "covers every agent of the island in a single entry", file=sys.stderr)
             break
-    return 0
+    return rc
 
 
 def _mesh_lets(f: dict, src_aid: str, dst_aid: str) -> bool:
@@ -49399,6 +50297,7 @@ def _mesh_lets(f: dict, src_aid: str, dst_aid: str) -> bool:
 
 
 def cmd_mesh_deny(a) -> int:
+    _mesh_refuse_unfollowed(a)
     island = _mesh_island(a.island, create=False, config=getattr(a, "config", None))
     if not island:
         print("no island yet: nothing to deny"); return 0
@@ -49511,18 +50410,43 @@ def cmd_mesh_deny(a) -> int:
         print(f"no flow matched (rev {doc['rev']})")
     else:
         print(f"island {island}, rev {doc['rev']}")
-    return 0
+    if a.flow_id and not (removed or lifted):   # nothing was changed; it may be a block of a second file
+        rows = _mesh_running_rules(island)
+        others = [o for o in _mesh_other_docs(island, rows)
+                  if o[1] is None or any(d["id"] == a.flow_id for d in o[1].get("denies") or [])]
+        _mesh_other_say(others, rows, lambda d: d["id"] == a.flow_id)
+        return int(any(o[1] is None for o in others) or bool(others) and rows is None
+                   or any(_mesh_unsure(r, others) for _n, r in rows or []))
+
+    def kept(now):
+        denies = now.get("denies", [])
+        if a.flow_id:
+            return not any(x["id"] == a.flow_id for x in now["flows"] + denies)
+        return all(any((x["from_aid"], x["to_aid"]) == w for x in denies)
+                   for w in ((src_aid, dst_aid), (dst_aid, src_aid))[:1 + both])
+    return _mesh_say_in_force(island, kept)
 
 
 def cmd_mesh_flows(a) -> int:
-    """`mesh flows`: the island's flows (was `mesh list`); `--running` shows the running proxies."""
+    """`mesh flows`: the island's flows (was `mesh list`); `--running` shows the running proxies. The exit code is 1 only when a
+    rules file can't be used: it shows the rules, so a cell that hasn't confirmed them is named and doesn't make it fail."""
     if getattr(a, "running", False):
         return cmd_mesh_running(a)
+    path = _mesh_rules_unfollowed(a.island, getattr(a, "config", None))
+    if path:
+        print(f"{PROG}: {_tilde(path)} is invalid ({MESH_FLOWS_WHY['unreadable']}); running proxies treat it as deny-all",
+              file=sys.stderr)
+        return 1
     island = _mesh_island(a.island, create=False, config=getattr(a, "config", None))
     if not island:
-        print("no island yet (created on the first `mesh allow`)"); return 0
+        print(json.dumps({"version": 1, "rev": 0, "flows": [], "not_confirmed": []}, indent=1) if getattr(a, "json", False) else
+              "no island yet (created on the first `mesh allow`)")
+        return 0
     path, _ = _mesh_flows_paths(island)
-    if _mesh_secure_tree(CFG_DIR, "mesh", island, create=False) is None:
+    rows = _mesh_running_rules(island)
+    others = _mesh_other_docs(island, rows)
+    unsure = [n for n, r in rows or [] if _mesh_unsure(r, others)]
+    if _mesh_secure_tree(CFG_DIR, "mesh", island, create=False) is None and not (others or rows or getattr(a, "json", False)):
         print(f"island {island}  rev 0")
         _mesh_print_policies()
         print("  (no flows: every agent is denied by default)"); return 0
@@ -49531,15 +50455,42 @@ def cmd_mesh_flows(a) -> int:
     except ValueError as e:
         print(f"{PROG}: {_tilde(path)} is invalid ({e}); running proxies treat it as deny-all", file=sys.stderr)
         return 1
+    try:
+        with open(path, "rb") as f:
+            want = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        want = None
+    late = [n for n, r in rows or [] if _mesh_unsure(r, others) or not _mesh_confirms(r, path, want, others)]
+    unseen = rows is None and any(d is None or d.get("denies") for _p, d, _w in others)
+    bad = any(d is None for _p, d, _w in others)
     if getattr(a, "json", False):
-        print(json.dumps(doc, indent=1)); return 0
+        doc["not_confirmed"] = None if rows is None else late   # None: a4sx can't see which cells run
+        if others:   # only with a second rules file: {path, denies, error, not_read_by} of each
+            doc["other_files"] = [{"path": p, "denies": (d or {}).get("denies") or [], "error": why or None, "not_read_by": None
+                                   if rows is None else [n for n, r in rows if not _mesh_same_file(p, r.get("other"))]}
+                                  for p, d, why in others]
+        print(json.dumps(doc, indent=1)); return int(bad)
     print(f"island {island}  rev {doc['rev']}  {_tilde(path)}")
     _mesh_print_policies()
+    for p, d, _why in others:
+        if d is not None:
+            shown = _mesh_clean(_tilde(p), 4096)
+            sure = not unsure and not unseen   # else only the path: not every running cell reads that file
+            print("  " + (RULES_TEXT_FROM_OTHER.format(path=shown) if sure else shown))
+            for x in d.get("denies") or []:
+                print(f"    {_mesh_clean(x['id'], 40)}  {_mesh_label(x, 'from')} -x-> {_mesh_label(x, 'to')}  deny")
+    _mesh_other_say(others, rows, lambda d: False)
+    if late:
+        print(RULES_TEXT_NOT_ALL_YET.format(cells=", ".join(_mesh_clean(n, 48) for n in late)), file=sys.stderr)
+    elif unseen:
+        print(RULES_TEXT_CANT_SEE, file=sys.stderr)
+    if others:
+        print("  " + RULES_TEXT_FROM.format(path=_tilde(path)))
     for d in doc.get("denies") or []:
         print(f"  {d['id']}  {_mesh_label(d, 'from')} -x-> {_mesh_label(d, 'to')}  deny (beats every allow and the "
               "mesh policy)")
     if not doc["flows"]:
-        print("  (no flows: every agent is denied by default)"); return 0
+        print("  (no flows: every agent is denied by default)"); return int(bad)
     now = time.time()
     inactive = _mesh_grants_inactive()
     for f in doc["flows"]:
@@ -49553,7 +50504,7 @@ def cmd_mesh_flows(a) -> int:
                if f.get("id") in inactive else "")
         print(f"  {f['id']}  {_mesh_label(f, 'from')} {arrow} {_mesh_label(f, 'to')}  {f['direction']}{rep}{exp}{note}"
               f"{off}")
-    return 0
+    return int(bad)
 
 
 MESH_POLICY_BY = {"open": "open by policy: every session of that mesh may message it and receive from it",
@@ -49869,6 +50820,13 @@ def mesh_verify_revocation_list(jws, jwks, issuer: str, mesh_id: str, last_seq=N
     return c
 
 
+def _mv_list_fresh(lst, now) -> bool:
+    """An accepted list that `now` lies within: before its `exp`, and not so long before its `iat` that the clock must
+    have gone back since it was accepted (§4.7: 5 s on top of the skew)."""
+    iat = lst.get("iat") if lst is not None else None
+    return lst is not None and lst["exp"] > now and not (_mv_int(iat) and iat > now + MESH_SKEW_S + 5)
+
+
 def _mv_revoked(entries, ids, iat: int, kinds=None) -> bool:
     return any(e["id"] in ids and iat <= e["at"] and (kinds is None or e["kind"] in kinds) for e in entries)
 
@@ -49908,12 +50866,12 @@ def mesh_verify_peer(member_token, *, peer_spki_der: bytes, own_mesh_id: str, jw
         if not isinstance(laud, list) or len(laud) != 2 or own_mesh_id not in laud or aud not in laud \
                 or not isinstance(link.get("sub"), str) or not link["sub"]:
             raise MeshVerifyError("federation_invalid")
-        if own is None or own["exp"] <= now:
+        if not _mv_list_fresh(own, now):
             raise MeshVerifyError("revocation_stale")
         if own.get("feds", {}).get(link.get("sub")) != link.get("epoch") or not _mv_int(link.get("epoch")):
             raise MeshVerifyError("federation_invalid")
     lst = (lists or {}).get(aud)                                                # step 8
-    if lst is None or lst["exp"] <= now:
+    if not _mv_list_fresh(lst, now):
         raise MeshVerifyError("revocation_stale")
     for lc in ((lst,) if link is None else (lst, lists[own_mesh_id])):
         if lc.get("mesh_status") != "active":
@@ -55629,6 +56587,14 @@ ME_PIN_CHAT_OFF_WHY = {
 ME_PIN_TEXT_REFUSED = ("«{cell}» refused your You cell's chain ({why}); nothing was confirmed. If your person really "
                        "made a new You cell, run `{prog} mesh me forget-pin --cell {cell}`.")
 ME_PIN_TEXT_FORGOT = "«{cell}» forgot its pin of your You cell; run `{prog} mesh me pin --cell {cell}` to confirm the new one."
+# Said after ME_PIN_TEXT_FORGOT, only when the proxy's answer has a number (`dropped`).
+# approved (ultratux-cell, 2026-12-22), verbatim — texts-me-pin-dropped-1, a4sx msg c703d2fa
+ME_PIN_TEXT_DROPPED_ONE = "1 message from your You tab was still waiting; it was dropped and «{cell}» won't get it."
+ME_PIN_TEXT_DROPPED = "{n} messages from your You tab were still waiting; they were dropped and «{cell}» won't get them."
+# only when the proxy's answer has the number (`arriving`)
+# approved (ultratux-cell, 2026-12-22), verbatim — ultratux-cell-msg-7ebeb523
+ME_PIN_TEXT_ARRIVING_ONE = "1 message was already on its way to «{cell}» and may still arrive."
+ME_PIN_TEXT_ARRIVING = "{n} messages were already on their way to «{cell}» and may still arrive."
 ME_PIN_TEXT_FINGERPRINT = "Your You cell as «{cell}» pinned it: {words} (confirmed)"   # 8 words: cell01 OK (#2693)
 ME_PIN_TEXT_FINGERPRINT_NEW = "Your You cell as «{cell}» pinned it: not confirmed yet (`{prog} mesh me pin --cell {cell}`)."
 ME_PIN_TEXT_FULL = "Full check: {full}"
@@ -55681,7 +56647,7 @@ def _me_pin_ask(t: dict, cell: str, req: dict, soft: tuple = ()) -> dict:
             sys.exit(f"{PROG}: " + ME_PIN_TEXT_NO_HUMAN.format(cell=cell))
         if err == "locked":
             sys.exit(f"{PROG}: " + ME_PIN_TEXT_LOCKED.format(cell=cell, prog=PROG))
-        if err in ("no_crypto", "mismatch") and isinstance(got.get("text"), str):
+        if err in ("no_crypto", "mismatch", "pin_damaged") and isinstance(got.get("text"), str):
             sys.exit(f"{PROG}: " + _mesh_clean(got["text"], 600))
         if err in ("pin_mismatch", "rollback", "fork", "suite_downgrade", "root_binding", "signature", "shape"):
             sys.exit(f"{PROG}: " + ME_PIN_TEXT_REFUSED.format(cell=cell, why=_mesh_clean(err), prog=PROG))
@@ -55717,8 +56683,13 @@ def cmd_mesh_me_pin(a) -> int:
             if not yes:
                 print(ME_PIN_TEXT_NOT_CHANGED)
                 return 1
-        _me_pin_ask(t, cell, {"op": "forget_pin", "allow_legacy": legacy})
+        got = _me_pin_ask(t, cell, {"op": "forget_pin", "allow_legacy": legacy})
         print(ME_PIN_TEXT_FORGOT.format(cell=cell, prog=PROG))
+        for k, one, more in (("dropped", ME_PIN_TEXT_DROPPED_ONE, ME_PIN_TEXT_DROPPED),
+                             ("arriving", ME_PIN_TEXT_ARRIVING_ONE, ME_PIN_TEXT_ARRIVING)):
+            n = got.get(k)   # optional: an older proxy doesn't say it
+            if isinstance(n, int) and not isinstance(n, bool) and 0 < n <= 9999:
+                print((one if n == 1 else more).format(n=n, cell=cell))
         return 0
     if action == "fingerprint":
         got = _me_pin_ask(t, cell, {"op": "fingerprint"})
@@ -58730,13 +59701,39 @@ def _mesh_cell_redeem(base: str, code: str, label: str, seen: dict | None = None
     sys.exit(f"{PROG}: nothing was stored")
 
 
-def _mesh_cell_redeem_store(base: str, code: str, yes: bool = False, ask: bool = True) -> dict:
+# tester-approved (wsl-cell, 2026-12-22), verbatim — a4sx msg bc783f93
+MESH_TEXT_CODE_WRONG_MESH = ("This code is for a cell in the mesh «{got}», not in «{want}». The cell was removed again, "
+                             "and nothing was stored. The code is used up; get a new one for the mesh you want.")
+# tester-approved (wsl-cell, 2026-12-22), verbatim — a4sx msg bc783f93
+MESH_TEXT_CODE_WRONG_MESH_KEPT = ("This code is for a cell in the mesh «{got}», not in «{want}». The cell wasn't stored "
+                                  "here, and a4sx couldn't confirm that it was removed. Remove it in the mesh console, "
+                                  "{url}. The code is used up; get a new one for the mesh you want.")
+# tester-approved (wsl-cell, 2026-12-22), verbatim — a4sx msg bc783f93
+MESH_TEXT_PROVISION_WRONG_MESH = ("The server created this cell in the mesh «{got}», not in «{want}». It was removed "
+                                  "again, and nothing was stored.")
+# tester-approved (wsl-cell, 2026-12-22), verbatim — a4sx msg bc783f93
+MESH_TEXT_PROVISION_WRONG_MESH_KEPT = ("The server created this cell in the mesh «{got}», not in «{want}». It wasn't "
+                                       "stored here, and a4sx couldn't confirm that it was removed. Remove it in the "
+                                       "mesh console, {url}.")
+
+
+def _mesh_cell_redeem_store(base: str, code: str, yes: bool = False, ask: bool = True, want_mesh: str | None = None,
+                            provisioned: bool = False) -> dict:
     """Redeem `code` and store its cell's key; returns the stored cell (as _mesh_stored_cells lists it). `ask`: the
-    running cells that would leave the mesh are named first (credstore-warn; False: the caller asked already)."""
+    running cells that would leave the mesh are named first (credstore-warn; False: the caller asked already).
+    `want_mesh` (an id): a cell in another mesh is removed again and nothing is stored. `provisioned`: the code came
+    from a provisioning token, so the person never saw one."""
     import socket as _so
     if ask:
         _mesh_key_store_ask(yes, code=True)   # before the code is spent
     reply = _mesh_cell_redeem(base, code, _mesh_code_label(_so.gethostname(), "cell key"))
+    got = _mesh_cell_reply(reply) if want_mesh is not None else None
+    if got is not None and got[0] != want_mesh:   # by id, before anything of this host is read or written
+        removed = _cell_attach_revoke(base, reply)
+        text = ((MESH_TEXT_PROVISION_WRONG_MESH if removed else MESH_TEXT_PROVISION_WRONG_MESH_KEPT) if provisioned else
+                (MESH_TEXT_CODE_WRONG_MESH if removed else MESH_TEXT_CODE_WRONG_MESH_KEPT))
+        url = f"{_scheme_for(base)}://{base}{MESH_CONSOLE_CELLS}"
+        sys.exit(f"{PROG}: " + text.format(got=got[0], want=want_mesh, url=url))
     return _mesh_cell_store_reply(base, reply)
 
 
@@ -58859,8 +59856,8 @@ def _mesh_cell_store_reply(base: str, reply: dict, moved: bool = False) -> dict:
         if moved:
             sys.exit(f"{PROG}: the server answered with a key that is not a key for one cell, so nothing was stored "
                      "or started. Run the same command again; if it keeps happening, the server needs a fix")
-        if isinstance(reply.get("token"), str):
-            _mesh_revoke_quiet(base, reply["token"])
+        if not _cell_attach_revoke(base, reply):
+            sys.exit(f"{PROG}: " + CELL_ATTACH_TEXT_NOT_ONE_KEPT.format(url=_deploy_console_url(base)))
         sys.exit(f"{PROG}: the server answered with a key that is not a key for one cell; it was revoked and "
                  "nothing was stored")
     mid, iid, name = got
@@ -59059,7 +60056,9 @@ def _mesh_cell_provision_store(base: str, path: str, mesh: str, name: str, yes: 
     _mesh_key_store_ask(yes, code=True)   # credstore-warn: before the cell is created
     got = _mesh_cell_provision(base, path, mesh, name)
     code = got["code"]
-    cell = _mesh_cell_redeem_store(base, code, ask=False)
+    # `mesh` may be a name, which the server resolved: then the cell must be where it says it created it
+    want = next((m for m in (mesh, got.get("mesh_id")) if isinstance(m, str) and MESH_ID_RE.fullmatch(m)), None)
+    cell = _mesh_cell_redeem_store(base, code, ask=False, want_mesh=want, provisioned=True)
     del code
     pb = got.get("provisioned_by") if isinstance(got.get("provisioned_by"), dict) else {}
     left = got.get("cells_left") if isinstance(got.get("cells_left"), int) else "?"
@@ -59250,6 +60249,8 @@ def _cell_start_here(name: str, mesh_id: str | None, precheck=None, moved: dict 
             and isinstance(kid, str) and re.fullmatch(r"mky_[0-9a-f]{32}", kid)):
         _mesh_err(st, r, "looking up the cell")
         sys.exit(f"{PROG}: nothing was started")
+    if mesh_id is not None and mid != mesh_id:   # by id, before the re-key: the other computer keeps the cell
+        sys.exit(f"{PROG}: the cell «{name}» is in {mid}, not in {mesh_id}.")
     if loc.get("running") is True:
         sys.exit(f"{PROG}: " + _cell_running_text(name, loc))
     if precheck is not None:
@@ -61457,7 +62458,7 @@ def _launch_cell(a) -> None:
             _mesh_key_store_ask(bool(getattr(a, "yes", False)), code=True)
             if code is None:
                 code = _mesh_read_cell_code(v)
-            cell = _mesh_cell_redeem_store(_mesh_reg_base(), code, ask=False)
+            cell = _mesh_cell_redeem_store(_mesh_reg_base(), code, ask=False, want_mesh=want_mesh)
             del code
         redeemed = True
         _mesh_cells_list()   # the new cell joins this host's cell list
@@ -61581,7 +62582,7 @@ def cmd_mesh_cell_claim(a) -> int:
             #: tester-approved (cell01, 2026-12-06), verbatim — a4sx msg 682fa184
             sys.exit(f"{PROG}: --mesh takes a mesh id (msh_…); nothing was sent")
     base = _mesh_reg_base()
-    entry = _mesh_cell_claim(a, base, "mesh cell claim", want_mesh=want_mesh, refuse_other_mesh_on_yes=True)
+    entry = _mesh_cell_claim(a, base, "mesh cell claim", want_mesh=want_mesh)
     if getattr(a, "json", False):
         print(json.dumps({
             "ok": True,
@@ -62516,11 +63517,11 @@ def _mesh_claim_keep_stored_key(base: str, key: str, path: str, mid: str | None,
                  f"{cname}`), then start again")
 
 
-def _mesh_cell_claim(a, base: str, flag: str, precheck=None, want_mesh: str | None = None,
-                     refuse_other_mesh_on_yes: bool = False) -> dict:
+def _mesh_cell_claim(a, base: str, flag: str, precheck=None, want_mesh: str | None = None) -> dict:
     """§20: claim a new cell in the browser. The approved key stays in this process's memory until the person,
     shown where the cell landed, answers yes (or passed --yes); only then is it stored, listed, and made the default
     when none was set. No, end of input, Ctrl-C, denied, expired: nothing is stored (a key that arrived is revoked).
+    With --yes nobody is asked, so a cell in another mesh than `want_mesh` (compared by id) is refused the same way.
     Returns the cell's list entry (with `path`)."""
     yes = bool(getattr(a, "yes", False))
     if not yes and not sys.stdin.isatty():
@@ -62574,16 +63575,41 @@ def _mesh_cell_claim(a, base: str, flag: str, precheck=None, want_mesh: str | No
         key = reply.get("token") if isinstance(reply, dict) else None
         got = _mesh_claim_reply(reply)
         if got is None:
-            if isinstance(key, str):
-                _mesh_cell_revoke_new(base, key)
+            if not _cell_attach_revoke(base, reply):
+                sys.exit(f"{PROG}: " + CELL_ATTACH_TEXT_NOT_ONE_KEPT.format(url=_deploy_console_url(base)))
             sys.exit(f"{PROG}: the server answered with a key that is not a key for one cell; it was revoked and "
                      "nothing was stored")
-        del reply
         mid, iid, cname = got["mesh_id"], got["instance_id"], got["name"]
         if not MESH_CELL_NAME_RE.fullmatch(cname):
-            _mesh_cell_revoke_new(base, key)
+            if not _cell_attach_revoke(base, reply):
+                sys.exit(f"{PROG}: " + CELL_ATTACH_TEXT_LONG_NAME_KEPT.format(name=_mesh_clean(cname),
+                                                                              url=_deploy_console_url(base)))
             sys.exit(f"{PROG}: the cell's name «{_mesh_clean(cname)}» has more than 48 characters, more than a "
                      "session name may have here; its key was revoked and nothing was stored")
+        del reply
+        if want_mesh and yes and mid != want_mesh:   # before anything of this host is read or written
+            _mesh_claim_landing({**got, "shown_mesh_name": got["mesh_name"]})
+            revoked = _mesh_cell_revoke_new(base, key)
+            got_where = f"mesh {mid}" if mid else "standalone"
+            url = f"{_scheme_for(base)}://{base}{MESH_CONSOLE_CELLS}"
+            if joined_via:   # the mesh the invite was for: nobody typed --mesh
+                text = ((CELL_ATTACH_TEXT_WRONG_MESH if revoked else CELL_ATTACH_TEXT_WRONG_MESH_KEPT) if mid else
+                        (CELL_ATTACH_TEXT_NO_MESH if revoked else CELL_ATTACH_TEXT_NO_MESH_KEPT))
+                sys.exit(f"{PROG}: " + text.format(got=mid, want=want_mesh, url=url))
+            if revoked:
+                #: tester-approved (cell01, 2026-12-06), verbatim — a4sx msg 682fa184
+                sys.exit(
+                    f"{PROG}: --mesh asked for {want_mesh}, but the browser approved {got_where}; "
+                    "with --yes nothing was stored and the new cell's key was revoked"
+                )
+            if not mid:
+                sys.exit(f"{PROG}: " + CELL_ATTACH_TEXT_NO_MESH_KEPT.format(want=want_mesh, url=url))
+            #: tester-approved (cell01, 2026-12-06), verbatim — a4sx msg 2545faeb
+            sys.exit(
+                f"{PROG}: --mesh asked for {want_mesh}, but the browser approved {got_where}; "
+                f"with --yes nothing was stored (revoking the unused key on the server failed: "
+                f"remove the cell «{cname}» on its mesh's Cells tab in the console)"
+            )
         path = _mesh_cell_key_path(mid, cname) if mid else _mesh_standalone_key_path(cname)
         _mesh_claim_keep_stored_key(base, key, path, mid, cname)
         mname = got["mesh_name"] if isinstance(got["mesh_name"], str) and MESH_REG_NAME_RE.fullmatch(
@@ -62591,23 +63617,8 @@ def _mesh_cell_claim(a, base: str, flag: str, precheck=None, want_mesh: str | No
         _mesh_claim_landing({**got, "shown_mesh_name": got["mesh_name"]})
         if mid:
             _mesh_hub_only_note(base, mid, key)   # pnp hub §2: the server's sentence, before "Start this cell?"
-        if refuse_other_mesh_on_yes and want_mesh and yes and mid != want_mesh:
-            revoked = _mesh_cell_revoke_new(base, key)
-            got_where = f"mesh {mid}" if mid else "standalone"
-            if revoked:
-                #: tester-approved (cell01, 2026-12-06), verbatim — a4sx msg 682fa184
-                sys.exit(
-                    f"{PROG}: --mesh asked for {want_mesh}, but the browser approved {got_where}; "
-                    "with --yes nothing was stored and the new cell's key was revoked"
-                )
-            #: tester-approved (cell01, 2026-12-06), verbatim — a4sx msg 2545faeb
-            sys.exit(
-                f"{PROG}: --mesh asked for {want_mesh}, but the browser approved {got_where}; "
-                f"with --yes nothing was stored (revoking the unused key on the server failed: "
-                f"remove the cell «{cname}» on its mesh's Cells tab in the console)"
-            )
         if mid and want_mesh and mid != want_mesh and not yes:   # #1801: said before the question, never refused
-            # after it; with --yes nobody answers it, so _launch_cell refuses the other mesh as before (#1804 review)
+            # after it; with --yes nobody answers it: refused above
             print(f"{PROG}: " + (JOIN_TEXT_OTHER_MESH if joined_via else MESH_TEXT_CLAIM_OTHER_MESH).format(
                 want=want_mesh), file=sys.stderr)
         if not _mesh_claim_confirm("Start this cell?" if mid else "Keep this cell on this host?", yes):
@@ -62654,8 +63665,8 @@ def _mesh_hub_only_note(base: str, mesh_id: str, key: str) -> None:
 
 def _mesh_claim_landing(c: dict) -> None:
     """Where the claimed cell landed (§20.13): the mesh, or standalone, and the account that approved it."""
-    by = (f", approved by «{_mesh_claim_show(c['approved_by'], 80)}»"
-          if isinstance(c.get("approved_by"), str) and c["approved_by"] else "")
+    who = _cell_attach_person(c.get("approved_by"))
+    by = f", approved by «{who}»" if who else ""
     where = (f"in the mesh «{_mesh_claim_show(c.get('shown_mesh_name') or c['mesh_id'], 64)}»" if c["mesh_id"]
              else "standalone (in no mesh yet)")
     print(f"\n{PROG}: the cell «{c['name']}» ({c['instance_id']}) is {where}{by}.", file=sys.stderr)
@@ -62698,6 +63709,41 @@ CELL_ATTACH_TEXT_WAITING = ("Waiting for your approval in the browser (it expire
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 735c5e6d
 CELL_ATTACH_TEXT_DONE = ("This Claude Code session is now the a4sx cell «{cell}» in «{mesh}». Messages from other "
                          "cells arrive here as background events.")
+# tester-approved (cell01, 2026-12-22), verbatim — a4sx msg 981d6119
+CELL_ATTACH_TEXT_NOW = "This session is now the cell «{name}» in the mesh «{mesh}», approved by «{person}»."
+# tester-approved (cell01, 2026-12-22), verbatim — a4sx msg 981d6119
+CELL_ATTACH_TEXT_KEEP_PRIVATE = ("Don't give this link or code to anyone. Whoever approves it can write to this "
+                                 "session.")
+# tester-approved (cell01, 2026-12-22), verbatim — a4sx msg 981d6119
+CELL_ATTACH_TEXT_WRONG_MESH = ("This cell was approved for the mesh «{got}», not for «{want}». It was removed again, "
+                               "and nothing was stored.")
+# tester-approved (cell01, 2026-12-22), verbatim — a4sx msg 981d6119
+CELL_ATTACH_TEXT_WRONG_MESH_KEPT = ("This cell was approved for the mesh «{got}», not for «{want}». Nothing was stored "
+                                    "here, but the cell couldn't be removed. Remove it on the page of that mesh.")
+# tester-approved (kartanwk8-cell01, 2026-12-22), verbatim — a4sx msg 8a35fc30
+CELL_ATTACH_TEXT_NO_MESH = ("This cell was approved without a mesh, not for «{want}». It was removed again, and nothing "
+                            "was stored.")
+# tester-approved (wsl-cell, 2026-12-22), verbatim — a4sx msg 68e313ff
+CELL_ATTACH_TEXT_NO_MESH_KEPT = ("This cell was approved without a mesh, not for «{want}». It wasn't stored here, and a4sx "
+                                 "couldn't confirm that it was removed. Remove it in the mesh console, {url}.")
+# tester-approved (builder-clients, 2026-12-23), verbatim — a4sx msg 3facb2b0
+CELL_ATTACH_TEXT_LATE_KEPT = ("An earlier link of this session was approved too late. Its cell wasn't stored here and can't "
+                              "reach this session, but a4sx couldn't confirm that it was removed. If you approved it, "
+                              "remove it in the mesh console, {url}. If you didn't, someone else used that link.")
+# tester-approved (builder-clients, 2026-12-23), verbatim — a4sx msg 3facb2b0
+CELL_ATTACH_TEXT_NOT_ONE_KEPT = ("the server's answer doesn't hold a key for exactly one cell. Nothing was stored, and a4sx "
+                                 "couldn't confirm that the key was revoked. Check your cells in the mesh console, {url}.")
+# tester-approved (builder-clients, 2026-12-23), verbatim — a4sx msg 3facb2b0
+CELL_ATTACH_TEXT_LONG_NAME_KEPT = ("the cell's name «{name}» has more than 48 characters, more than a session name may have "
+                                   "here. Nothing was stored, and a4sx couldn't confirm that its key was revoked. Remove "
+                                   "the cell in the mesh console, {url}.")
+# tester-approved (kartanwk8-cell01, 2026-12-22), verbatim — a4sx msg 8a35fc30
+CELL_ATTACH_TEXT_APPROVER_UNKNOWN = ("The server didn't say who approved it. Check this cell in the mesh console: "
+                                     "{url}.")
+# tester-approved (builder-clients, 2026-12-22), verbatim — a4sx msg bca86e7c
+CELL_ATTACH_TEXT_APPROVER_END = ("If it isn't in your list there, check that you're signed in with the right account. If "
+                                 "you are, someone else may have approved it: run `{stop}`, then `{forget}` to end it "
+                                 "here.")
 # tester-approved (cell01, 2026-12-18), verbatim — a4sx msg 37499e71
 CELL_ATTACH_TEXT_AGAIN = ("Cell «{cell}» is attached to «{mesh}» again. Its Claude Code session receives messages once "
                           "its message watch runs.")
@@ -62715,6 +63761,14 @@ CELL_ATTACH_TEXT_RUNNING_ELSEWHERE = ("not attached: «{name}» is running from 
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 735c5e6d
 CELL_ATTACH_TEXT_NO_SESSION = ("not attached: run this inside a Claude Code session (no Claude Code process was found "
                                "above this command). Nothing was changed.")
+# tester-approved (cell01, 2026-12-23), verbatim — a4sx msg 865bcc3a
+CELL_ATTACH_TEXT_LONG_STATE = ("This cell can't be attached: the path of the state folder {dir} is too long ({n} bytes, "
+                               "at most {max}).")
+# Follows CELL_ATTACH_TEXT_LONG_STATE where the program takes the variable (Claude Code).
+# tester-approved (cell01, 2026-12-23), verbatim — a4sx msg 865bcc3a
+CELL_ATTACH_TEXT_LONG_STATE_WAY = ("Set XDG_STATE_HOME to a new private folder with a shorter path, here and where you "
+                                   "start Claude Code. Then start Claude Code again and attach there. A link to this "
+                                   "folder doesn't help. Cells stored in this folder aren't seen from the new one.")
 # tester-approved (cell01, 2026-12-17), verbatim — a4sx msg 735c5e6d
 CELL_ATTACH_TEXT_REBOUND = ("«{cell}» moved to this session; the session it was attached to before no longer gets its "
                             "messages.")
@@ -62802,6 +63856,7 @@ CELL_ATTACH_TARGET_RUNTIMES = ("node", "node.exe", "bun", "bun.exe", "deno", "de
 CCA_PLUGIN_HOOK_SOURCES = ("startup", "resume", "compact", "clear", "fork")
 CELL_ATTACH_TARGET_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$")
 
+CELL_ATTACH_BLANKS = "\u115f\u1160\u2800\u3164\uffa0\U0001d159"   # letters and symbols that show nothing
 CELL_ATTACH_FLAG = "cell attach"               # what _mesh_claim_wait's texts get as their {flag} (replaced, see the poller)
 CELL_ATTACH_HARNESS = "claude-attach"          # the proxy's --harness-kind for an attached Claude Code session
 CELL_ATTACH_HARNESS_AGY = "agy-attach"         # the proxy's --harness-kind for an attached Antigravity session
@@ -62906,6 +63961,25 @@ def _cell_attach_proxy_dir(instance_id: str) -> str:
     return os.path.join(_cca_dir(), CELL_ATTACH_PROXY_DIR, hashlib.sha256(instance_id.encode()).hexdigest()[:16])
 
 
+def _cell_attach_too_long() -> str | None:
+    """CELL_ATTACH_TEXT_LONG_STATE when no attached cell's proxy could make its sockets below this state home, else
+    None. Every cell's folder name has 16 characters, so this is known before there is a cell. Writes nothing. On
+    Windows no socket lies there (named pipes): the ipc-proxy's own one counts, with _win_sock_path_check's text."""
+    if pf_win():
+        try:
+            _win_sock_path_check(_deploy_cfg())
+        except ConfigError as e:
+            return str(e)
+        return None
+    long = _proxy_dir_too_long(os.path.join(_cca_root(), CELL_ATTACH_PROXY_DIR, "0" * 16))
+    if not long:
+        return None
+    home = os.path.realpath(_state_home())
+    size = len(os.fsencode(home))
+    return (CELL_ATTACH_TEXT_LONG_STATE.format(dir=_mesh_clean(home, 400), n=size, max=size - (long[0] - long[1]))
+            + " " + CELL_ATTACH_TEXT_LONG_STATE_WAY)
+
+
 def _cell_attach_proxy_file(cfg: dict | None = None) -> str:
     """The ipc-proxy an attached cell runs. W1c: with ipc.impl go (A4SX_IPC_PROXY_IMPL, else the config; `cell attach`
     has no flag for it) the Go binary from A4SX_IPC_PROXY_BIN, checked with its own `mesh-capabilities` (mesh mode,
@@ -62982,10 +64056,13 @@ def _cell_attach_proxy_argv(entry: dict) -> tuple[list, tuple]:
     pre = _cell_attach_proxy_pre(entry)
     name = pre["name"]
     d = _cell_attach_proxy_dir(entry["instance_id"])
+    long = _cell_attach_too_long()   # `cell attach` said it before; a hook or the watch may start the proxy too
+    if long:
+        raise ConfigError(long)
     _deploy_proxy_prepare(d, name, pre["proxy_path"])   # identity and the guard's markers (claude/, run/)
     _ipc_recheck(pre["proxy_path"])   # as launch, right before the start: still ours, private, the pinned bytes
-    base = _ipc_proxy_argv(pre["proxy_path"]) + [
-        "run", "--agent", name, "--island", _deploy_island(), "--config-dir", os.path.join(d, DEPLOY_CLAUDE_DIR),
+    base = _ipc_run_argv(pre["proxy_path"], name, _deploy_island()) + [
+        "--config-dir", os.path.join(d, DEPLOY_CLAUDE_DIR),
         "--runtime-dir", os.path.join(d, "run"), "--state", _ipc_state_dir(name), "--harness-kind",
         CELL_ATTACH_HARNESS, "--attach-dir", _cca_dir()]
     argv, fds, _tick = _mesh_launch_parts(pre, base, None, {})
@@ -63029,7 +64106,12 @@ def _cell_attach_proxy_foreign(st: dict, iid: str) -> bool:
             same_py = os.path.realpath(str(st.get("python"))) == os.path.realpath(sys.executable)
         except (OSError, ValueError):
             same_py = False
-        return not (same_py and st.get("proxy_sha") == IPC_PROXY_SHA and st.get("client_version") == __version__)
+        # The program file's own proxy can't read an ipc_proxy.py of its own (it's inside the program), so its state
+        # says proxy_sha null: there the program and the version say whether it is this build. Without this, every
+        # `cell attach` in an attached session stopped and restarted its own proxy.
+        same_build = (len(argv) > 1 and str(argv[1]) == SELF_IPC_PROXY_CMD
+                      if _frozen() and st.get("proxy_sha") is None else st.get("proxy_sha") == IPC_PROXY_SHA)
+        return not (same_py and same_build and st.get("client_version") == __version__)
     try:   # an older proxy without them: its argv (and it counts as older when that lacks them too)
         same_py = os.path.realpath(str(argv[0])) == os.path.realpath(sys.executable)
     except (OSError, ValueError):
@@ -63251,6 +64333,11 @@ def _cell_attach_start_proxy(entry: dict) -> dict | None:
 
 
 # --- the claim status file: A/claims/<sha256(session id)[:32]>.json (never the poll secret, never a key) ---------------
+def _cell_attach_claim_ended(session_id: str) -> str:
+    """The mark beside a claim status that couldn't be removed: its link has ended all the same."""
+    return os.path.join(_cca_root(), "claims", hashlib.sha256(session_id.encode()).hexdigest()[:32] + ".ended")
+
+
 def _cell_attach_claim_status_path(session_id: str) -> str:
     d = _ipc_secure_dir(os.path.join(_cca_dir(), "claims"), _state_home())
     return os.path.join(d, hashlib.sha256(session_id.encode()).hexdigest()[:32] + ".json")
@@ -63270,33 +64357,72 @@ class _CellAttachClaimLock:
         return False
 
 
-def _cell_attach_claim_status_read(session_id: str) -> dict | None:
-    d = _cell_attach_claim_status_read_path(_cell_attach_claim_status_path(session_id))
-    return d
+def _cell_attach_claim_status_read(session_id: str, sure: bool = False) -> dict | None:
+    """`sure`: a file that is there but can't be read is waited for, up to 2 s, and then a ConfigError."""
+    if os.path.lexists(_cell_attach_claim_ended(session_id)):
+        return None
+    try:
+        path = _cell_attach_claim_status_path(session_id)
+    except ConfigError:   # it looks at the folder's files too
+        if sure:
+            raise
+        return None
 
-
-def _cell_attach_claim_status_read_path(path: str) -> dict | None:
-    d = _cell_attach_read_json(path)
-    return d if d and d.get("v") == 1 and isinstance(d.get("state"), str) else None
+    def read() -> bytes:
+        with os.fdopen(pf_open_regular(path), "rb") as f:
+            return f.read(CELL_ATTACH_FILE_MAX + 1)
+    try:
+        raw = _pf_win_wait_read(read) if sure else read()
+        d = json.loads(raw.decode("utf-8")) if len(raw) <= CELL_ATTACH_FILE_MAX else None
+    except OSError as e:
+        if sure and not isinstance(e, FileNotFoundError) and (os.path.isfile(path) or not os.path.lexists(path)):
+            raise ConfigError(f"cannot read {path}: {e.strerror or e}") from None
+        return None
+    except ValueError:
+        return None
+    return d if isinstance(d, dict) and d.get("v") == 1 and isinstance(d.get("state"), str) else None
 
 
 def _cell_attach_claim_status_write(session_id: str, doc: dict, only_if_state: str | None = None) -> bool:
     """Write (merge into) the claim status; with `only_if_state`, only while the file still says that state."""
     path = _cell_attach_claim_status_path(session_id)
     with _CellAttachClaimLock():
-        old = _cell_attach_claim_status_read_path(path)
+        old = _cell_attach_claim_status_read(session_id, sure=True)
         if only_if_state is not None and (old or {}).get("state") != only_if_state:
             return False
         new = {**(old or {}), **doc, "v": 1}
         pf_write_private(path, json.dumps(new, sort_keys=True).encode())
+        if "verification_url" in doc:   # a new link: the mark was for the one before
+            ended = _cell_attach_claim_ended(session_id)
+            try:
+                _pf_win_wait_read(lambda: os.remove(ended))
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                raise ConfigError(f"cannot write {ended}: {e.strerror or e}") from None
     return True
 
 
-def _cell_attach_claim_status_drop(session_id: str) -> None:
+def _cell_attach_claim_status_drop(session_id: str) -> str | None:
+    """Remove the claim status; a busy file is waited for, up to 2 s. One that stays is marked as ended, and the answer
+    says why it stayed (else None)."""
+    ended = _cell_attach_claim_ended(session_id)
+    path = ended[:-len(".ended")] + ".json"
     try:
-        os.remove(_cell_attach_claim_status_path(session_id))
-    except (OSError, ConfigError):
+        _pf_win_wait_read(lambda: os.remove(path))
+    except FileNotFoundError:
         pass
+    except OSError as e:
+        try:
+            pf_write_private(ended, b"{}")
+        except (OSError, ConfigError):
+            pass
+        return f"cannot write {path}: {e.strerror or e}"
+    try:
+        os.remove(ended)
+    except OSError:
+        pass
+    return None
 
 
 def _cell_attach_poller_live(c: dict) -> bool:
@@ -63331,6 +64457,38 @@ def _cc_plugin_status() -> str:
         if _sha256_file(os.path.join(m, *rel.split("/"))) != want:
             return "stale"
     return "installed"
+
+
+def _cc_plugin_older() -> str | None:
+    """The line for a launch when the registered plugin runs an older a4sx from another path, else None. Only said,
+    never corrected: it may be someone's development setup."""
+    rec = _cell_attach_read_json(os.path.join(_cc_plugin_dir(), CC_PLUGIN_INSTALL_FILE)) or {}
+    ver, path = rec.get("version"), rec.get("exe") or rec.get("cli")   # the Go program's record has exe
+    if rec.get("registered") is not True or not isinstance(path, str) or _update_newer(__version__, ver) is None:
+        return None
+    try:
+        here = _cca_commands()["cli"]
+    except Exception:   # noqa: BLE001
+        return None
+    if os.path.normcase(path) == os.path.normcase(here):   # updated in place: the plugin runs this one already
+        return None
+    return CC_PLUGIN_TEXT_OLDER.format(ver=ver, path=_mesh_clean(_tilde(path), 300), cur=__version__, prog=PROG)
+
+
+def _cc_plugin_older_once() -> str | None:
+    """_cc_plugin_older, said once for the two versions and not at every launch (the Go program's file too)."""
+    line, said = _cc_plugin_older(), os.path.join(_cc_plugin_dir(), CC_PLUGIN_OLDER_SAID_FILE)
+    if line is None:
+        return None
+    ver = (_cell_attach_read_json(os.path.join(_cc_plugin_dir(), CC_PLUGIN_INSTALL_FILE)) or {}).get("version")
+    old = _cell_attach_read_json(said) or {}
+    if (old.get("plugin"), old.get("a4sx")) == (ver, __version__):
+        return None
+    try:
+        _cca_write(said, {"v": 1, "plugin": ver, "a4sx": __version__})
+    except OSError:   # not written: said again
+        pass
+    return line
 
 
 # --- `cell attach` -------------------------------------------------------------------------------------------------------
@@ -63430,6 +64588,9 @@ def _cell_attach_attached(a, sid: str, entry: dict, proxy: str, rebound: bool = 
            "say": ([CELL_ATTACH_TEXT_REBOUND.format(cell=entry.get("name"))] if rebound else [])
            + [(CELL_ATTACH_TEXT_DONE if session else CELL_ATTACH_TEXT_AGAIN).format(cell=entry.get("name"),
                                                                                      mesh=mesh)]}
+    now = _cell_attach_now_text(entry) if session else None
+    if now:
+        doc["say"].append(now)
     doc.update(_cell_attach_common(a, sid))
     if isinstance(target_meta, dict):
         if "plugin_loaded" in target_meta:
@@ -63466,6 +64627,47 @@ def _cell_attach_attached(a, sid: str, entry: dict, proxy: str, rebound: bool = 
             cell=entry.get("name"), why=why, log=_CELL_ATTACH_LAST.get("log") or "-")))
         doc["say"].append(CELL_ATTACH_TEXT_RETRY.format(cell=entry.get("name"), prog=PROG))   # the cell is kept
     return _cell_attach_emit(a, doc)
+
+
+def _cell_attach_person(v) -> str:
+    """The approver's display name (chosen by them) as it may be printed: printable characters only, no «» that could
+    end the quote, at most 64; "" when nothing is left that can be seen."""
+    import unicodedata
+    name = _mesh_clean(v.replace("«", "").replace("»", ""), 64).strip() if isinstance(v, str) else ""
+    seen = any(unicodedata.category(c)[0] in "LNPS" and c not in CELL_ATTACH_BLANKS for c in name)
+    return name if seen else ""
+
+
+def _cell_attach_end_cmds(name: str, mid: str) -> dict:
+    """{"stop", "forget"}: the commands that end this cell here, as they can be typed. With --mesh unless the cell list
+    can be read and holds exactly one cell of this name (an ambiguous name is refused)."""
+    try:
+        lst = _mesh_cells_list_read()
+        one = not lst["_broken"] and sum(c["name"] == name for c in lst["cells"]) == 1
+    except (Exception, SystemExit):
+        one = False
+    return {k: shlex.join([PROG, "mesh", "cell", k, name] + ([] if one else ["--mesh", mid])) for k in ("stop", "forget")}
+
+
+def _cell_attach_now_text(entry: dict) -> str | None:
+    """Who approved the cell, from its sidecar: CELL_ATTACH_TEXT_NOW, or that the server named nobody. None for a cell
+    whose sidecar doesn't record it (stored another way, or by an older version)."""
+    mid, name = entry.get("mesh_id"), entry.get("name")
+    if not (isinstance(mid, str) and MESH_ID_RE.fullmatch(mid) and isinstance(name, str)
+            and MESH_CELL_NAME_RE.fullmatch(name)):
+        return None
+    path = _mesh_cell_key_path(mid, name)
+    meta = _mesh_key_meta(path, offer=False) or {}
+    if not isinstance(meta.get("approved_by"), str) or meta.get("instance_id") != entry.get("instance_id"):
+        return None
+    who = _cell_attach_person(meta["approved_by"])
+    if who:
+        return CELL_ATTACH_TEXT_NOW.format(name=name, mesh=_mesh_clean(entry.get("mesh_name") or mid, 68), person=who)
+    try:   # the server this computer attached the cell to, never an address from an answer
+        return (CELL_ATTACH_TEXT_APPROVER_UNKNOWN.format(url=_deploy_console_url(_mesh_key_base(path))) + " "
+                + CELL_ATTACH_TEXT_APPROVER_END.format(**_cell_attach_end_cmds(name, mid)))
+    except (Exception, SystemExit):
+        return None
 
 
 def _cell_attach_proxy_status(entry: dict) -> dict | None:
@@ -63509,6 +64711,8 @@ def cmd_cell_attach(a) -> int:
         return _cell_attach_fail(a, store)
     if getattr(a, "cca_poll", False):
         return _cell_attach_poll_main()
+    if not getattr(a, "json", False) and _login_tty():   # an agent's own run leaves it for a person's
+        _mesh_two_files_once()
     try:
         return _cell_attach_run(a)
     except SystemExit as e:
@@ -64556,6 +65760,9 @@ def _cell_attach_target_run(a, name: str | None, want_mesh: str | None, join) ->
     existing = _cca_target_already_cell(pid, start, sid, cc_config, f)
     if existing is not None:
         return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_ALREADY_CELL.format(pid=pid, cell=existing))
+    long = _cell_attach_too_long()
+    if long:
+        return _cell_attach_fail(a, long)
     if not _mesh_server_spec_at_least(_mesh_reg_base(), CELL_ATTACH_TARGET_SPEC_MIN):
         return _cell_attach_fail(a, CELL_ATTACH_TEXT_TARGET_SERVER_OLD)
     target_payload = _cca_target_build_payload(pid, rec, start)
@@ -64567,6 +65774,7 @@ def _cell_attach_target_run(a, name: str | None, want_mesh: str | None, join) ->
     plugin_loaded = _cca_target_plugin_loaded(pid, start, sid)
     inbound_host_state = _cca_target_inbound_host_state(cc_config, cwd)
     os.makedirs(_state_home(), exist_ok=True)
+    _cell_attach_kept_say(sid)
     # Unconditional fresh browser confirmation: never reuse an existing claim or --as shortcut
     _cell_attach_claim_status_drop(sid)
     return _cell_attach_claim(a, sid, (pid, start), cwd, name, want_mesh, join,
@@ -64606,9 +65814,13 @@ def _cell_attach_run(a) -> int:
             return got
     if host is None:
         return _cell_attach_fail(a, CELL_ATTACH_TEXT_NO_SESSION)
+    long = _cell_attach_too_long()   # before anything is written, asked for or approved in the browser
+    if long:
+        return _cell_attach_fail(a, long)
     os.makedirs(_state_home(), exist_ok=True)   # _cca_dir makes A below it (a fresh macOS has no ~/.local/state)
     _cell_attach_plugin()
     sid, has_reg = _cell_attach_session(host)
+    _cell_attach_kept_say(sid)
     cwd = os.getcwd()
     if not has_reg:
         _cca_register(host, sid, "day0", cwd)
@@ -64624,7 +65836,8 @@ def _cell_attach_run(a) -> int:
     # 3. a claim for this session: waiting (shown again, no new claim), or its end (shown once)
     c = _cell_attach_claim_status_read(sid)
     if c and name is None:
-        if c.get("state") == "approve_in_browser" and _cell_attach_poller_live(c):
+        if (c.get("state") == "approve_in_browser" and _cell_attach_poller_live(c)
+                and want_mesh in (None, c.get("mesh_id"))):   # started for another mesh, or for any: a new claim
             return _cell_attach_pending(a, sid, c)
         if c.get("state") in ("denied", "expired", "standalone", "failed"):
             _cell_attach_claim_status_drop(sid)
@@ -64672,9 +65885,15 @@ def _cell_attach_restart(a, name: str, want_mesh: str | None) -> int | None:
     for r in _mesh_running_cells(None):
         if r["instance_id"] == entry["instance_id"] and not r.get("attached"):
             return _cell_attach_fail(a, CELL_ATTACH_TEXT_RUNNING_ELSEWHERE.format(name=entry["name"], prog=PROG))
+    stays = _cell_attach_claim_status_drop(sid)   # a link that still waits no longer counts
+    if stays:
+        return _cell_attach_fail(a, stays)
     if _cell_attach_live_ours(entry["instance_id"]):
         proxy = "running"
     else:
+        long = _cell_attach_too_long()
+        if long:
+            return _cell_attach_fail(a, long)
         proxy = "starting" if _cell_attach_start_proxy(entry) else "failed"
     return _cell_attach_attached(a, sid, entry, proxy, session=False)
 
@@ -64686,6 +65905,9 @@ def _cell_attach_as(a, sid: str, cwd: str, entry: dict, host=None) -> int:
         if r["instance_id"] == entry["instance_id"] and not r.get("attached"):
             return _cell_attach_fail(a, CELL_ATTACH_TEXT_RUNNING_ELSEWHERE.format(name=entry["name"], prog=PROG))
     rebound = _cell_attach_bound_elsewhere(entry["instance_id"], sid)
+    stays = _cell_attach_claim_status_drop(sid)   # a link that still waits no longer counts
+    if stays:
+        return _cell_attach_fail(a, stays)
     snap: dict = {}   # #3314: what this bind replaces, so a removed cell leaves the bindings as they were
     undo = (snap, _cca_bind(sid, entry, cwd, host, displaced=snap))
     if _cell_attach_live_ours(entry["instance_id"]):
@@ -64704,7 +65926,7 @@ def _cell_attach_pending(a, sid: str, c: dict) -> int:
     url, code = c.get("verification_url"), c.get("user_code")
     # 0.59.188 streamline (cell01 05c17fe0): the link, the code, the machine check and ONE short boundary line; the
     # phishing, person-only, waiting and --yes texts live in the plugin's SKILL.md and the guide, the agent's rule in N3
-    say = [CCA_TEXT_APPROVE_LEAD, url, MESH_TEXT_CLAIM_CODE.format(code=code)]
+    say = [CCA_TEXT_APPROVE_LEAD, url, MESH_TEXT_CLAIM_CODE.format(code=code), CELL_ATTACH_TEXT_KEEP_PRIVATE]
     if c.get("machine"):
         host = _mesh_clean(c.get("host") or "", 64)
         say.append(MESH_TEXT_CLAIM_CHECK_MACHINE.format(host=host) if host else MESH_TEXT_CLAIM_CHECK_MACHINE_NO_HOST)
@@ -64786,32 +66008,106 @@ def _cell_attach_claim(a, sid: str, host, cwd: str, name: str | None, want_mesh:
     return _cell_attach_pending(a, sid, c)
 
 
-def _cell_attach_store(base: str, reply) -> dict:
+def _cell_attach_claim_current(sid: str, claim_id: str) -> bool:
+    """The session still waits for exactly this claim: its status file is there and names it. A newer `cell attach` names
+    another one, and the attached answer and `--as` delete the file. Missing, marked as ended, or unreadable for 2 s: no."""
+    for n in range(3):
+        try:
+            c = _cell_attach_claim_status_read(sid, sure=True)
+        except (OSError, ConfigError):
+            return False
+        if c is not None:
+            url = c.get("verification_url")
+            return isinstance(url, str) and url.rpartition("#")[2] == claim_id
+        if n < 2:
+            time.sleep(0.1)   # Windows: it can't be opened while it is being replaced
+    return False
+
+
+def _cell_attach_revoke(base: str, reply) -> bool:
+    """Give the key of an approval that isn't kept back (it is only in memory); True when the server confirmed it."""
+    key = reply.get("token") if isinstance(reply, dict) else None
+    try:
+        return isinstance(key, str) and _mesh_cell_revoke_new(base, key)
+    except BaseException:   # noqa: BLE001 — also Ctrl-C: not confirmed, and still nothing is stored
+        return False
+
+
+def _cell_attach_kept_path(sid: str) -> str:
+    return _cell_attach_claim_status_path(sid)[:-5] + ".kept"
+
+
+def _cell_attach_give_back(sid: str, base: str, reply) -> None:
+    """The approval of a claim that no longer counts: its key goes back. When the server doesn't confirm that, the next
+    `cell attach` of this session says so (_cell_attach_kept_say)."""
+    if _cell_attach_revoke(base, reply):
+        return
+    try:
+        pf_write_private(_cell_attach_kept_path(sid), json.dumps({"v": 1, "base": base}).encode())
+    except (OSError, ConfigError) as e:
+        print(f"{PROG}: the note about the cell can't be written ({_mesh_clean(e, 200)})", file=sys.stderr)
+
+
+def _cell_attach_kept_say(sid: str) -> None:
+    """Put what _cell_attach_give_back left into this run's answer, once."""
+    try:
+        path = _cell_attach_kept_path(sid)
+        d = _cell_attach_read_json(path)
+        if d and isinstance(d.get("base"), str):
+            _CELL_ATTACH_PLUGIN_SAY.append(CELL_ATTACH_TEXT_LATE_KEPT.format(url=_deploy_console_url(d["base"])))
+            os.remove(path)
+    except (OSError, ConfigError):
+        pass
+
+
+def _cell_attach_wrong_mesh(base: str, reply, want: str | None) -> str | None:
+    """`--mesh`: the cell must be in exactly that mesh, compared by id (never a name). Else it is revoked before
+    anything is stored, and this is what to say. An answer that isn't a key for one cell is _cell_attach_store's."""
+    got = _mesh_claim_reply(reply) if want is not None else None
+    if got is None or got["mesh_id"] == want:
+        return None
+    removed = _cell_attach_revoke(base, reply)
+    if not got["mesh_id"]:
+        return (CELL_ATTACH_TEXT_NO_MESH if removed else CELL_ATTACH_TEXT_NO_MESH_KEPT).format(
+            want=want, url=_deploy_console_url(base))
+    return (CELL_ATTACH_TEXT_WRONG_MESH if removed else CELL_ATTACH_TEXT_WRONG_MESH_KEPT).format(
+        got=got["mesh_id"], want=want)
+
+
+class _CellAttachNotCurrent(Exception):
+    """_cell_attach_store: the session no longer waits for this claim."""
+
+
+def _cell_attach_store(base: str, reply, current=None) -> dict:
     """The approved claim's key stored and listed, as _mesh_cell_claim stores it with --yes (its store block; the
     person's yes is the browser approval): the list entry, or SystemExit with what happened (a key that arrived and
-    isn't kept is revoked)."""
+    isn't kept is revoked). `current`: asked right before anything is written; False: _CellAttachNotCurrent, and the
+    caller gives the key back."""
     key = reply.get("token") if isinstance(reply, dict) else None
     got = _mesh_claim_reply(reply)
     if got is None:
-        if isinstance(key, str):
-            _mesh_cell_revoke_new(base, key)
+        if not _cell_attach_revoke(base, reply):
+            sys.exit(f"{PROG}: " + CELL_ATTACH_TEXT_NOT_ONE_KEPT.format(url=_deploy_console_url(base)))
         sys.exit(f"{PROG}: the server answered with a key that is not a key for one cell; it was revoked and "
                  "nothing was stored")
     mid, iid, cname = got["mesh_id"], got["instance_id"], got["name"]
     if not MESH_CELL_NAME_RE.fullmatch(cname):
-        _mesh_cell_revoke_new(base, key)
+        if not _cell_attach_revoke(base, reply):
+            sys.exit(f"{PROG}: " + CELL_ATTACH_TEXT_LONG_NAME_KEPT.format(name=_mesh_clean(cname),
+                                                                          url=_deploy_console_url(base)))
         sys.exit(f"{PROG}: the cell's name «{_mesh_clean(cname)}» has more than 48 characters, more than a "
                  "session name may have here; its key was revoked and nothing was stored")
     path = _mesh_cell_key_path(mid, cname) if mid else _mesh_standalone_key_path(cname)
     _mesh_claim_keep_stored_key(base, key, path, mid, cname)
     mname = got["mesh_name"] if isinstance(got["mesh_name"], str) and MESH_REG_NAME_RE.fullmatch(
         got["mesh_name"]) else None
+    who = _cell_attach_person(got["approved_by"])
     _mesh_key_store_ask(True)   # credstore-warn: a note only (the poller's log)
     meta = {"v": 1, "scopes": [MESH_PAIR_SCOPE], "token_id": got["token_id"], "base": base,
             "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "meshes": [mid] if mid else [],
             "cells": [iid], "name": cname, "instance_id": iid, "via": "claim",
             **({"mesh_name": mname} if mname else {}), **({"standalone": True} if not mid else {}),
-            **({"needs_approval": True} if got["needs_approval"] else {})}
+            **({"needs_approval": True} if got["needs_approval"] else {}), "approved_by": who}
     entry = {"name": cname, "instance_id": iid, "mesh_id": mid, "mesh_name": mname, "base": base,
              "key": _mesh_cell_ref(mid, cname), "created": meta["created"],
              "needs_approval": got["needs_approval"], "path": path}
@@ -64820,6 +66116,8 @@ def _cell_attach_store(base: str, reply) -> dict:
         lst["cells"] = [c for c in lst["cells"] if c["instance_id"] != iid] + [entry]
         if lst["default"] is None:
             lst["default"] = iid
+    if current is not None and not current():
+        raise _CellAttachNotCurrent
     try:
         _mesh_store_key(path, key, meta, _state_home())
         _mesh_cells_list_set(add)
@@ -64841,15 +66139,20 @@ def _cell_attach_poll_main() -> int:
     if not (isinstance(job, dict) and isinstance(job.get("session_id"), str) and job["session_id"]
             and isinstance(job.get("claim_id"), str) and MESH_CLAIM_ID_RE.fullmatch(job["claim_id"])
             and isinstance(job.get("poll_secret"), str) and MESH_CLAIM_SECRET_RE.fullmatch(job["poll_secret"])
-            and isinstance(job.get("base"), str) and isinstance(job.get("ttl"), int)):
+            and isinstance(job.get("base"), str) and isinstance(job.get("ttl"), int)
+            and (job.get("want_mesh") is None or (isinstance(job["want_mesh"], str)
+                                                  and MESH_ID_RE.fullmatch(job["want_mesh"])))):
         print(f"{PROG}: cell attach --_poll: no job on stdin", file=sys.stderr)
         return 2
     sid, base, cwd = job["session_id"], job["base"], job.get("cwd") if isinstance(job.get("cwd"), str) else ""
     claim = {"claim_id": job.pop("claim_id"), "poll_secret": job.pop("poll_secret"),
              "ttl": max(1, min(job["ttl"], MESH_CLAIM_TTL_MAX))}
+    claim_id = claim["claim_id"]
 
     def done(state: str, text: str, **kw) -> int:
         try:
+            if not _cell_attach_claim_current(sid, claim_id):
+                return 1   # the status is a newer claim's, or nobody waits for this one any more
             _cell_attach_claim_status_write(sid, {"state": state, "text": text, **kw})
         except (OSError, ConfigError) as e:
             print(f"{PROG}: the claim status can't be written ({_mesh_clean(e, 200)})", file=sys.stderr)
@@ -64863,12 +66166,22 @@ def _cell_attach_poll_main() -> int:
             reply = _mesh_claim_wait(base, claim, CELL_ATTACH_FLAG)
         finally:
             claim.clear()   # the poll secret is done with
+        if not _cell_attach_claim_current(sid, claim_id):
+            _cell_attach_give_back(sid, base, reply)
+            return 1
+        other = _cell_attach_wrong_mesh(base, reply, job.get("want_mesh"))
+        if other:
+            return done("failed", other)
         if target_mode and not _cca_target_reverify(hp, hs, sid, cc_config):
             key = reply.get("token") if isinstance(reply, dict) else None
             if isinstance(key, str):
                 _mesh_cell_revoke_new(base, key)
             return done("failed", CELL_ATTACH_TEXT_TARGET_NOT_LIVE.format(pid=hp))
-        entry = _cell_attach_store(base, reply)
+        try:
+            entry = _cell_attach_store(base, reply, lambda: _cell_attach_claim_current(sid, claim_id))
+        except _CellAttachNotCurrent:   # the look above was a request to the server ago
+            _cell_attach_give_back(sid, base, reply)
+            return 1
         reply = None
     except SystemExit as e:
         text = str(e.code if e.code is not None else "")
@@ -64991,7 +66304,11 @@ CC_PLUGIN_MARKETPLACE = "a4sx"
 CC_PLUGIN_NAME = "a4sx-mesh"
 CC_PLUGIN_MONITOR = "a4sx-mesh-push"
 CC_PLUGIN_MCP_KEY = "a4sx_mesh"
+# tester-approved (cell01, 2026-12-22): at a launch, when the plugin still runs an older copy
+CC_PLUGIN_TEXT_OLDER = ("the a4sx tools in Claude Code run an older a4sx ({ver}, {path}), not this one ({cur}). To use this "
+                        "one, run `{prog} plugin install claude-code`, then start the cell again.")
 CC_PLUGIN_INSTALL_FILE = "a4sx-install.json"
+CC_PLUGIN_OLDER_SAID_FILE = "a4sx-older-said.json"   # for which two versions _cc_plugin_older's line was said
 CC_PLUGIN_FILES = (".claude-plugin/marketplace.json", "a4sx-mesh/.claude-plugin/plugin.json",
                    "a4sx-mesh/hooks/hooks.json", "a4sx-mesh/monitors/monitors.json", "a4sx-mesh/.mcp.json",
                    "a4sx-mesh/skills/a4sx-mesh/SKILL.md", "a4sx-mesh/hooks/mode_hook.py")
@@ -65019,7 +66336,12 @@ def _cc_plugin_render(cmds: dict) -> dict:
             # #3303 B1: the session's permission mode as of its last prompt and its last turn end (SessionStart
             # has none), for the ipc-proxy's inbox-pipe delivery; silent, never fails the session
             "UserPromptSubmit": [{"hooks": [{"type": "command", "command": cmds["mode_hook"], "timeout": 2}]}],
-            "Stop": [{"hooks": [{"type": "command", "command": cmds["mode_hook"], "timeout": 2}]}]}}),
+            "Stop": [{"hooks": [{"type": "command", "command": cmds["mode_hook"], "timeout": 2}]}],
+            # and after each tool call: a compaction in the middle of a long turn forgets the mode, and no prompt or
+            # turn end may come for a long time. Never PreToolUse: that one can block the call. Not on the binary
+            # route, where the hook starts the whole CLI (about 1 s on Windows, on every call)
+            **({} if _frozen() else {
+                "PostToolUse": [{"hooks": [{"type": "command", "command": cmds["mode_hook"], "timeout": 2}]}]})}}),
         "a4sx-mesh/monitors/monitors.json": js([{"name": CC_PLUGIN_MONITOR, "command": c + " watch",
                                                  "description": CC_PLUGIN_TEXT_MON_DESC}]),
         "a4sx-mesh/.mcp.json": js({"mcpServers": {CC_PLUGIN_MCP_KEY: {"command": cmds["mcp_command"],
@@ -85939,6 +87261,10 @@ def _deploy_run_body(a, held: list) -> int:
         sys.exit(f"{PROG}: config: {e}")
     if refs:
         _deploy_exit(DEPLOY_TEXT_KEYRING.format(nothing=_deploy_nothing()))
+    try:   # before the token is read or spent
+        _win_sock_path_check(_deploy_cfg())
+    except ConfigError as e:
+        _deploy_exit(str(e))
     # found before any network call (ab44f004, 3233589e); said in the preamble, between CAN and LESS (95619fdf)
     kept = _deploy_kept_credentials(cfg, target["account"])
     base = _mesh_reg_base()   # cmd_cell_deploy's server (_deploy_base)
@@ -87290,12 +88616,15 @@ def _deploy_proxy_file() -> str:
     return p
 
 
-def _deploy_island() -> str:
+def _deploy_cfg() -> dict | None:
     try:
-        cfg = _load_config(None)
+        return _load_config(None)
     except ConfigError:
-        cfg = None
-    return _ipc_island(cfg)
+        return None
+
+
+def _deploy_island() -> str:
+    return _ipc_island(_deploy_cfg())
 
 
 def _deploy_identity(proxy_path: str, name: str, island: str) -> dict:
@@ -87333,16 +88662,30 @@ def _deploy_sock_path_max() -> int:
     return 103 if pf_mac() else 107   # ipc_proxy's sock_path_max
 
 
+def _proxy_dir_too_long(d: str) -> tuple[int, int] | None:
+    """(bytes, most allowed) when the longest socket path below a proxy's folder `d` is over the system's limit. As
+    ipc_proxy's guard_isolation measures it: every link resolved, so a short link to a long folder doesn't fit. On
+    Windows only update.sock is made there (cc-socks: named pipes)."""
+    last = ("update.sock",) if pf_win() else ("cc-socks", "4194304.sock")
+    n = len(os.fsencode(os.path.join(os.path.realpath(d), "run", *last)))
+    return (n, _deploy_sock_path_max()) if n > _deploy_sock_path_max() else None
+
+
 def _deploy_proxy_prepare(d: str, name: str, proxy_path: str | None = None) -> dict:
     """What ipc_proxy's guard_isolation needs before it starts (a4sx msg 3f722aee), as launch prepares it
     (_ipc_launch_locked) but shaped for a deployed cell: the identity (_deploy_identity, the island launch uses), the
     overlay marker in <cell>\\claude and the harness-run marker in <cell>\\run, both holding that aid. Run in the staging
     before the redeem and again at every start (a person may have removed a folder). Raises ConfigError."""
-    sock = os.path.join(d, "run", "cc-socks", "4194304.sock")   # the guard's own probe (ipc_proxy sock_path_max)
-    if len(os.fsencode(sock)) > _deploy_sock_path_max():
+    long = None
+    if pf_win():   # the ipc-proxy's own socket
+        _win_sock_path_check(_deploy_cfg())
+    # an attached cell's folder on Windows has a fixed length, and its proxy runs without update.sock too
+    if not (pf_win() and os.path.basename(os.path.dirname(d)) == CELL_ATTACH_PROXY_DIR):
+        long = _proxy_dir_too_long(d)
+    if long:
         # its why: tester-approved (cell01, 2026-12-09) — a4sx msg eee3fe57
-        raise ConfigError(f"the cell's folder is too long for its sockets ({len(os.fsencode(sock))} bytes, at most "
-                          f"{_deploy_sock_path_max()}); use a shorter cell name")
+        raise ConfigError(f"the cell's folder is too long for its sockets ({long[0]} bytes, at most "
+                          f"{long[1]}); use a shorter cell name")
     proxy_path = proxy_path or _deploy_proxy_file()
     ident = _deploy_identity(proxy_path, name, _deploy_island())
     aid = ident.get("aid") if isinstance(ident, dict) else None
@@ -87403,8 +88746,8 @@ def _deploy_proxy_argv(d: str, cell: dict, endpoint: str, key_file: str) -> tupl
     island = _ipc_island(pre["cfg"])
     _deploy_proxy_prepare(d, name, pre["proxy_path"])   # identity and markers, recreated when a person removed them
     _ipc_recheck(pre["proxy_path"])   # as launch, right before the start: still ours, private, the pinned bytes
-    base = _ipc_proxy_argv(pre["proxy_path"]) + [
-        "run", "--agent", name, "--island", island, "--config-dir", os.path.join(d, DEPLOY_CLAUDE_DIR),
+    base = _ipc_run_argv(pre["proxy_path"], name, island) + [
+        "--config-dir", os.path.join(d, DEPLOY_CLAUDE_DIR),
         "--runtime-dir", os.path.join(d, "run"), "--state", _ipc_state_dir(name), "--harness-kind", "claude-stream",
         "--acp-sock", endpoint, "--acp-key-file", key_file, "--harness-pid", str(os.getpid())]
     argv, fds, _tick = _mesh_launch_parts(pre, base, None, {})
@@ -88885,6 +90228,7 @@ def main() -> int:
             _cfg_dir_private(d)
         _rewrite_legacy_base()
         _rename_notice()
+        _own_rights_start()
     ap = argparse.ArgumentParser(
         prog=PROG, formatter_class=argparse.RawDescriptionHelpFormatter, epilog=_epilog(),
         # tester-approved (cell01, 2026-12-20), verbatim — texts-cli10-3 (19d45189)
