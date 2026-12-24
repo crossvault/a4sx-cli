@@ -5,6 +5,14 @@ Starting with `1.0.0`, the CLI follows [Semantic Versioning](https://semver.org/
 
 ---
 
+## [1.0.3] — 2026-12-24
+
+- Fixed (cli): a4sx CLI 1.0.3 repairs several security points. Please update and start your cells again afterwards
+- Fixed (cli): a4sx no longer blocks shell commands by certain words inside a Claude Code cell
+- New (cli): a cell that takes messages without asking you no longer gets an extra question from a4sx before it writes outside its folder
+- New (cli): a4sx no longer checks an Antigravity agent's tool calls, and removes the check it had installed; Antigravity's own permission settings decide
+- New (cli): known issues and what to do about them are in the release notes of a4sx CLI 1.0.3 on GitHub
+
 ## [1.0.2] — 2026-12-22
 
 Security: a block set with `a4sx mesh deny` didn't hold in every case, for example between two cells on the same computer in the same mesh. Version 1.0.2 fixes this. Please update. If a blocked cell moves to another computer, set the block again. To keep a cell or person out for good, use the mesh's access rules.
