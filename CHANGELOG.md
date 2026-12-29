@@ -5,6 +5,19 @@ Starting with `1.0.0`, the CLI follows [Semantic Versioning](https://semver.org/
 
 ---
 
+## [1.0.7] — 2026-12-29
+
+- On Linux and macOS: if you haven't restarted your cells since you updated to 1.0.3, restart them before you install this version. Otherwise a running cell can stop.
+- This version also repairs security points. It also changes a default, see Security. Please update with `a4sx update`, and then restart all your cells. Until you do, messages between restarted cells and older ones can be refused.
+- **Changed default, please read:** a cell may now change the settings in its project's `.claude` folder (permission rules, sandbox exceptions and hooks), and a4sx's own settings (`config.json` and `profiles.json`). Hooks run outside the sandbox with your rights, so they can reach keys and other cells' files. a4sx's settings apply to all cells on this computer, including which program starts and where a saved model key is sent. Until now, a4sx blocked such changes. To keep blocking them, run `a4sx config set self_guard on` right after the update, before you restart your cells. For one cell, use `a4sx mesh cell self-guard <name> on`.
+- If a cell on this computer and a cell reached through the mesh have the same name, messages now keep going to the one on this computer.
+- If you start from a saved session that another author made, a4sx now takes over only the conversation.
+- **OpenCode on Windows:** OpenCode cells can now send messages to other cells; before, they couldn't.
+- A running cell stays connected when you sign in or save a key on the same computer. Before, it could lose its mesh or stop.
+- An update no longer deletes a version of a4sx that a running program still uses.
+- If a message you sent has to wait or isn't delivered, Claude is now told so in a chat you've attached with `a4sx cell attach`.
+- Known issues and what to do about them are in the release notes of a4sx CLI 1.0.7 on GitHub
+
 ## [1.0.3] — 2026-12-24
 
 - Fixed (cli): a4sx CLI 1.0.3 repairs several security points. Please update and start your cells again afterwards
