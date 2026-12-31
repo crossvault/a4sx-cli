@@ -116,14 +116,19 @@ func TestALookThatBreaksTwiceTakesNothingAndItsSenderHearsIt(t *testing.T) {
 					pyjson.Obj{{K: "type", V: typ}, {K: "msg_id", V: nid}, {K: "message", V: pyjson.Obj{{K: "content",
 						V: "<cross-session-message from=\"uds:/x\" from-name=\"n\" from-mode=\"prompting\">\nhi\n</cross-session-message>"}}}})}})))
 			}
+			waiting := func() int { // a queue that is being sent puts itself in order beside the test
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return len(p.queues["alice"])
+			}
 			said := func(nid string) string {
 				raw, _ := os.ReadFile(filepath.Join(p.senderDir, nid+".json"))
 				return string(raw)
 			}
 			left = 1
 			write("user", "01234567-89ab-cdef-0123-456789abcde1", os.Getpid())
-			if len(p.queues["alice"]) != 1 || left != 0 {
-				t.Fatalf("one look that breaks: %d taken", len(p.queues["alice"]))
+			if waiting() != 1 || left != 0 {
+				t.Fatalf("one look that breaks: %d taken", waiting())
 			}
 			before := len(p.deliveries)
 			c.breaks(p)
@@ -134,7 +139,7 @@ func TestALookThatBreaksTwiceTakesNothingAndItsSenderHearsIt(t *testing.T) {
 			const nid = "01234567-89ab-cdef-0123-456789abcdef"
 			c.breaks(p)
 			write("user", nid, os.Getpid())
-			if len(p.queues["alice"]) != 1 {
+			if waiting() != 1 {
 				t.Fatal("taken without a proof")
 			}
 			if !pipeLogHas(t, p, "drop", "reason", "mirror_error:Exception", "name", "alice", "pid", os.Getpid()) {
@@ -161,13 +166,13 @@ func TestALookThatBreaksTwiceTakesNothingAndItsSenderHearsIt(t *testing.T) {
 			}
 			c.repair(p)
 			write("user", "01234567-89ab-cdef-0123-456789abcde3", os.Getpid())
-			if len(p.queues["alice"]) != 2 {
+			if waiting() != 2 {
 				t.Error("the next one isn't taken")
 			}
 			left = 1 // the second look decides like the first
 			write("user", "01234567-89ab-cdef-0123-456789abcde4", 1)
-			if n := len(p.deliveries); len(p.queues["alice"]) != 2 || p.deliveries[n-1].Reason != "not_this_session" {
-				t.Errorf("another process: %d taken, %+v", len(p.queues["alice"]), p.deliveries[n-1])
+			if n := len(p.deliveries); waiting() != 2 || p.deliveries[n-1].Reason != "not_this_session" {
+				t.Errorf("another process: %d taken, %+v", waiting(), p.deliveries[n-1])
 			}
 		})
 	}
