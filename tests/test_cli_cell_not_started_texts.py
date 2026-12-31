@@ -878,7 +878,7 @@ def test_the_ast_check_catches_a_missing_field(tmp_path):
 
 
 def test_the_version():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 # ---- 8. the review's review: every text byte-exact, with its marker ------------------------------

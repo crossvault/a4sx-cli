@@ -27,7 +27,7 @@ def _clean_env(monkeypatch):
 
 
 def test_version_is_hotfix_bumped():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 # ---- built-ins ---------------------------------------------------------------------------------------

@@ -57,7 +57,7 @@ def test_the_cli_texts_are_the_box_verbatim():
     assert amdx.MESH_TEXT_CELL_CONSENT_ASK_ROUTER == ROUTER_PART
     assert amdx.MESH_TEXT_CELL_CONSENT_NO_TTY == NO_TTY
     assert amdx.MESH_TEXT_CELL_ISOLATED_REFUSED == ISOLATED
-    assert amdx.PROG == "a4sx" and amdx.__version__ == "1.1.1"
+    assert amdx.PROG == "a4sx" and amdx.__version__ == "1.1.2"
 
 
 # ---- helpers -------------------------------------------------------------------------------------------------------

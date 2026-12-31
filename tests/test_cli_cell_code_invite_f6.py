@@ -31,7 +31,7 @@ WANT_SECRET = (f"{amdx.PROG}: that is an invite secret, not a cell code. Join th
 
 
 def test_cli_version_bumped():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 @pytest.mark.parametrize("pasted", INVITE_LINKS)

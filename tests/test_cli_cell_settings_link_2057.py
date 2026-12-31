@@ -39,7 +39,7 @@ def _launch(env) -> pathlib.Path:
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 def test_no_settings_at_first_launch_then_one_appears_and_the_next_launch_works(env):

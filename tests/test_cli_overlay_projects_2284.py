@@ -121,7 +121,7 @@ WHY_LEFT = ("the same name was already in your projects folder, it is a link a4s
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 def test_cell_first_then_a_plain_session_then_the_next_start_migrates_links_and_says_so(env, capsys):

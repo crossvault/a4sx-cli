@@ -16,7 +16,7 @@ def _row(**kw):
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 def test_peers_names_who_asks_for_a_pending_cell(reg, capsys):

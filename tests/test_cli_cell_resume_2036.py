@@ -72,7 +72,7 @@ def _line(argv, sid=SID, name="reviewer"):
 
 
 def test_version_is_hotfix_bumped():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 # ---- the line -------------------------------------------------------------------------------------------------

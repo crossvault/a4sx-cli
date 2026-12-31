@@ -417,7 +417,7 @@ def test_no_model_access_and_no_upstream_name_the_flag_before_the_claim(pre, tmp
 
 
 def test_the_version_is_0_21_2():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 # ---- 7. #1804 review --------------------------------------------------------------------------------------------------

@@ -102,7 +102,7 @@ def _drive_cell(launcher, tmp_path, monkeypatch, seen):
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 def test_the_cells_claude_code_has_no_herdr_hook_env_and_a4sx_registered_with_what_it_read(

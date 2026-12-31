@@ -176,7 +176,7 @@ MATRIX = {
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 def test_the_matrix_is_complete():

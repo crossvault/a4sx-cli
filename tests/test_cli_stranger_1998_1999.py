@@ -49,7 +49,7 @@ def _no_harness(monkeypatch):
 
 
 def test_the_cli_version_is_the_hotfix():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 # =====================================================================================================================

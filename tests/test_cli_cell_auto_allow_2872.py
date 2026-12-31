@@ -325,7 +325,7 @@ def test_launch_explain_prints_it(host, capsys, tmp_path, monkeypatch):
 
 
 def test_the_version_is_bumped():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 # ---- 6. the review: the agent can't set it; the holds `on` never lifts ----------------------

@@ -34,7 +34,7 @@ def _script(path: pathlib.Path, body: str) -> str:
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 def test_a_plain_claude_answers_quietly(tmp_path, capfd):

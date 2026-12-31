@@ -466,7 +466,7 @@ def test_a_headless_bypass_start_follows_h7_end_to_end(home, tmp_path, monkeypat
 
 
 def test_the_version_is_bumped():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 # ---- 8. bypass detection (review of #2891 F2) ------------------------------------------------------------------------

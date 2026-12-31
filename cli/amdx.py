@@ -1453,7 +1453,7 @@ re = _LazyRe(_real_re, __file__)
 sys.modules["re"] = re
 
 
-__version__ = "1.1.1"   # CLI version — bump on every change to this file
+__version__ = "1.1.2"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,

@@ -233,7 +233,7 @@ def test_the_cell_texts_name_no_logout_or_unpair():
 
 
 def test_cli_version_is_0_21_2():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 # ---- 4. #1797 review: with the flag and a stored session, a failing mint refuses as 0.20.0 did -----------------

@@ -41,7 +41,7 @@ def _scratch(monkeypatch, tmp_path):
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 class _Recorder:

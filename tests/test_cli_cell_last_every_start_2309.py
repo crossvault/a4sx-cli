@@ -33,7 +33,7 @@ NAME = "reviewer"
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.1"
+    assert amdx.__version__ == "1.1.2"
 
 
 def _write(ov, cwd, sid):
