@@ -91,6 +91,7 @@ func TestProgramsLiveSwitchDefaultOff(t *testing.T) {
 		programsLiveScannerFn: func() *ProgramsLiveScanner {
 			scannerCalled = true
 			return NewProgramsLiveScanner(ProgramsLiveEnv{
+				IsElevated:    func() bool { return false },
 				CurrentUserID: func() string { return "u1" },
 				ListProcesses: func(context.Context) ([]ProcSample, error) {
 					t.Error("ListProcesses must not be called when A4SX_APP_PROGRAMS_LIVE is off")
@@ -158,6 +159,7 @@ func TestProgramsLiveAntigravityWindowsIgnoresElectronVersionFile(t *testing.T) 
 
 	makeScanner := func() *ProgramsLiveScanner {
 		return NewProgramsLiveScanner(ProgramsLiveEnv{
+			IsElevated:    func() bool { return false },
 			GOOS:          "windows",
 			HomeDir:       tmp,
 			LocalAppData:  localAppData,
@@ -231,6 +233,7 @@ func TestProgramsLiveMacOSBundleIDBeatsAppName(t *testing.T) {
 </plist>`
 
 	scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+		IsElevated:    func() bool { return false },
 		GOOS:          "darwin",
 		HomeDir:       "/Users/alice",
 		AppBundleDirs: []string{"/Applications"},
@@ -321,6 +324,7 @@ func TestProgramsLiveOpenCodeNeverStartsService(t *testing.T) {
 			})
 		}
 		scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+			IsElevated:    func() bool { return false },
 			GOOS:          "darwin",
 			HomeDir:       "/Users/alice",
 			AppBundleDirs: []string{"/Applications"},
@@ -403,6 +407,7 @@ func TestProgramsLiveWholeTreeMemoryCurrentUserOnly(t *testing.T) {
 	}
 
 	scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+		IsElevated:    func() bool { return false },
 		GOOS:          "darwin",
 		HomeDir:       "/Users/alice",
 		AppBundleDirs: []string{"/Applications"},
@@ -455,6 +460,7 @@ func TestProgramsLiveWholeTreeMemoryCurrentUserOnly(t *testing.T) {
 
 func TestProgramsLiveClaudeSymlinkVersionDrift(t *testing.T) {
 	scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+		IsElevated:    func() bool { return false },
 		GOOS:          "darwin",
 		HomeDir:       "/Users/alice",
 		AppBundleDirs: []string{"/Applications"},
@@ -536,6 +542,7 @@ func TestProgramsLiveClaudeSymlinkVersionDrift(t *testing.T) {
 
 func TestProgramsLiveCellsAttributionAndUnnamedGuard(t *testing.T) {
 	scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+		IsElevated:    func() bool { return false },
 		GOOS:          "linux",
 		HomeDir:       "/home/alice",
 		CurrentUserID: func() string { return "1000" },
@@ -625,6 +632,7 @@ func TestProgramsLiveAll7HarnessesMatrix(t *testing.T) {
 			"cursor-agent": `C:\Users\u\.local\bin\cursor-agent.exe`,
 		}
 		scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+			IsElevated:    func() bool { return false },
 			GOOS:          "windows",
 			HomeDir:       `C:\Users\u`,
 			LocalAppData:  `C:\Users\u\AppData\Local`,
@@ -713,6 +721,7 @@ func TestProgramsLiveAll7HarnessesMatrix(t *testing.T) {
 			"/Applications/ChatGPT.app/Contents/Info.plist":     `<plist><dict><key>CFBundleIdentifier</key><string>com.openai.chat</string><key>CFBundleShortVersionString</key><string>1.2026.110</string></dict></plist>`,
 		}
 		scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+			IsElevated:    func() bool { return false },
 			GOOS:          "darwin",
 			HomeDir:       "/Users/standarduser",
 			AppBundleDirs: []string{"/Applications"},
@@ -768,6 +777,7 @@ func TestProgramsLiveAll7HarnessesMatrix(t *testing.T) {
 			"chatgpt":  "/usr/bin/chatgpt",
 		}
 		scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+			IsElevated:    func() bool { return false },
 			GOOS:          "linux",
 			HomeDir:       "/home/u",
 			CurrentUserID: func() string { return "1000" },

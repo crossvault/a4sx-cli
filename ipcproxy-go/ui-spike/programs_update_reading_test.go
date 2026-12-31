@@ -53,6 +53,7 @@ func TestUpdateReading0_FoundOnlyRunningRefusedNeverExecuted(t *testing.T) {
 			},
 		}
 		scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+			IsElevated:    func() bool { return false },
 			GOOS:          "windows",
 			HomeDir:       `C:\Users\fake`,
 			LocalAppData:  `C:\Users\fake\AppData\Local`,

@@ -56,6 +56,8 @@ def clean_store(tmp_path, monkeypatch):
 def short_tmp():
     import shutil
     import tempfile
+    if sys.platform == "win32":
+        pytest.skip("these proxies talk over unix sockets; for Windows see tests/test_ipc_proxy_win_pipes.py")
     d = tempfile.mkdtemp(prefix="d2130", dir="/tmp")
     yield pathlib.Path(d)
     shutil.rmtree(d, ignore_errors=True)

@@ -51,6 +51,7 @@ func TestHardening1_UpdateRecoveryWaitAtLeast60sAndSkipsAlreadyRunningCell(t *te
 			{Name: "docs-bot", MeshID: "mesh-1", Harness: "claude-code", State: "stopped", Busy: false},
 		}
 		scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+			IsElevated:    func() bool { return false },
 			GOOS:          "windows",
 			HomeDir:       `C:\Users\fake`,
 			LocalAppData:  `C:\Users\fake\AppData\Local`,

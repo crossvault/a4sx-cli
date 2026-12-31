@@ -35,6 +35,7 @@ func makeFakeAntigravityMacFixture(
 </dict></plist>`
 
 	return NewProgramsLiveScanner(ProgramsLiveEnv{
+		IsElevated:    func() bool { return false },
 		GOOS:          "darwin",
 		HomeDir:       "/Users/alice",
 		AppBundleDirs: []string{filepath.ToSlash(filepath.Dir(bundlePath))},
@@ -754,6 +755,7 @@ func TestProgramsRestartRefusesClaudeCodeInV1(t *testing.T) {
 	}
 	u.programsLiveScannerFn = func() *ProgramsLiveScanner {
 		return NewProgramsLiveScanner(ProgramsLiveEnv{
+			IsElevated:    func() bool { return false },
 			GOOS:          "linux",
 			HomeDir:       "/home/alice",
 			CurrentUserID: func() string { return "1000" },
@@ -1247,6 +1249,7 @@ func TestProgramsRestartRefusesUnsupportedPrograms(t *testing.T) {
 	u := &UI{snap: makeSnapWithCells([]map[string]any{})}
 	u.programsLiveScannerFn = func() *ProgramsLiveScanner {
 		return NewProgramsLiveScanner(ProgramsLiveEnv{
+			IsElevated:    func() bool { return false },
 			GOOS:          "linux",
 			CurrentUserID: func() string { return "1000" },
 			ListProcesses: func(context.Context) ([]ProcSample, error) { return nil, nil },

@@ -589,6 +589,7 @@ func TestUpdate0011_5_AvailableVersionLookupParallelCachedAndNonBlocking(t *test
 	claudePath := `C:\Users\fake\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode\claude.exe`
 	grokPath := `C:\Users\fake\AppData\Local\Programs\Grok\grok.exe`
 	scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+		IsElevated:    func() bool { return false },
 		GOOS:          "windows",
 		HomeDir:       `C:\Users\fake`,
 		LocalAppData:  `C:\Users\fake\AppData\Local`,

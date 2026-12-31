@@ -100,6 +100,7 @@ def test_base_default_points_at_the_closed_port_when_unset():
 
 def test_subprocess_to_a_real_host_fails_fast_via_the_proxy_env():
     code = ("import urllib.request, sys\n"
+            "print(urllib.request.getproxies().get('https'))\n"
             "try:\n"
             f"    urllib.request.urlopen('https://example.com', timeout={WAIT})\n"
             "except Exception as e:\n"
@@ -109,6 +110,7 @@ def test_subprocess_to_a_real_host_fails_fast_via_the_proxy_env():
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
     took = time.monotonic() - t0
     assert r.returncode == 3, (r.stdout, r.stderr)
+    assert r.stdout.split()[0] == guard.NET_GUARD_URL       # the guard's own port was asked, not the network
     assert any(w in r.stdout.lower() for w in STOPPED), r.stdout          # the closed proxy port, not a DNS or TLS error
     assert took < 15
 
@@ -254,6 +256,7 @@ def test_the_guard_is_applied_again_at_the_start_of_each_test_part_1():
     assert guard.NET_GUARD_PROXY_VARS
     for k in guard.NET_GUARD_PROXY_VARS:
         assert os.environ.get(k) == guard.NET_GUARD_URL
+    for k in guard.NET_GUARD_PROXY_VARS:              # a loop of its own: on Windows http_proxy and HTTP_PROXY are one variable
         os.environ.pop(k, None)
         assert k not in os.environ
 

@@ -2,6 +2,7 @@
 and Claude Code's exact project-folder encoding."""
 from __future__ import annotations
 
+import os
 import pathlib
 import types
 
@@ -28,9 +29,9 @@ def test_project_dir_name_matches_claude_code():
 
 def test_projects_dir_honours_claude_config_dir(monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/srv/x")
-    assert amdx._claude_projects_dir() == "/srv/x/projects"
+    assert amdx._claude_projects_dir().replace(os.sep, "/") == "/srv/x/projects"
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
-    assert amdx._claude_projects_dir().endswith("/.claude/projects")
+    assert amdx._claude_projects_dir().replace(os.sep, "/").endswith("/.claude/projects")
 
 
 def test_profile_commands_use_the_configured_base(monkeypatch):

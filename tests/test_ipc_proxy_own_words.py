@@ -13,6 +13,7 @@ import threading
 import time
 
 import pytest
+import sys
 
 from tests._builders import load_python_module
 from tests.test_cc_attach_proxy import (IID, attach, bound_here, ipc, me, open_watch, read_line, start,  # noqa: F401
@@ -278,7 +279,10 @@ def test_a_notice_that_waits_for_the_send_hook_has_none(tmp_path):
 def test_the_antigravity_plugin_gets_the_first_line_it_knows(entry, changed):
     import types
     lines = []
-    p = types.SimpleNamespace(conf={}, harness=lambda *a: {"messagingSocketPath": "/cc.sock", "entrypoint": entry},
+    inbox = r"\\.\pipe\cc" if sys.platform == "win32" else "/cc.sock"   # on Windows the proxy itself writes, into a pipe
+    p = types.SimpleNamespace(conf={}, harness=lambda *a: {"messagingSocketPath": inbox, "entrypoint": entry},
+                              _deliver_pipe=lambda path, label, sock, mode, shown, *a, **k:
+                              lines.append(json.dumps({"message": {"content": shown}})) or True,
                               _mirror_of_sock=lambda s: {"sock": s}, event=lambda *a, **k: None,
                               _deliver_via_mirror=lambda m, path, line, mid, info=None, notice=False:
                               lines.append(line) or True)

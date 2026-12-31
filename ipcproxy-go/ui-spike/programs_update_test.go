@@ -109,6 +109,7 @@ func makeFakeClaudeUpdateFixture(t *testing.T) (
 
 	claudePath := `C:\Users\fake\AppData\Local\Microsoft\WinGet\Packages\Anthropic.ClaudeCode\claude.exe`
 	scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+		IsElevated:    func() bool { return false },
 		GOOS:          "windows",
 		HomeDir:       `C:\Users\fake`,
 		LocalAppData:  `C:\Users\fake\AppData\Local`,
@@ -895,6 +896,7 @@ func TestProgramsUpdateRealOSPIDReuseAndUnsavedCloseTrials(t *testing.T) {
 			},
 		}
 		scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+			IsElevated:    func() bool { return false },
 			GOOS:          "windows",
 			LocalAppData:  `C:\Users\fake\AppData\Local`,
 			CurrentUserID: func() string { return "S-1-5-21-1000" },
@@ -1122,6 +1124,7 @@ func TestProgramsUpdateUsesOpenAgainAndReportsPartialRecovery(t *testing.T) {
 			{Name: "studio-runner", Harness: "claude-code", State: "running", Busy: true},
 		}
 		scanner := NewProgramsLiveScanner(ProgramsLiveEnv{
+			IsElevated:    func() bool { return false },
 			GOOS:          "windows",
 			HomeDir:       `C:\Users\fake`,
 			LocalAppData:  `C:\Users\fake\AppData\Local`,
