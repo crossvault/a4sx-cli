@@ -7,10 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/cli"
+	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/pf"
 )
 
 func cfgHome(t *testing.T) (home, cfg string) {
@@ -60,6 +62,10 @@ func TestCfgDirMadePrivate(t *testing.T) {
 
 // A dir an older version made is private after the first start, without a sign-in, a word or a change elsewhere.
 func TestStartupMakesCfgDirPrivate(t *testing.T) {
+	defer pf.SetForceHumanTTYForTest(true)()
+	for _, k := range []string{"A4SX_MESH_SESSION", "A4SX_HARNESS", "A4SX_CELL"} {
+		t.Setenv(k, "")
+	}
 	for _, m := range []fs.FileMode{0o777, 0o775, 0o755, 0o750, 0o711, 0o700} {
 		home, cfg := cfgHome(t)
 		parent, f := filepath.Join(home, ".config"), filepath.Join(cfg, "cache", "s.jsonl")
@@ -74,14 +80,30 @@ func TestStartupMakesCfgDirPrivate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if said := runStartup(t); said != "" {
-			t.Errorf("%03o: said %q", m, said)
+		said := runStartup(t)
+		switch m {
+		case 0o700:
+			if said != "" {
+				t.Errorf("%03o: expected silent, said %q", m, said)
+			}
+		case 0o777:
+			if !strings.Contains(said, "closed permissions on "+cfg+" to 0700") || !strings.Contains(said, "could change files") {
+				t.Errorf("%03o: expected writable notice, got %q", m, said)
+			}
+		case 0o755, 0o711:
+			if !strings.Contains(said, "closed permissions on "+cfg+" to 0700") || !strings.Contains(said, "could read it") {
+				t.Errorf("%03o: expected readable notice, got %q", m, said)
+			}
 		}
 		if got := permOf(t, cfg); got != 0o700 {
 			t.Errorf("%03o: config dir %03o after the start, want 700", m, got)
 		}
 		if a, b, c := permOf(t, parent), permOf(t, filepath.Dir(f)), permOf(t, f); a != 0o755 || b != 0o755 || c != 0o644 {
 			t.Errorf("%03o: parent %03o, cache %03o, file %03o changed", m, a, b, c)
+		}
+		// Second start on now-private dir is silent.
+		if said2 := runStartup(t); said2 != "" {
+			t.Errorf("%03o: second start said %q", m, said2)
 		}
 	}
 	home, _ := cfgHome(t) // the old dir too, and nothing in it

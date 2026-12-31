@@ -26,7 +26,8 @@ type CellTarget struct {
 	Name           string `json:"name"`
 	MeshID         string `json:"mesh_id,omitempty"`
 	AlreadyRunning *bool  `json:"already_running,omitempty"`
-	NotNow         string `json:"-"` // set by the app itself: why starting it here is no use, for example its chat is closed
+	NotNow         string                             `json:"-"` // set by the app itself: why starting it here is no use, for example its chat is closed
+	StartFn        func(context.Context) ActionResult `json:"-"` // optional per-cell starter (used for macOS terminal cells)
 }
 
 // BulkActionItemResult is the sanitized per-cell outcome inside a BulkActionResult.
@@ -86,6 +87,7 @@ func normalizeBulkTargets(targets []CellTarget) ([]CellTarget, string) {
 			MeshID:         meshID,
 			AlreadyRunning: t.AlreadyRunning,
 			NotNow:         t.NotNow,
+			StartFn:        t.StartFn,
 		})
 	}
 	return out, ""
@@ -162,6 +164,10 @@ func (r *ActionRunner) StartCells(ctx context.Context, targets []CellTarget) Bul
 		}
 		if t.NotNow != "" {
 			return BulkActionItemResult{Name: t.Name, MeshID: t.MeshID, Status: BulkItemStatusError, Summary: t.NotNow, Error: t.NotNow}
+		}
+		if t.StartFn != nil {
+			ar := t.StartFn(ctx)
+			return mapActionResultToBulkItem(t, ar, "Started")
 		}
 		ar := r.attachCell(ctx, t.Name, t.MeshID, !openedBrowser)
 		if ar.Status == ActionStatusApproveInBrowser {

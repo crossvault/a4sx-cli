@@ -26,7 +26,7 @@ func TestStartOnAStoppedCellStartsIt(t *testing.T) {
 	}
 	history := ""
 	sidebarExtraChatsFn = func(*UI) []SidebarChatItem {
-		return []SidebarChatItem{{ID: "cell:msh_1/one", Title: "one", Program: "Claude Code", Harness: "claude", IsCell: true, CellName: "one",
+		return []SidebarChatItem{{ID: "cell:msh_1/one", Title: "one", Program: "Claude Code", Harness: "claude", IsCell: true, CellName: "one", Folder: t.TempDir(),
 			MeshID: "msh_1", InstanceID: "ins_1", Host: "pc", LocalConfirmed: true, SessionID: "s-1", HistoryPath: history}}
 	}
 	ui.snap = &status.Snapshot{Host: "pc"}

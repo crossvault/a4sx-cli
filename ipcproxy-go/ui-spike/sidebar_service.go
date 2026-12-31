@@ -22,39 +22,40 @@ import (
 
 // SidebarChatItem is one chat row in the left sidebar tree (pinned, project folder, or no folder).
 type SidebarChatItem struct {
-	ID             string            `json:"id"`
-	Title          string            `json:"title"`
-	OriginalTitle  string            `json:"original_title,omitempty"`
-	Program        string            `json:"program"`
-	Harness        string            `json:"harness"`
-	Folder         string            `json:"folder,omitempty"`
-	FolderKey      string            `json:"folder_key,omitempty"`
-	FolderPath     string            `json:"folder_path,omitempty"`
-	Section        string            `json:"section,omitempty"`
-	SessionID      string            `json:"session_id,omitempty"`
-	PID            int               `json:"pid,omitempty"`
-	IsCell         bool              `json:"is_cell"`
-	CellName       string            `json:"cell_name,omitempty"`
-	MeshID         string            `json:"mesh_id,omitempty"`
-	MeshName       string            `json:"mesh_name,omitempty"`
-	InstanceID     string            `json:"instance_id,omitempty"`
-	Host           string            `json:"host,omitempty"`
-	LocalConfirmed bool              `json:"local_confirmed"`
-	Live           bool              `json:"live"`
-	HasUnread      bool              `json:"has_unread"`
-	UnreadCount    int               `json:"unread_count,omitempty"`
-	Pinned         bool              `json:"pinned"`
-	Archived       bool              `json:"archived"`
-	IsAutomatic    bool              `json:"is_automatic,omitempty"`
-	AutoLabel      string            `json:"auto_label,omitempty"`
-	AutoWake       string            `json:"auto_wake,omitempty"`
-	WakeMode       string            `json:"wake_mode,omitempty"`
-	DailySave      bool              `json:"daily_save"`
-	ParentID       string            `json:"parent_id,omitempty"`
-	Children       []SidebarChatItem `json:"children,omitempty"`
-	UpdatedAt      string            `json:"updated_at,omitempty"`
-	SavedID        string            `json:"saved_id,omitempty"`
-	HistoryPath    string            `json:"history_path,omitempty"`
+	ID                           string            `json:"id"`
+	Title                        string            `json:"title"`
+	OriginalTitle                string            `json:"original_title,omitempty"`
+	Program                      string            `json:"program"`
+	Harness                      string            `json:"harness"`
+	Folder                       string            `json:"folder,omitempty"`
+	FolderKey                    string            `json:"folder_key,omitempty"`
+	FolderPath                   string            `json:"folder_path,omitempty"`
+	Section                      string            `json:"section,omitempty"`
+	SessionID                    string            `json:"session_id,omitempty"`
+	PID                          int               `json:"pid,omitempty"`
+	IsCell                       bool              `json:"is_cell"`
+	CellName                     string            `json:"cell_name,omitempty"`
+	MeshID                       string            `json:"mesh_id,omitempty"`
+	MeshName                     string            `json:"mesh_name,omitempty"`
+	InstanceID                   string            `json:"instance_id,omitempty"`
+	Host                         string            `json:"host,omitempty"`
+	LocalConfirmed               bool              `json:"local_confirmed"`
+	Live                         bool              `json:"live"`
+	HasUnread                    bool              `json:"has_unread"`
+	UnreadCount                  int               `json:"unread_count,omitempty"`
+	Pinned                       bool              `json:"pinned"`
+	Archived                     bool              `json:"archived"`
+	IsAutomatic                  bool              `json:"is_automatic,omitempty"`
+	AutoLabel                    string            `json:"auto_label,omitempty"`
+	AutoWake                     string            `json:"auto_wake,omitempty"`
+	WakeMode                     string            `json:"wake_mode,omitempty"`
+	DailySave                    bool              `json:"daily_save"`
+	MacReducedIsolationConsented bool              `json:"mac_reduced_isolation_consented,omitempty"`
+	ParentID                     string            `json:"parent_id,omitempty"`
+	Children                     []SidebarChatItem `json:"children,omitempty"`
+	UpdatedAt                    string            `json:"updated_at,omitempty"`
+	SavedID                      string            `json:"saved_id,omitempty"`
+	HistoryPath                  string            `json:"history_path,omitempty"`
 }
 
 // SidebarFolderGroup is one collapsible project folder heading in the left sidebar.
@@ -168,40 +169,44 @@ type SidebarVersionsResponse struct {
 
 // SidebarLaunchRequest carries parameters for launching a chat as a cell.
 type SidebarLaunchRequest struct {
-	ChatID                   string                           `json:"chat_id"`
-	Title                    string                           `json:"title,omitempty"`
-	HistoryPath              string                           `json:"history_path,omitempty"`
-	WorkDir                  string                           `json:"work_dir,omitempty"`
-	SourceProgram            string                           `json:"source_program,omitempty"`
-	TargetProgram            string                           `json:"target_program"`
-	CellName                 string                           `json:"cell_name,omitempty"`
-	MeshID                   string                           `json:"mesh_id,omitempty"`
-	InstanceID               string                           `json:"instance_id,omitempty"`
-	IsCell                   bool                             `json:"is_cell,omitempty"`
-	RunningHost              string                           `json:"running_host,omitempty"`
-	ConsentAccepted          bool                             `json:"consent_accepted"`
-	AcceptFirstLaunchConsent bool                             `json:"accept_first_launch_consent,omitempty"`
-	StopExistingConfirmed    bool                             `json:"stop_existing_confirmed"`
-	ConfirmedStop            bool                             `json:"confirmed_stop,omitempty"`
-	Turns                    []sessionbackup.ConversationTurn `json:"turns,omitempty"`
+	ChatID                    string                           `json:"chat_id"`
+	Title                     string                           `json:"title,omitempty"`
+	HistoryPath               string                           `json:"history_path,omitempty"`
+	WorkDir                   string                           `json:"work_dir,omitempty"`
+	SourceProgram             string                           `json:"source_program,omitempty"`
+	TargetProgram             string                           `json:"target_program"`
+	CellName                  string                           `json:"cell_name,omitempty"`
+	MeshID                    string                           `json:"mesh_id,omitempty"`
+	InstanceID                string                           `json:"instance_id,omitempty"`
+	IsCell                    bool                             `json:"is_cell,omitempty"`
+	RunningHost               string                           `json:"running_host,omitempty"`
+	ConsentAccepted           bool                             `json:"consent_accepted"`
+	AcceptFirstLaunchConsent  bool                             `json:"accept_first_launch_consent,omitempty"`
+	AcceptMacReducedIsolation bool                             `json:"accept_mac_reduced_isolation,omitempty"`
+	StopExistingConfirmed     bool                             `json:"stop_existing_confirmed"`
+	ConfirmedStop             bool                             `json:"confirmed_stop,omitempty"`
+	Turns                     []sessionbackup.ConversationTurn `json:"turns,omitempty"`
 }
 
 // SidebarActionResult is a structured status payload (prose rendered in sidebar.js).
 type SidebarActionResult struct {
-	OK               bool   `json:"ok"`
-	ChatID           string `json:"chat_id,omitempty"`
-	Code             string `json:"code,omitempty"`
-	NeedsConsent     bool   `json:"needs_consent,omitempty"`
-	NeedsStopConfirm bool   `json:"needs_stop_confirm,omitempty"`
-	CellName         string `json:"cell_name,omitempty"`
-	TargetProgram    string `json:"target_program,omitempty"`
-	SessionID        string `json:"session_id,omitempty"`
-	RestoredPath     string `json:"restored_path,omitempty"`
-	CrossProgram     bool   `json:"cross_program,omitempty"`
-	OldCellStopped   bool   `json:"old_cell_stopped,omitempty"`
-	WhatGoes         string `json:"what_goes,omitempty"`
-	WhatStays        string `json:"what_stays,omitempty"`
-	Detail           string `json:"detail,omitempty"`
+	OK                              bool   `json:"ok"`
+	ChatID                          string `json:"chat_id,omitempty"`
+	Code                            string `json:"code,omitempty"`
+	NeedsConsent                    bool   `json:"needs_consent,omitempty"`
+	NeedsMacReducedIsolationConsent bool   `json:"needs_mac_reduced_isolation_consent,omitempty"`
+	MacReducedIsolationConsentTitle string `json:"mac_reduced_isolation_consent_title,omitempty"`
+	MacReducedIsolationConsentBody  string `json:"mac_reduced_isolation_consent_body,omitempty"`
+	NeedsStopConfirm                bool   `json:"needs_stop_confirm,omitempty"`
+	CellName                        string `json:"cell_name,omitempty"`
+	TargetProgram                   string `json:"target_program,omitempty"`
+	SessionID                       string `json:"session_id,omitempty"`
+	RestoredPath                    string `json:"restored_path,omitempty"`
+	CrossProgram                    bool   `json:"cross_program,omitempty"`
+	OldCellStopped                  bool   `json:"old_cell_stopped,omitempty"`
+	WhatGoes                        string `json:"what_goes,omitempty"`
+	WhatStays                       string `json:"what_stays,omitempty"`
+	Detail                          string `json:"detail,omitempty"`
 }
 
 // SidebarSupportDetails holds secret-free diagnostic text for "Copy details for support".
@@ -1313,10 +1318,14 @@ func (u *UI) GetSidebarTree() SidebarTreeResponse {
 	st := u.loadSidebarState()
 	all := u.collectSidebarChats(prefs)
 
+	macConsents := u.macReducedIsolationConsentSet()
 	byID := make(map[string]SidebarChatItem, len(all))
 	folderPathsByKey := map[string]string{}
 	for i := range all {
 		it := &all[i]
+		if it.IsCell && len(macConsents) > 0 && it.MeshID != "" && it.CellName != "" {
+			it.MacReducedIsolationConsented = macConsents[strings.TrimSpace(it.MeshID)+"/"+strings.TrimSpace(it.CellName)]
+		}
 		if it.FolderPath == "" && it.Folder != "" {
 			it.FolderPath = it.Folder
 		}
@@ -1948,7 +1957,7 @@ func (u *UI) SidebarLaunchAsCell(req SidebarLaunchRequest) SidebarActionResult {
 
 	// A cell that isn't running starts again as itself: there is nothing to stop and no conversation to carry over.
 	if item.IsCell && !item.Live && strings.TrimSpace(item.CellName) != "" && targetHarn == item.Harness {
-		return u.startStoppedSidebarCell(item, targetHarn, targetProg, consentAccepted)
+		return u.startStoppedSidebarCellWithOptions(item, targetHarn, targetProg, consentAccepted, req.AcceptMacReducedIsolation)
 	}
 
 	// `a4sx launch --cell NAME` starts stored cells only. A chat that isn't a cell yet becomes one in the window "Add a
@@ -1984,6 +1993,19 @@ func (u *UI) SidebarLaunchAsCell(req SidebarLaunchRequest) SidebarActionResult {
 			NeedsConsent:  true,
 			TargetProgram: targetProg,
 			Detail:        launchRes.FirstLaunchConsentBody,
+		}
+	}
+	if launchRes.NeedsMacReducedIsolationConsent {
+		return SidebarActionResult{
+			OK:                              false,
+			ChatID:                          id,
+			Code:                            "needs_mac_reduced_isolation_consent",
+			NeedsMacReducedIsolationConsent: true,
+			MacReducedIsolationConsentTitle: launchRes.MacReducedIsolationConsentTitle,
+			MacReducedIsolationConsentBody:  launchRes.MacReducedIsolationConsentBody,
+			CellName:                        launchRes.CellName,
+			TargetProgram:                   targetProg,
+			Detail:                          launchRes.MacReducedIsolationConsentBody,
 		}
 	}
 	if launchRes.NeedsStopConfirm {
@@ -2049,14 +2071,25 @@ func (u *UI) SidebarLaunchAsCell(req SidebarLaunchRequest) SidebarActionResult {
 // startStoppedSidebarCell runs `a4sx launch --cell NAME` for a stored cell, with its last conversation when that lies in
 // the cell's own folder. a4sx itself refuses if the cell runs after all.
 func (u *UI) startStoppedSidebarCell(item SidebarChatItem, harness, program string, consentAccepted bool) SidebarActionResult {
+	return u.startStoppedSidebarCellWithOptions(item, harness, program, consentAccepted, false)
+}
+
+func (u *UI) startStoppedSidebarCellWithOptions(item SidebarChatItem, harness, program string, consentAccepted, acceptMacReducedIsolation bool) SidebarActionResult {
 	out := SidebarActionResult{ChatID: item.ID, CellName: item.CellName, TargetProgram: program}
 	if !item.LocalConfirmed {
 		out.Code, out.Detail = "not_local", "Couldn't confirm that this cell is on this computer, so nothing was started. Try again. If it's on another computer, start it there."
 		return out
 	}
-	mesh, ok := sidebarCellMesh(extractLocalCells(u.currentSnapshot().Cells), item.CellName, item.MeshID, item.InstanceID)
+	localCells := extractLocalCells(u.currentSnapshot().Cells)
+	mesh, ok := sidebarCellMesh(localCells, item.CellName, item.MeshID, item.InstanceID)
 	if !ok {
 		out.Code, out.Detail = "launch_failed", SidebarLaunchTwinErr
+		return out
+	}
+	instID := sidebarCellInstanceID(localCells, item.CellName, mesh, item.InstanceID)
+	workDir, noFolder := u.cellStartFolder(harness, item.Folder, item.CellName, mesh, instID)
+	if noFolder != "" { // said before any question: a yes wouldn't start it either
+		out.Code, out.Detail = errAgainNoFolder.Error(), noFolder
 		return out
 	}
 	if !u.HasCellLaunchConsent() {
@@ -2069,9 +2102,26 @@ func (u *UI) startStoppedSidebarCell(item SidebarChatItem, harness, program stri
 			return out
 		}
 	}
+	needMacConsent := isMacMeshCell(u.currentGOOS(), mesh) && !u.HasMacReducedIsolationConsent(mesh, item.CellName)
+	if needMacConsent {
+		if !acceptMacReducedIsolation {
+			out.Code = "needs_mac_reduced_isolation_consent"
+			out.NeedsMacReducedIsolationConsent = true
+			out.MacReducedIsolationConsentTitle = MacReducedIsolationConsentTitle
+			out.MacReducedIsolationConsentBody = MacReducedIsolationConsentBody
+			out.Detail = MacReducedIsolationConsentBody
+			return out
+		}
+		if _, err := macReducedIsolationCellKey(mesh, item.CellName); err != nil {
+			out.Code, out.Detail = "launch_failed", err.Error()
+			return out
+		}
+	}
 	req := SidebarCellExecRequest{
-		CellName: item.CellName, MeshID: mesh, InstanceID: item.InstanceID,
-		Program: program, HarnessKey: harness, WorkDir: item.Folder,
+		CellName: item.CellName, MeshID: mesh, InstanceID: instID,
+		Program: program, HarnessKey: harness, WorkDir: workDir,
+		LocalLogin:                normalizeSidebarHarnessKey(harness) == "claude" && cellLastStartLocalLogin(item.CellName, mesh, instID),
+		AcceptMacReducedIsolation: acceptMacReducedIsolation,
 	}
 	own := "/harness/" + strings.ToLower(item.CellName) + "/claude/projects/"
 	if harness == "claude" && strings.Contains(strings.ToLower(strings.ReplaceAll(item.HistoryPath, `\`, "/")), own) {
@@ -2083,6 +2133,9 @@ func (u *UI) startStoppedSidebarCell(item SidebarChatItem, harness, program stri
 			out.Detail = SidebarLaunchNotStartedErr
 		}
 		return out
+	}
+	if needMacConsent {
+		_ = u.AcceptMacReducedIsolationConsent(mesh, item.CellName)
 	}
 	if u.feed != nil || u.onUpdate != nil {
 		u.refresh()

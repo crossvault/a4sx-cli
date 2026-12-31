@@ -53,7 +53,7 @@ def _no_signin(monkeypatch, tmp_path):
 
 
 def test_cli_version_bumped():
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 # ---- the new computer -------------------------------------------------------------------------------------------

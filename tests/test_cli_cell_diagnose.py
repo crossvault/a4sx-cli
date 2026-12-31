@@ -191,7 +191,7 @@ def test_cell_diagnose_runs_inside_the_cell_from_the_snapshot(amdx, host, tmp_pa
     out = r.stdout
     _no_secret(out, r.stderr)
     assert "read-only: nothing was sent or changed" in out
-    assert "cell «cell01» in the mesh «testmesh»; a4sx 1.1.0, isolation sandbox" in out
+    assert "cell «cell01» in the mesh «testmesh»; a4sx 1.1.1, isolation sandbox" in out
     assert "access rules: grants, verified (rules revision 7)" in out
     assert f"«peer-parser» ({PARSER[4:12]}): relay" in out and f"«coordinator» ({OTHER[4:12]}): no link" in out \
         and "1 other sessions" in out   # #2226: with their short ids

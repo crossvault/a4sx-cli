@@ -34,6 +34,9 @@ const (
 // TestMain intercepts helper-process invocations when a Windows test copies the test binary to
 // <tempdir>\grok.exe and spawns it directly (including via `grok.exe agent --leader stdio`).
 func TestMain(m *testing.M) {
+	if runStdioHelperIfRequested() {
+		os.Exit(0)
+	}
 	mode := os.Getenv(grokWinHelperEnv)
 	if mode == "" {
 		os.Exit(testiso.Main(m))

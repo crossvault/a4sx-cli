@@ -11,7 +11,7 @@ from tests.test_cli_mesh_registry import MESH, amdx, ns, out_of, reg  # noqa: F4
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 @pytest.mark.parametrize("n,want", [(1, "1 cell waits for approval"), (3, "3 cells wait for approval")])

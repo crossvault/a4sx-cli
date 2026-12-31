@@ -24,6 +24,10 @@ func TestCodexStdioHelperProcess(t *testing.T) {
 	if mode == "" {
 		return
 	}
+	runCodexStdioHelper(mode)
+}
+
+func runCodexStdioHelper(mode string) {
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	writeLine := func(v any) {

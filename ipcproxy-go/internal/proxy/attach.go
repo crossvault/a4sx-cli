@@ -336,8 +336,9 @@ type attachEndpoint struct {
 	port       int
 	srv        *http.Server
 
-	mu       sync.Mutex
-	watchers map[string]*attachWatcher // session id -> its watcher (at most one per session)
+	mu        sync.Mutex
+	watchers  map[string]*attachWatcher // session id -> its watcher (at most one per session)
+	startedAt time.Time                 // when the endpoint began serving (post-attach send readiness window)
 
 	msgMu sync.Mutex // the message store (attach_msgs.go), its own lock: a delivery never waits on ep.mu for it
 
@@ -361,8 +362,124 @@ func (ep *attachEndpoint) start() error {
 	ep.port = ln.Addr().(*net.TCPAddr).Port
 	ep.srv = &http.Server{Handler: ep, ReadHeaderTimeout: AttachReqTimeout, MaxHeaderBytes: AttachHeaderMax,
 		ErrorLog: nil}
+	ep.markStarted()
 	go func() { _ = ep.srv.Serve(ln) }()
 	return ep.writeState()
+}
+
+// attachSendReadyMax caps how long POST /v1/send waits right after attach for
+// initial peer discovery / route announcement before refusing with 404 no_peer.
+// Nothing ever waits longer than 1 second.
+var (
+	attachSendReadyMax  = 900 * time.Millisecond
+	attachSendReadyStep = 10 * time.Millisecond
+)
+
+func (ep *attachEndpoint) markStarted() {
+	ep.mu.Lock()
+	ep.startedAt = time.Now()
+	ep.mu.Unlock()
+}
+
+func (ep *attachEndpoint) attachReadyDeadline() (time.Time, bool) {
+	ep.mu.Lock()
+	startedAt := ep.startedAt
+	ep.mu.Unlock()
+	if startedAt.IsZero() {
+		return time.Time{}, false
+	}
+	maxWait := attachSendReadyMax
+	if maxWait > time.Second {
+		maxWait = time.Second
+	}
+	if maxWait <= 0 {
+		return time.Time{}, false
+	}
+	deadline := startedAt.Add(maxWait)
+	if !time.Now().Before(deadline) {
+		return time.Time{}, false
+	}
+	return deadline, true
+}
+
+func (p *Proxy) sendTargetDeniedNow(toS string) bool {
+	aid := p.cellAid(toS)
+	if aid != "" && (p.flows.Denied(p.me(), Who{Aid: aid, Name: toS}) || p.deniedHere(toS, aid)) {
+		return true
+	}
+	if p.mesh != nil && p.namedForbidden(toS) {
+		return true
+	}
+	return false
+}
+
+// checkPeerReady performs one non-blocking readiness check for waitForPeer.
+// done is true when waiting should stop (either peer is ready, a relay cap
+// refusal applies, or the proxy/target is stopping/denied).
+func (p *Proxy) checkPeerReady(toS, msgID string) (done, ready bool, capRefusal pyjson.Obj, hasCap bool) {
+	if p.stopping.Load() {
+		return true, false, nil, false
+	}
+	if p.WantMirror(toS) {
+		return true, true, nil, false
+	}
+	if ans, ok := p.relayCapRefusal(toS, msgID); ok {
+		return true, false, ans, true
+	}
+	if p.sendTargetDeniedNow(toS) {
+		return true, false, nil, false
+	}
+	if p.mesh != nil {
+		if stopped, _, _, _ := p.mesh.AttachState(); stopped {
+			return true, false, nil, false
+		}
+	}
+	return false, false, nil, false
+}
+
+// waitForPeer waits briefly right after attach for toS to become addressable
+// (e.g., during the initial ~50ms mesh bootstrap / peer sync / route announce),
+// hard-capped so nothing ever waits longer than 1 second.
+func (ep *attachEndpoint) waitForPeer(toS, msgID string) (ready bool, capRefusal pyjson.Obj, hasCap bool) {
+	p := ep.p
+	if done, ready, capRefusal, hasCap := p.checkPeerReady(toS, msgID); done {
+		return ready, capRefusal, hasCap
+	}
+	deadline, ok := ep.attachReadyDeadline()
+	if !ok {
+		return false, nil, false
+	}
+	step := attachSendReadyStep
+	if step <= 0 {
+		step = 10 * time.Millisecond
+	}
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		wait := step
+		if rem < wait {
+			wait = rem
+		}
+		if timer == nil {
+			timer = time.NewTimer(wait)
+		} else {
+			timer.Reset(wait)
+		}
+		<-timer.C
+		if done, ready, capRefusal, hasCap := p.checkPeerReady(toS, msgID); done {
+			return ready, capRefusal, hasCap
+		}
+	}
+	_, ready, capRefusal, hasCap = p.checkPeerReady(toS, msgID)
+	return ready, capRefusal, hasCap
 }
 
 // identity is what this proxy is, in its own words, for a4sx's "is it this build's" check: the Go build says
@@ -765,8 +882,8 @@ func (ep *attachEndpoint) send(to, text any, pid int, start string, notices bool
 		return 400, pyjson.Obj{{K: "error", V: "bad"}}
 	}
 	msgID := ULID() + "." + p.launch
-	if !p.WantMirror(toS) {
-		if ans, ok := p.relayCapRefusal(toS, msgID); ok {
+	if ready, ans, hasCap := ep.waitForPeer(toS, msgID); !ready {
+		if hasCap {
 			return 200, ans
 		}
 		return 404, pyjson.Obj{{K: "error", V: "no_peer"}}

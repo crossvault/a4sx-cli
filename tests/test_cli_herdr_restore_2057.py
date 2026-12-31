@@ -139,7 +139,7 @@ def _notices_log() -> str:
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 def test_herdr_095_takes_the_cells_resume_command(launcher, tmp_path, monkeypatch, capsys, herdr):

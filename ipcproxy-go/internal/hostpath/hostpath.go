@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"runtime"
+	"strconv"
 )
 
 // Places are the replaceable folders. RunUser may be empty (a host without /run/user/<uid>).
@@ -44,10 +46,19 @@ func replaced(what string) *Places {
 // Real returns the real places, also in a test binary: for testiso's check that a run left them alone, never to write.
 func Real() Places {
 	p := Places{RunUser: fmt.Sprintf("/run/user/%d", os.Getuid()), Tmp: "/tmp"}
-	if u, err := user.Current(); err == nil && u != nil {
+	if u, err := realUser(); err == nil && u != nil {
 		p.Home = u.HomeDir
 	}
 	return p
+}
+
+// realUser queries the OS user database for the current account without falling back to $HOME
+// (os/user.Current falls back to $HOME/$USER on Unix when CGO_ENABLED=0 and the UID has no /etc/passwd entry).
+func realUser() (*user.User, error) {
+	if runtime.GOOS != "windows" {
+		return user.LookupId(strconv.Itoa(os.Getuid()))
+	}
+	return user.Current()
 }
 
 // RunUser is /run/user/<uid>, whether it exists or not.

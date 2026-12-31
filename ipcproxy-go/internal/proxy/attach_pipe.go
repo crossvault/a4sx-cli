@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/ccpipe"
@@ -56,6 +57,60 @@ var attachPipeOn = func() bool { return attachWin && os.Getenv(AttachPipeEnv) !=
 
 // attachPipeSend writes one frame into the inbox pipe (ccpipe.Send on Windows). A variable for the same reason.
 var attachPipeSend = attachPipeSendOS
+
+// pipeRetryDelays and pipeRetrySleep control bounded pre-delivery retries on transient Windows named-pipe
+// open errors (os.ErrNotExist / ERROR_PIPE_BUSY); replaceable in tests so unit tests run fast.
+type pipeDeadKey struct {
+	pid  int
+	pipe string
+}
+
+var (
+	pipeRetryDelays  = ccpipe.PipeOpenRetryDelays
+	pipeRetrySleep   = time.Sleep
+	pipeDeadCooldown = 30 * time.Second
+	pipeNow          = time.Now
+)
+
+func pipeDeadKeyOf(h map[string]any, pipe string) pipeDeadKey {
+	pid, _ := recPid(h)
+	return pipeDeadKey{pid: pid, pipe: pipe}
+}
+
+func (p *Proxy) pipeInCooldown(h map[string]any, pipe string) bool {
+	p.pipeDeadMu.Lock()
+	defer p.pipeDeadMu.Unlock()
+	if p.pipeDeadUntil == nil {
+		return false
+	}
+	k := pipeDeadKeyOf(h, pipe)
+	until, ok := p.pipeDeadUntil[k]
+	if !ok {
+		return false
+	}
+	if !pipeNow().Before(until) {
+		delete(p.pipeDeadUntil, k)
+		return false
+	}
+	return true
+}
+
+func (p *Proxy) pipeMarkDead(h map[string]any, pipe string) {
+	p.pipeDeadMu.Lock()
+	defer p.pipeDeadMu.Unlock()
+	if p.pipeDeadUntil == nil {
+		p.pipeDeadUntil = map[pipeDeadKey]time.Time{}
+	}
+	p.pipeDeadUntil[pipeDeadKeyOf(h, pipe)] = pipeNow().Add(pipeDeadCooldown)
+}
+
+func (p *Proxy) pipeClearDead(h map[string]any, pipe string) {
+	p.pipeDeadMu.Lock()
+	defer p.pipeDeadMu.Unlock()
+	if p.pipeDeadUntil != nil {
+		delete(p.pipeDeadUntil, pipeDeadKeyOf(h, pipe))
+	}
+}
 
 // attachManagedSettings is attach_cc_managed_settings: where Claude Code reads managed settings on this platform.
 var attachManagedSettings = func() []string {
@@ -435,7 +490,8 @@ func attachToken(h map[string]any) string {
 // both.
 func (p *Proxy) deliverAttachPipe(h map[string]any, fromLabel, mirrorSock, mode, text, msgID string,
 	o deliverOpts) bool {
-	if o.ctl == nil && strings.HasPrefix(text, harness.RelayFirst) {
+	isPeer := o.ctl == nil && strings.HasPrefix(text, harness.RelayFirst)
+	if isPeer {
 		// D-B: never around what the person set the host to do with messages from other sessions
 		verdict, has := h["verdict"].(string)
 		if !has {
@@ -499,11 +555,121 @@ func (p *Proxy) deliverAttachPipe(h map[string]any, fromLabel, mirrorSock, mode,
 		if pinfo == nil {
 			pinfo = &deliverInfo{}
 		}
-		ok := p.deliverPipe(h, pipe, fromLabel, mirrorSock, mode, ptext, msgID, o.nativeID, o.ctl, pinfo)
-		if ok || pinfo.Uncertain {
+		ok, retryable, lastErr := p.deliverPipeOnce(h, pipe, fromLabel, mirrorSock, mode, ptext, msgID, o.nativeID, o.ctl, pinfo, true, true)
+		if ok {
+			p.pipeClearDead(h, pipe)
 			return ok
 		}
-		p.attachPipeForget() // the pipe failed before anything went out: the watcher may take it
+		if pinfo.Uncertain {
+			return ok
+		}
+		p.attachPipeForget() // the pipe failed before anything went out: drop cached pipe lookup
+		if retryable {
+			if p.pipeInCooldown(h, pipe) {
+				if lastErr != nil {
+					p.Event("drop", "reason", "harness_unreachable:"+pf.PyErrName(lastErr), "msg_id", msgID)
+				}
+			} else {
+				// Bounded pre-delivery retry for both stale pipe names (restarted receiver) and transiently
+				// missing/busy same-name pipes. Never retries after *ccpipe.Handed / Uncertain.
+				curH := h
+				lastPipe := pipe
+				immediateUsed := false
+				logged := false
+				brokeOnVerdict := false
+				handleVerdict := func(fresh map[string]any) (refused, stop bool) {
+					if fresh == nil {
+						return false, false
+					}
+					v, hasVerdict := fresh["verdict"]
+					if !hasVerdict {
+						return false, false
+					}
+					if isPeer {
+						if verdict, _ := v.(string); verdict != "" {
+							why := "held_by_host"
+							if verdict == "refuse" {
+								why = "refused_by_host"
+							}
+							p.Event("attach_host_setting", "reason", why, "msg_id", msgID)
+							if o.info != nil {
+								o.info.Nack = why
+							}
+							return true, true
+						}
+					}
+					brokeOnVerdict = true
+					return false, true
+				}
+				for _, delay := range pipeRetryDelays {
+					p.attachPipeForget()
+					p.forgetPipeRecord(curH)
+					fresh := p.attachPipeRecord()
+					if refused, stop := handleVerdict(fresh); stop {
+						if refused {
+							return false
+						}
+						break
+					}
+					var newPipe string
+					if fresh != nil {
+						newPipe, _ = fresh["messagingSocketPath"].(string)
+					}
+					if newPipe == "" || newPipe == lastPipe || immediateUsed {
+						pipeRetrySleep(delay)
+						p.attachPipeForget()
+						p.forgetPipeRecord(curH)
+						fresh = p.attachPipeRecord()
+						if refused, stop := handleVerdict(fresh); stop {
+							if refused {
+								return false
+							}
+							break
+						}
+						if fresh != nil {
+							newPipe, _ = fresh["messagingSocketPath"].(string)
+						} else {
+							newPipe = ""
+						}
+					} else {
+						immediateUsed = true
+					}
+					if fresh == nil || newPipe == "" {
+						continue
+					}
+					cls, _ := fresh["permClass"].(string)
+					if (o.ctl == nil && attachPipeHolds(cls, mode)) || attachToken(fresh) == "" {
+						continue
+					}
+					curH = fresh
+					lastPipe = newPipe
+					ok, retryable, lastErr = p.deliverPipeOnce(fresh, newPipe, fromLabel, mirrorSock, mode, ptext, msgID, o.nativeID, o.ctl, pinfo, true, true)
+					if ok {
+						p.pipeClearDead(fresh, newPipe)
+						return ok
+					}
+					if pinfo.Uncertain {
+						return ok
+					}
+					p.attachPipeForget()
+					if !retryable {
+						logged = true
+						break
+					}
+				}
+				if !logged {
+					if !brokeOnVerdict {
+						p.pipeMarkDead(curH, lastPipe)
+						if pipeDeadKeyOf(curH, lastPipe) != pipeDeadKeyOf(h, pipe) {
+							p.pipeMarkDead(h, pipe)
+						}
+					}
+					if lastErr != nil {
+						p.Event("drop", "reason", "harness_unreachable:"+pf.PyErrName(lastErr), "msg_id", msgID)
+					}
+				}
+			}
+		}
 		if h = p.attachWatchRecord(); h == nil {
 			return false
 		}
@@ -531,10 +697,46 @@ func (p *Proxy) deliverPipe(h map[string]any, path, fromLabel, mirrorSock, mode,
 	return p.deliverPipeWith(h, path, fromLabel, mirrorSock, mode, text, msgID, nativeID, ctl, info, true)
 }
 
+// isPipeNotFound reports a pre-delivery transient named-pipe open error (ERROR_FILE_NOT_FOUND /
+// os.ErrNotExist or ERROR_PIPE_BUSY), never a post-write *ccpipe.Handed error.
+func isPipeNotFound(err error) bool {
+	return ccpipe.IsTransientOpenErr(err)
+}
+
+// forgetPipeRecord drops the cached session JSON for h so the next lookup reads live disk state.
+func (p *Proxy) forgetPipeRecord(h map[string]any) {
+	if h == nil {
+		return
+	}
+	pid, ok := recPid(h)
+	if !ok {
+		return
+	}
+	sdir, _ := h["ccSessions"].(string)
+	if sdir == "" {
+		sdir = p.sessions
+	}
+	if sdir == "" {
+		return
+	}
+	path := filepath.Join(sdir, strconv.Itoa(pid)+".json")
+	p.recMu.Lock()
+	delete(p.recCache, path)
+	p.recMu.Unlock()
+}
+
 // deliverPipeWith is _deliver_pipe for both attached sessions (needToken true, #3303 S-B) and launched Windows Claude
 // cells (needToken false, #3647). The pipe's server is checked (pid and user) before the key or the frame go out.
 func (p *Proxy) deliverPipeWith(h map[string]any, path, fromLabel, mirrorSock, mode, text, msgID, nativeID string,
 	ctl pyjson.Obj, info *deliverInfo, needToken bool) bool {
+	ok, _, _ := p.deliverPipeOnce(h, path, fromLabel, mirrorSock, mode, text, msgID, nativeID, ctl, info, needToken, false)
+	return ok
+}
+
+// deliverPipeOnce performs one pipe write attempt. When deferNotFoundLog is true and the open fails before delivery
+// with pipe-not-found, it returns (false, true, err) without logging a drop so the caller can refresh and retry once.
+func (p *Proxy) deliverPipeOnce(h map[string]any, path, fromLabel, mirrorSock, mode, text, msgID, nativeID string,
+	ctl pyjson.Obj, info *deliverInfo, needToken, deferNotFoundLog bool) (bool, bool, error) {
 	var fr pyjson.Obj
 	if ctl != nil {
 		fr = ctl
@@ -542,7 +744,7 @@ func (p *Proxy) deliverPipeWith(h map[string]any, path, fromLabel, mirrorSock, m
 		var err error
 		if fr, err = ccproto.NativeFrame(mirrorSock, fromLabel, mode, text, nativeID); err != nil {
 			p.Event("drop", "reason", "harness_unreachable:ValueError", "msg_id", msgID)
-			return false
+			return false, false, err
 		}
 	}
 	pid, _ := recPid(h)
@@ -564,14 +766,16 @@ func (p *Proxy) deliverPipeWith(h map[string]any, path, fromLabel, mirrorSock, m
 				info.Uncertain = true // #2177: the frame had started going out: it may be there
 			}
 			p.Event("drop", "reason", "harness_unreachable:"+pf.PyErrName(hd.Err), "msg_id", msgID)
+		case deferNotFoundLog && isPipeNotFound(err):
+			return false, true, err
 		default:
 			p.Event("drop", "reason", "harness_unreachable:"+pf.PyErrName(err), "msg_id", msgID)
 		}
-		return false
+		return false, false, err
 	}
 	if info != nil {
 		info.Uncertain = false
 	}
 	p.Event("delivered", "msg_id", msgID, "from_name", fromLabel, "mode", mode)
-	return true
+	return true, false, nil
 }

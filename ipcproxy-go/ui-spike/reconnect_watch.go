@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/cli"
+	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/launch"
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/notify"
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/ui-spike/status"
 )
@@ -1271,6 +1274,10 @@ func (u *UI) currentCellOnline(cellName, meshID, instanceID string) (bool, strin
 				return true, ""
 			}
 		}
+		if take != nil {
+			u.reconnectWatcher().Observe(*checkSnap)
+			return false, ""
+		}
 	}
 	return u.reconnectWatcher().isCellOnline(cellName, meshID, instanceID), ""
 }
@@ -1343,7 +1350,306 @@ func (u *UI) ReconnectCell(cellName, meshID, instanceID string) status.ActionRes
 	res.Summary = fmt.Sprintf(TextReconnectSummaryNeedStart, notify.SanitizeCellName(cellName))
 	if len(bulk.Items) > 0 && bulk.Items[0].Error != "" {
 		res.Error = bulk.Items[0].Error
+		if (res.Error == errAgainNoProgram.Error() || res.Error == errAgainNoFolder.Error()) && bulk.Items[0].Summary != "" {
+			res.Summary = bulk.Items[0].Summary
+		}
+		if res.Error == errMacReducedIsolationRequired.Error() {
+			consentMesh := meshID
+			if consentMesh == "" {
+				consentMesh = strings.TrimSpace(bulk.Items[0].MeshID)
+			}
+			if consentMesh != "" && consentMesh != "standalone" {
+				res.Data = map[string]any{
+					"mesh_id":               consentMesh,
+					"mac_consent_mesh_id":   consentMesh,
+					"mac_consent_cell_name": cellName,
+				}
+			}
+		}
 	}
+	return res
+}
+
+const (
+	defaultCellRestartWaitTimeout  = 15 * time.Second
+	defaultCellRestartPollInterval = 200 * time.Millisecond
+)
+
+func (u *UI) resolveRestartMesh(cellName, meshID, instanceID string) (string, error) {
+	mesh := strings.TrimSpace(meshID)
+	snap := u.currentSnapshot()
+	localCells := extractLocalCells(snap.Cells)
+	// A caller's "standalone" means the standalone cell: never turn it into a mesh cell of the same name.
+	if mesh == "standalone" {
+		if _, ok := sidebarCellMesh(localCells, cellName, launch.StandaloneMeshDir, instanceID); !ok {
+			return "", errors.New(SidebarLaunchTwinErr)
+		}
+		return "standalone", nil
+	}
+	if mesh != "" {
+		return mesh, nil
+	}
+	// Empty mesh: resolve unambiguously from snapshot first, then CellsBack(). Never pick the first twin.
+	resolved, ok := sidebarCellMesh(localCells, cellName, "", instanceID)
+	if !ok {
+		return "", errors.New(SidebarLaunchTwinErr)
+	}
+	if resolved != "" {
+		return resolved, nil
+	}
+	var matches []CellBack
+	for _, b := range u.CellsBack() {
+		if b.Name == cellName && (instanceID == "" || b.Cell == instanceID) {
+			matches = append(matches, b)
+		}
+	}
+	if len(matches) > 1 {
+		return "", errors.New(SidebarLaunchTwinErr)
+	}
+	if len(matches) == 1 {
+		if matches[0].home == "" {
+			return "standalone", nil
+		}
+		return matches[0].home, nil
+	}
+	return "", nil
+}
+
+// preflightRestartCell checks before stopping a running cell that it can actually be started again:
+// macOS reduced-isolation consent, known program, existing folder, and runnable launcher/chat state.
+// Returns nil when safe to stop and restart; otherwise returns an ActionResult with Data["stopped"]=false.
+func (u *UI) preflightRestartCell(cellName, meshID, instanceID string) *status.ActionResult {
+	mesh := strings.TrimSpace(meshID)
+	if mesh == "standalone" {
+		mesh = ""
+	}
+	fail := func(errCode, summary string, extra map[string]any) *status.ActionResult {
+		data := map[string]any{"stopped": false}
+		for k, v := range extra {
+			data[k] = v
+		}
+		return &status.ActionResult{
+			Action:  "cell-restart",
+			Cell:    cellName,
+			OK:      false,
+			Status:  status.ActionStatusError,
+			Error:   errCode,
+			Summary: summary,
+			Data:    data,
+		}
+	}
+
+	var matches []CellBack
+	for _, b := range u.CellsBack() {
+		if b.Name != cellName || b.home != mesh {
+			continue
+		}
+		if instanceID != "" && b.Cell != "" && b.Cell != instanceID {
+			continue
+		}
+		matches = append(matches, b)
+	}
+	if len(matches) > 1 {
+		return fail("ambiguous_cell", SidebarLaunchTwinErr, nil)
+	}
+	if len(matches) == 0 {
+		return fail("unknown_cell", fmt.Sprintf("Can't restart %s because this app doesn't know how to start it again.", notify.SanitizeCellName(cellName)), nil)
+	}
+
+	b := matches[0]
+	if b.Kind == backTerminal {
+		if u.currentGOOS() == "darwin" {
+			harnessKey := macTerminalHarnessKey(b)
+			if harnessKey == "" {
+				return fail(errAgainNoProgram.Error(), status.TextOpenAgainNoProgram, nil)
+			}
+			workDir, noFolder := u.cellStartFolder(harnessKey, b.Folder, cellName, mesh, b.Cell)
+			if noFolder != "" {
+				return fail(errAgainNoFolder.Error(), noFolder, nil)
+			}
+			if isMacMeshCell("darwin", mesh) && !u.HasMacReducedIsolationConsent(mesh, cellName) {
+				return fail(errMacReducedIsolationRequired.Error(), MacReducedIsolationConsentBody, map[string]any{
+					"mesh_id":               mesh,
+					"mac_consent_mesh_id":   mesh,
+					"mac_consent_cell_name": cellName,
+				})
+			}
+			if u.launchCellFn == nil && u.reconnectCellFn == nil {
+				planReq := SidebarCellExecRequest{
+					CellName:   cellName,
+					MeshID:     mesh,
+					InstanceID: b.Cell,
+					HarnessKey: harnessKey,
+					WorkDir:    workDir,
+					LocalLogin: harnessKey == "claude" && macTerminalLocalLogin(b, mesh),
+				}
+				plan, planErr := u.planSidebarCellLaunch(planReq)
+				if planErr != nil {
+					return fail("launch_failed", fmt.Sprintf(SidebarLaunchFailedFmt, cellName, planErr), nil)
+				}
+				if checkErr := u.checkSidebarCellStart(context.Background(), plan, planReq); checkErr != nil {
+					msg := strings.TrimPrefix(strings.TrimSpace(checkErr.Error()), "a4sx: ")
+					if !strings.Contains(msg, "didn't start:") {
+						msg = fmt.Sprintf(SidebarLaunchFailedFmt, cellName, checkErr)
+					}
+					return fail("launch_failed", msg, nil)
+				}
+			}
+		} else if u.reconnectCellFn == nil {
+			return fail("terminal_managed", "It runs in a terminal. Open it there; the side panel shows how.", nil)
+		}
+	} else if b.State == chatClosed {
+		return fail("chat_closed", "Its chat isn't open. Open it first.", nil)
+	}
+	return nil
+}
+
+func (u *UI) waitUntilCellOffline(cellName, meshID, instanceID string, timeout, interval time.Duration) (bool, string) {
+	if timeout <= 0 {
+		timeout = defaultCellRestartWaitTimeout
+	}
+	if interval <= 0 {
+		interval = defaultCellRestartPollInterval
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		online, checkErr := u.currentCellOnline(cellName, meshID, instanceID)
+		if !online && checkErr == "" {
+			return true, ""
+		}
+		if time.Now().After(deadline) {
+			return false, checkErr
+		}
+		time.Sleep(interval)
+	}
+}
+
+// RestartCell safely restarts a local cell from Diagnostics > Advanced:
+// 1. Resolves the cell's real mesh if omitted.
+// 2. Runs all start preflight checks (macOS reduced-isolation consent, known program, existing folder, launcher) BEFORE stopping.
+// 3. Stops the cell and waits (bounded, default 15s) until it is genuinely offline.
+// 4. Starts it via ReconnectCell; if that still reports already_running, waits again and retries once.
+func (u *UI) RestartCell(cellName, meshID, instanceID string) status.ActionResult {
+	cellName = strings.TrimSpace(cellName)
+	meshID = strings.TrimSpace(meshID)
+	instanceID = strings.TrimSpace(instanceID)
+	safeName := notify.SanitizeCellName(cellName)
+	res := status.ActionResult{Action: "cell-restart", Cell: cellName}
+	if err := status.ValidateCellName(cellName); err != nil {
+		res.Status = status.ActionStatusError
+		res.Summary = TextReconnectInvalidTarget
+		res.Error = err.Error()
+		res.Data = map[string]any{"stopped": false}
+		return res
+	}
+	if meshID != "" && meshID != "standalone" {
+		if err := status.ValidateMeshID(meshID); err != nil {
+			res.Status = status.ActionStatusError
+			res.Summary = TextReconnectInvalidTarget
+			res.Error = err.Error()
+			res.Data = map[string]any{"stopped": false}
+			return res
+		}
+	}
+	if instanceID != "" && !cli.MeshInsIDRE.MatchString(instanceID) {
+		res.Status = status.ActionStatusError
+		res.Summary = TextReconnectInvalidTarget
+		res.Error = "invalid_instance_id"
+		res.Data = map[string]any{"stopped": false}
+		return res
+	}
+
+	resolvedMesh, resolveErr := u.resolveRestartMesh(cellName, meshID, instanceID)
+	if resolveErr != nil {
+		res.Status = status.ActionStatusError
+		res.Error = "ambiguous_cell"
+		res.Summary = resolveErr.Error()
+		res.Data = map[string]any{"stopped": false}
+		return res
+	}
+	if pre := u.preflightRestartCell(cellName, resolvedMesh, instanceID); pre != nil {
+		return *pre
+	}
+
+	stopMesh := resolvedMesh
+	if stopMesh == "" {
+		stopMesh = "standalone"
+	}
+	stopRes := u.StopCellInMesh(cellName, stopMesh)
+	if !stopRes.OK {
+		reason := strings.TrimSpace(stopRes.Summary)
+		if reason == "" {
+			reason = strings.TrimSpace(stopRes.Error)
+		}
+		if reason == "" {
+			reason = "Couldn't stop the cell."
+		}
+		res.Status = status.ActionStatusError
+		res.Error = stopRes.Error
+		if res.Error == "" {
+			res.Error = "stop_failed"
+		}
+		res.Summary = fmt.Sprintf("Couldn't restart %s: %s", safeName, reason)
+		res.Data = map[string]any{"stopped": false}
+		return res
+	}
+
+	waitTimeout := u.restartWaitTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = defaultCellRestartWaitTimeout
+	}
+	pollInterval := u.restartPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultCellRestartPollInterval
+	}
+
+	reconnectMesh := resolvedMesh
+	if reconnectMesh == "standalone" {
+		reconnectMesh = ""
+	}
+	offline, checkErr := u.waitUntilCellOffline(cellName, reconnectMesh, instanceID, waitTimeout, pollInterval)
+	if !offline {
+		reason := "it didn't finish shutting down in time."
+		if checkErr != "" {
+			reason = checkErr
+		}
+		res.Status = status.ActionStatusError
+		res.Error = "stop_timeout"
+		res.Summary = fmt.Sprintf("Stopped %s, but %s Press Start to bring it back.", safeName, reason)
+		res.Data = map[string]any{"stopped": true, "mesh_id": reconnectMesh}
+		return res
+	}
+
+	startRes := u.ReconnectCell(cellName, reconnectMesh, instanceID)
+	if !startRes.OK && startRes.Error == "already_running" {
+		if retryOffline, _ := u.waitUntilCellOffline(cellName, reconnectMesh, instanceID, waitTimeout, pollInterval); retryOffline {
+			startRes = u.ReconnectCell(cellName, reconnectMesh, instanceID)
+		}
+	}
+
+	if startRes.OK {
+		res.OK = true
+		res.Status = status.ActionStatusOK
+		res.Summary = fmt.Sprintf("Restarted %s.", safeName)
+		res.Data = map[string]any{"stopped": true, "mesh_id": reconnectMesh}
+		return res
+	}
+
+	reason := strings.TrimSpace(startRes.Summary)
+	if reason == "" {
+		reason = strings.TrimSpace(startRes.Error)
+	}
+	if reason == "" {
+		reason = "Couldn't start it again."
+	}
+	data := map[string]any{"stopped": true, "mesh_id": reconnectMesh}
+	for k, v := range startRes.Data {
+		data[k] = v
+	}
+	res.Status = status.ActionStatusError
+	res.Error = startRes.Error
+	res.Summary = fmt.Sprintf("Stopped %s, but couldn't start it again: %s", safeName, reason)
+	res.Data = data
 	return res
 }
 

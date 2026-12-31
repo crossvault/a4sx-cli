@@ -33,7 +33,7 @@ def cell_dir(cell="worker"):
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 @pytest.mark.parametrize("spec,s", [("30", 30), ("90s", 90), ("5m", 300), ("2h", 7200), ("1h30m", 5400),

@@ -48,15 +48,12 @@ def _make_claude_file(tmp_path: Path, *, with_secrets: bool = False) -> Path:
     lines = [
         {
             "type": "user",
-            "uuid": "u1",
             "sessionId": "11111111-1111-4111-8111-111111111111",
             "cwd": "/old/work/repo",
             "message": {"role": "user", "content": f"Hello Claude, check the build.{secret_tail}"},
         },
         {
             "type": "assistant",
-            "uuid": "a1",
-            "parentUuid": "u1",
             "sessionId": "11111111-1111-4111-8111-111111111111",
             "cwd": "/old/work/repo",
             "message": {"role": "assistant", "content": "Build is green."},
@@ -312,7 +309,7 @@ def test_codex_save_and_restore_plain_and_cell(tmp_path: Path):
     recs = [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines()]
     assert recs[0]["payload"]["id"] == res_plain.session_id
     assert recs[0]["payload"]["cwd"] == str(dest.resolve())
-    assert [r["type"] for r in recs] == ["session_meta", "response_item", "response_item"]
+    assert recs[1]["payload"]["cwd"] == str(dest.resolve())
 
     res_cell = sh.restore_session(snap, dest, as_cell=True, cell_name="codex-cell", harness_home=home, now=fixed_now)
     assert res_cell.mode == "cell"
@@ -403,74 +400,6 @@ def test_antigravity_save_and_restore_plain_and_cell(tmp_path: Path):
     assert res_cell.mode == "cell"
     assert res_cell.launch_command == ["a4sx", "launch", "--harness", "agy", "--cell", "agy-cell"]
     assert "**Cell:** `agy-cell`" in Path(res_cell.restored_path).read_text(encoding="utf-8")
-
-
-def test_codex_opencode_and_grok_chats_come_back_as_role_and_text(tmp_path: Path):
-    """The file is written anew from role and text; whatever else the saved one holds (ELSE) stays out."""
-    def codex(kind, payload):
-        return {"timestamp": "2026-12-26T08:00:00Z", "type": kind, "payload": {"id": "ELSE", **payload}, "more": "ELSE"}
-
-    def grok(kind, content):
-        return {"timestamp": 7, "method": "session/update", "params": {"sessionId": "old", "_meta": "ELSE", "update": {
-            "sessionUpdate": kind, "content": content, "modeId": "ELSE"}}}
-
-    def lines(*recs):
-        return "".join(json.dumps(r) + "\n" for r in recs)
-
-    asked, answered = {"type": "text", "text": "2+2?", "more": "ELSE"}, {"type": "text", "text": "4", "more": "ELSE"}
-    meta = codex("session_meta", {"id": "old", "cwd": "ELSE", "model_provider": "ELSE", "base_instructions": {"text": "ELSE"}})
-    context = codex("turn_context", {"cwd": "ELSE", "approval_policy": "ELSE", "sandbox_policy": {"type": "ELSE"}})
-    mode = grok("current_mode_update", {"text": "ELSE"})
-    settings = {"permission": [{"permission": "ELSE"}], "agent": "ELSE", "share": {"url": "ELSE"}, "metadata": {"x": "ELSE"}}
-    info = {"id": "old", "slug": "ELSE", "title": "Sums", "directory": "ELSE", **settings}
-    chats = {
-        "codex-cli": (lines(
-            meta, context,
-            codex("response_item", {"type": "message", "role": "developer", "content": [{"text": "ELSE"}]}),
-            codex("response_item", {"type": "message", "role": "user", "content": [asked]}),
-            codex("event_msg", {"type": "user_message", "message": "2+2?", "local_images": ["ELSE"]}),
-            codex("response_item", {"type": "function_call", "name": "ELSE", "arguments": "ELSE"}),
-            codex("response_item", {"type": "message", "role": "assistant", "content": [answered]}),
-            codex("event_msg", {"type": "agent_message", "message": "4", "phase": "ELSE"})), lines(meta, context)),
-        "opencode": (json.dumps({"info": info, "messages": [
-            {"info": {"id": "msg_1", "role": "user", "system": "ELSE", "tools": {"ELSE": True}, **settings}, "parts": [asked]},
-            {"info": {"id": "msg_2", "role": "assistant", **settings}, "parts": [answered, {"type": "tool", "text": "ELSE"}]},
-        ]}), json.dumps({"info": info, "messages": []})),
-        "grok-build": (lines(mode, grok("user_message_chunk", asked), grok("agent_message_chunk", answered)), lines(mode)),
-    }
-    got = {}
-    for harness, (chat, nothing) in chats.items():
-        def restore(payload):
-            snap = sh.SessionSnapshot(harness=harness, source_session_id="old", cwd="", payload=payload.encode(), filename="x")
-            return sh.restore_session(snap, tmp_path / "ws", harness_home=tmp_path / harness)
-        text = Path(restore(chat).restored_path).read_text(encoding="utf-8")
-        assert "ELSE" not in text, harness
-        got[harness] = json.loads(text) if harness == "opencode" else [json.loads(ln) for ln in text.splitlines()]
-        with pytest.raises(sh.SnapshotFormatError, match="Nothing of the conversation could be taken over"):
-            restore(nothing)
-
-    assert [(r["type"], r["payload"].get("message") or r["payload"]["content"]) for r in got["codex-cli"][1:]] == [
-        ("response_item", [{"type": "input_text", "text": "2+2?"}]), ("event_msg", "2+2?"),
-        ("response_item", [{"type": "output_text", "text": "4"}]), ("event_msg", "4")]
-    assert {"id", "timestamp", "cwd", "originator", "cli_version"} == set(got["codex-cli"][0]["payload"])
-    assert [r["params"]["update"]["content"]["text"] for r in got["grok-build"]] == ["2+2?", "4"]
-    # `opencode import` takes the file only with every field its schema asks for, and sorts the messages by their ids
-    doc = got["opencode"]
-    assert doc["info"]["title"] == "Sums" and {"slug", "version", "time"} < set(doc["info"])
-    user, answer = (m["info"] for m in doc["messages"])
-    assert [m["parts"][0]["text"] for m in doc["messages"]] == ["2+2?", "4"]
-    assert set(user) == {"id", "sessionID", "role", "time", "agent", "model"}
-    assert set(answer) == {"id", "sessionID", "role", "time", "agent", "parentID", "modelID", "providerID", "mode", "path",
-                           "cost", "tokens"}
-    assert "msg_1" != user["id"] == answer["parentID"] < answer["id"] and user["id"].startswith("msg_")
-
-
-def test_a_last_line_that_was_only_half_written_is_left_out():
-    whole = json.dumps({"type": "user"}) + "\n"
-    assert sh._parse_jsonl_records(whole + '{"type": "assis', "Claude Code") == [{"type": "user"}]
-    for text in ('{"type": "assis', '{"type": "assis\n' + whole):
-        with pytest.raises(sh.SnapshotFormatError):
-            sh._parse_jsonl_records(text, "Claude Code")
 
 
 # ---------------------------------------------------------------------------

@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/ccattach"
@@ -26,6 +30,7 @@ const (
 type CellBack struct {
 	Cell    string `json:"cell"`
 	Name    string `json:"name"`
+	MeshID  string `json:"mesh_id,omitempty"`
 	Kind    string `json:"kind"`
 	App     string `json:"app"` // with backProgram: its harness kind
 	State   string `json:"state"`
@@ -33,10 +38,11 @@ type CellBack struct {
 	Running bool   `json:"running"` // its connection
 	Folder  string `json:"folder"`  // where to type Command; "" when it isn't known or not there
 	// Command is "" when a4sx doesn't know it. With backTerminal: which program ran there last isn't known.
-	Command string `json:"command"`
-	Connect bool   `json:"connect"` // "Connect again" does something, and a chat is there to be connected
-	CanOpen bool   `json:"open"`    // the button "Open" (cellopen.go)
-	Before  bool   `json:"before"`  // it was open before the last sign-in, and isn't now (cellsopen.go)
+	Command                string `json:"command"`
+	Connect                bool   `json:"connect"` // "Connect again" does something, and a chat is there to be connected
+	CanOpen                bool   `json:"open"`    // the button "Open" (cellopen.go)
+	Before                 bool   `json:"before"`  // it was open before the last sign-in, and isn't now (cellsopen.go)
+	NeedsMacReducedConsent bool   `json:"needs_mac_reduced_consent,omitempty"`
 
 	mesh string // set when another cell has the same name
 	home string // its mesh, always
@@ -53,6 +59,10 @@ var claudeChatID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 
 // cellsBack looks everything up fresh. programOpen says whether a desktop program runs here, and whether that is known.
 func cellsBack(programOpen func(kind string) (open, known bool)) []CellBack {
+	return cellsBackInDir(programOpen, status.A4SX())
+}
+
+func cellsBackInDir(programOpen func(kind string) (open, known bool), prefsDir string) []CellBack {
 	out := []CellBack{}
 	names, ids := map[string]int{}, []string{}
 	for _, c := range cli.CellsListRW(cli.Streams{Out: io.Discard, Err: io.Discard}, false).Cells {
@@ -72,7 +82,11 @@ func cellsBack(programOpen func(kind string) (open, known bool)) []CellBack {
 		if bound == nil {
 			b.State = backState(launch.Running(c.Name))
 			if c.Claude { // the command starts Claude Code
-				b.Folder, b.Command = backFolder(c.Folder), launchCommand(c, names[c.Name] > 1)
+				b.Folder, b.Command = backFolder(c.Folder), launchCommandForOS(c, names[c.Name] > 1, runtime.GOOS, prefsDir)
+				if isMacMeshCell(runtime.GOOS, c.MeshID) && !hasMacReducedIsolationConsentInDir(prefsDir, c.MeshID, c.Name) {
+					b.NeedsMacReducedConsent = true
+					b.MeshID = c.MeshID
+				}
 			}
 			out = append(out, b)
 			continue
@@ -142,12 +156,19 @@ func backFolder(p string) string {
 // The commands need no quotes in any shell: the list only has cells with a name of a-z, 0-9 and "-" (cli.MeshCellNameRE),
 // and mesh and chat ids are as plain.
 func launchCommand(c againCell, sameName bool) string {
+	return launchCommandForOS(c, sameName, runtime.GOOS, status.A4SX())
+}
+
+func launchCommandForOS(c againCell, sameName bool, goos, prefsDir string) string {
 	args := []string{cli.BrandSlug, "launch", "--cell", c.Name}
 	if sameName {
 		args = append(args, "--mesh", launch.CellWhere(c.MeshID))
 	}
 	if c.localLogin() {
 		args = append(args, "--local-login")
+	}
+	if isMacMeshCell(goos, c.MeshID) && hasMacReducedIsolationConsentInDir(prefsDir, c.MeshID, c.Name) {
+		args = append(args, macReducedIsolationFlag)
 	}
 	return strings.Join(args, " ")
 }
@@ -165,7 +186,7 @@ func (u *UI) CellsBack() []CellBack {
 	if u.cellsBack != nil { // tests
 		return u.cellsBack()
 	}
-	rows := cellsBack(programOpen)
+	rows := cellsBackInDir(programOpen, u.statePrefsDir())
 	u.open.see(rows)
 	u.clicks.mark(rows)
 	return rows
@@ -201,7 +222,11 @@ func (u *UI) startable(targets []status.CellTarget) []status.CellTarget {
 				continue
 			}
 			if b.Kind == backTerminal {
-				out[i].NotNow = "It runs in a terminal. Open it there; the side panel shows how."
+				if u.currentGOOS() == "darwin" {
+					out[i].StartFn = u.macTerminalStartFn(b, mesh)
+				} else {
+					out[i].NotNow = "It runs in a terminal. Open it there; the side panel shows how."
+				}
 			} else if b.State == chatClosed {
 				out[i].NotNow = "Its chat isn't open. Open it first."
 			}
@@ -212,3 +237,117 @@ func (u *UI) startable(targets []status.CellTarget) []status.CellTarget {
 
 // backNotNow: nothing was started, and the window says what helps instead.
 const backNotNow = "not_now"
+
+// macTerminalHarnessKey determines the harness key for a terminal-launched cell from its
+// CellBack record. Returns "" when the program that ran last is unknown (e.g. Command == "").
+func macTerminalHarnessKey(b CellBack) string {
+	cmd := strings.TrimSpace(b.Command)
+	if cmd == "" {
+		return ""
+	}
+	fields := strings.Fields(cmd)
+	for i := 0; i < len(fields)-1; i++ {
+		if fields[i] == "--harness" {
+			return normalizeSidebarHarnessKey(fields[i+1])
+		}
+	}
+	if app := strings.TrimSpace(b.App); app != "" {
+		return normalizeSidebarHarnessKey(app)
+	}
+	if len(fields) >= 2 && fields[1] == "launch" {
+		return "claude"
+	}
+	return ""
+}
+
+// cellLastStartLocalLogin reports whether the cell's recorded last start used --local-login.
+func cellLastStartLocalLogin(name, meshID, instanceID string) bool {
+	name = strings.TrimSpace(name)
+	meshID = strings.TrimSpace(meshID)
+	instanceID = strings.TrimSpace(instanceID)
+	if name == "" || instanceID == "" {
+		return false
+	}
+	if meshID == launch.StandaloneMeshDir {
+		meshID = ""
+	}
+	c := againCell{ID: instanceID, Name: name, MeshID: meshID}
+	c.lastStart()
+	return c.localLogin()
+}
+
+func macTerminalLocalLogin(b CellBack, mesh string) bool {
+	if slices.Contains(strings.Fields(b.Command), "--local-login") {
+		return true
+	}
+	return cellLastStartLocalLogin(b.Name, mesh, b.Cell)
+}
+
+// macTerminalStartFn starts a terminal-launched cell on macOS using the same per-cell
+// reduced-isolation consent check and terminal launcher as the chat page's Start button.
+func (u *UI) macTerminalStartFn(b CellBack, mesh string) func(context.Context) status.ActionResult {
+	return func(ctx context.Context) status.ActionResult {
+		harnessKey := macTerminalHarnessKey(b)
+		if harnessKey == "" {
+			return status.ActionResult{
+				Action:  "start",
+				Cell:    b.Name,
+				OK:      false,
+				Status:  status.ActionStatusError,
+				Summary: status.TextOpenAgainNoProgram,
+				Error:   errAgainNoProgram.Error(),
+			}
+		}
+		workDir, noFolder := u.cellStartFolder(harnessKey, b.Folder, b.Name, mesh, b.Cell)
+		if noFolder != "" {
+			return status.ActionResult{
+				Action:  "start",
+				Cell:    b.Name,
+				OK:      false,
+				Status:  status.ActionStatusError,
+				Summary: noFolder,
+				Error:   errAgainNoFolder.Error(),
+			}
+		}
+		if isMacMeshCell(u.currentGOOS(), mesh) && !u.HasMacReducedIsolationConsent(mesh, b.Name) {
+			return status.ActionResult{
+				Action:  "start",
+				Cell:    b.Name,
+				OK:      false,
+				Status:  status.ActionStatusError,
+				Summary: MacReducedIsolationConsentBody,
+				Error:   errMacReducedIsolationRequired.Error(),
+			}
+		}
+		req := SidebarCellExecRequest{
+			CellName:   b.Name,
+			MeshID:     mesh,
+			InstanceID: b.Cell,
+			HarnessKey: harnessKey,
+			WorkDir:    workDir,
+			LocalLogin: harnessKey == "claude" && macTerminalLocalLogin(b, mesh),
+		}
+		if err := u.execSidebarLaunchCell(ctx, req); err != nil {
+			msg := err.Error()
+			if errors.Is(err, errSidebarLaunchNotStarted) {
+				msg = SidebarLaunchNotStartedErr
+			}
+			return status.ActionResult{
+				Action:  "start",
+				Cell:    b.Name,
+				OK:      false,
+				Status:  status.ActionStatusError,
+				Summary: msg,
+				Error:   msg,
+			}
+		}
+		u.invalidateSidebarScanCache()
+		return status.ActionResult{
+			Action:  "start",
+			Cell:    b.Name,
+			OK:      true,
+			Status:  status.ActionStatusOK,
+			Summary: fmt.Sprintf("Started %s", b.Name),
+		}
+	}
+}

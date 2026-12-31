@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -158,13 +162,17 @@ func TestW13ScrubbingWriterMultiLinePEMAnd64KBBoundary(t *testing.T) {
 	}
 }
 
+func runStdioCoreLargeOutHelper() {
+	const outSize = 200 * 1024
+	payload := bytes.Repeat([]byte("X"), outSize)
+	_, _ = os.Stdout.Write(payload)
+	_, _ = os.Stderr.WriteString("final stderr without newline")
+	os.Exit(0)
+}
+
 func TestStdioCoreLargeStdoutAndTrailingStderr(t *testing.T) {
 	if os.Getenv("STDIO_HELPER_MODE") == "large_out_trailing_err" {
-		const outSize = 200 * 1024
-		payload := bytes.Repeat([]byte("X"), outSize)
-		_, _ = os.Stdout.Write(payload)
-		_, _ = os.Stderr.WriteString("final stderr without newline")
-		os.Exit(0)
+		runStdioCoreLargeOutHelper()
 	}
 
 	rawErr := &bytes.Buffer{}
@@ -680,5 +688,143 @@ func TestW15ScrubbingWriterOver64KBPEMBeginSplitAcrossWrites(t *testing.T) {
 		if strings.Contains(gotB, leak) {
 			t.Fatalf("Case B leaked %q in %q", leak, gotB)
 		}
+	}
+}
+
+type slowTempDirWriter struct {
+	dir     string
+	written int
+	buf     bytes.Buffer
+}
+
+func (w *slowTempDirWriter) Write(p []byte) (int, error) {
+	// Simulate slow stderr flush under load so Close() would return early if it did not wait.
+	time.Sleep(40 * time.Millisecond)
+	w.written++
+	_, _ = w.buf.Write(p)
+	_ = os.WriteFile(filepath.Join(w.dir, "stderr-flush.log"), w.buf.Bytes(), 0o600)
+	return len(p), nil
+}
+
+func TestStdioCoreCloseWaitsForStderrGoroutine(t *testing.T) {
+	dir := t.TempDir()
+	w := &slowTempDirWriter{dir: dir}
+
+	core, err := StartStdioCore(StdioCoreConfig{
+		Label:       "test-stderr-wait",
+		Binary:      os.Args[0],
+		Args:        []string{"-test.run=^TestStdioCoreLargeStdoutAndTrailingStderr$"},
+		Env:         append(os.Environ(), "STDIO_HELPER_MODE=large_out_trailing_err"),
+		StopTimeout: 2 * time.Second,
+		Stderr:      w,
+	})
+	if err != nil {
+		t.Fatalf("StartStdioCore: %v", err)
+	}
+	if err := core.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// Reading w.written and w.buf without locks right after Close() must be race-free
+	// and complete before t.TempDir() RemoveAll cleanup runs.
+	if w.written == 0 {
+		t.Fatalf("Close() returned before stderr copy goroutine finished writing")
+	}
+	if !strings.Contains(w.buf.String(), "final stderr without newline") {
+		t.Fatalf("stderr missing trailing line after Close(): %q", w.buf.String())
+	}
+}
+
+func runStdioCoreSetsidStderrParentHelper() {
+	_, _ = os.Stderr.WriteString("before-orphan-exit\n")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestStdioCoreCloseDoesNotHangOnSetsidGrandchildStderr$")
+	cmd.Env = append(os.Environ(), "STDIO_HELPER_MODE=setsid_stderr_sleeper")
+	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = stdioHelperSetsidAttr()
+	if err := cmd.Start(); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "spawn grandchild failed: %v\n", err)
+		os.Exit(2)
+	}
+	_, _ = fmt.Fprintf(os.Stdout, "{\"grandchild_pid\":%d}\n", cmd.Process.Pid)
+	syscall.Exit(0)
+}
+
+func runStdioCoreSetsidStderrSleeperHelper() {
+	time.Sleep(60 * time.Second)
+	os.Exit(0)
+}
+
+func TestStdioCoreCloseDoesNotHangOnSetsidGrandchildStderr(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("setsid orphan stderr inheritance test is Unix-specific")
+	}
+	switch os.Getenv("STDIO_HELPER_MODE") {
+	case "setsid_stderr_parent":
+		runStdioCoreSetsidStderrParentHelper()
+		return
+	case "setsid_stderr_sleeper":
+		runStdioCoreSetsidStderrSleeperHelper()
+		return
+	}
+
+	var stderrBuf bytes.Buffer
+	core, err := StartStdioCore(StdioCoreConfig{
+		Label:       "test-setsid-stderr",
+		Binary:      os.Args[0],
+		Args:        []string{"-test.run=^TestStdioCoreCloseDoesNotHangOnSetsidGrandchildStderr$"},
+		Env:         append(os.Environ(), "STDIO_HELPER_MODE=setsid_stderr_parent"),
+		StopTimeout: 2 * time.Second,
+		Stderr:      &stderrBuf,
+	})
+	if err != nil {
+		t.Fatalf("StartStdioCore: %v", err)
+	}
+
+	var grandchildPID int
+	select {
+	case ln, ok := <-core.ReadCh():
+		if !ok || ln.Err != nil {
+			_ = core.Close()
+			t.Fatalf("unexpected stdout read: ok=%v err=%v", ok, ln.Err)
+		}
+		if pidFloat, ok := ln.Msg["grandchild_pid"].(float64); ok {
+			grandchildPID = int(pidFloat)
+		}
+	case <-time.After(2 * time.Second):
+		_ = core.Close()
+		t.Fatal("timed out waiting for grandchild_pid from helper")
+	}
+	if grandchildPID <= 0 {
+		_ = core.Close()
+		t.Fatalf("invalid grandchild_pid: %d", grandchildPID)
+	}
+	t.Cleanup(func() {
+		if p, err := os.FindProcess(grandchildPID); err == nil {
+			_ = p.Kill()
+		}
+	})
+
+	start := time.Now()
+	select {
+	case <-core.exitCh:
+	case <-time.After(2 * time.Second):
+		t.Errorf("exitCh did not close within 2s (elapsed=%v) while setsid grandchild held stderr open", time.Since(start))
+	}
+
+	closeStart := time.Now()
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- core.Close()
+	}()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("Close() did not return within 3s (elapsed=%v) while setsid grandchild held stderr open", time.Since(closeStart))
+	}
+
+	if !strings.Contains(stderrBuf.String(), "before-orphan-exit") {
+		t.Fatalf("expected stderr written before child exit to arrive, got %q", stderrBuf.String())
 	}
 }

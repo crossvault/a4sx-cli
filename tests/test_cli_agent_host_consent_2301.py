@@ -59,7 +59,7 @@ LOG = ("«alpha»: «alpha» wasn't started: nobody has accepted reduced isolati
 
 
 def test_the_texts_are_pinned():
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
     assert amdx.AGENT_HOST_CONSENT_SUFFIX == " · needs your OK first"
     assert amdx.AGENT_HOST_CONSENT_SUFFIX in amdx.AGENT_HOST_SUFFIXES
     assert (amdx.AGENT_HOST_CONSENT_OPEN, amdx.AGENT_HOST_CONSENT_START) == ("Open a terminal", "Start it here")

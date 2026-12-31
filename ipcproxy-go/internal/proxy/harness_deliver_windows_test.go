@@ -217,6 +217,10 @@ func TestDeliverWindowsLaunchedClaudeControlFrame(t *testing.T) {
 
 // #3647: missing named pipe returns false cleanly with harness_unreachable:FileNotFoundError.
 func TestDeliverWindowsMissingPipe(t *testing.T) {
+	oldDelays := pipeRetryDelays
+	pipeRetryDelays = nil
+	t.Cleanup(func() { pipeRetryDelays = oldDelays })
+
 	missing := `\\.\pipe\LOCAL\cc-msg-00000000000000000000000000000000`
 	p, dir := newWinClaudeProxy(t, missing, os.Getpid(), false, "")
 

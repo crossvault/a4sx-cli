@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/pyjson"
 )
@@ -32,6 +33,32 @@ func (e *Handed) Unwrap() error { return e.Err }
 
 // ErrNoKey: needToken and no token: nothing was written (#3303 S-B: an attached session's inbox needs the auth line).
 var ErrNoKey = errors.New("harness_no_key")
+
+// ErrPipeBusy is a cross-platform sentinel matching Windows ERROR_PIPE_BUSY (231).
+var ErrPipeBusy = errors.New("all pipe instances are busy")
+
+// PipeOpenRetryDelays is the bounded backoff schedule for transient pre-delivery Windows named-pipe open
+// errors (os.ErrNotExist / ERROR_PIPE_BUSY): 100ms + 250ms + 500ms + 1s + 1.5s = 3.35s total budget.
+var PipeOpenRetryDelays = []time.Duration{
+	100 * time.Millisecond,
+	250 * time.Millisecond,
+	500 * time.Millisecond,
+	1000 * time.Millisecond,
+	1500 * time.Millisecond,
+}
+
+// IsTransientOpenErr reports a pre-delivery named-pipe open error that may clear briefly
+// (ERROR_FILE_NOT_FOUND / os.ErrNotExist or ERROR_PIPE_BUSY). Never true after *Handed.
+func IsTransientOpenErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var hd *Handed
+	if errors.As(err, &hd) {
+		return false
+	}
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrPipeBusy) || isPipeBusyOS(err)
+}
 
 // PeerProtocols are the session records' peerProtocol values whose inbox frames this writes
 // (ATTACH_PIPE_PEER_PROTOCOLS): Claude Code's own mechanism, so only the format this was built against.

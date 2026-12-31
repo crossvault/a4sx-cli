@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -76,13 +77,20 @@ func pyOSError(err error, path string) error {
 // ahWriteInDir is amdx's _agent_host_private_write on POSIX: <d>/<name> written 0600 and renamed into place, all
 // through one descriptor of d opened without following a link (O_DIRECTORY|O_NOFOLLOW) and checked as a private
 // directory of ours, so d can't be swapped for a link between the check and the write.
-func ahWriteInDir(d, name string, data []byte) error {
+func ahWriteInDir(d, name string, data []byte, errOut io.Writer) error {
 	if err := os.MkdirAll(filepath.Dir(d), 0o700); err != nil {
 		return pyOSError(err, "")
 	}
 	if err := unix.Mkdir(d, 0o700); err != nil && !errors.Is(err, unix.EEXIST) {
 		return pyOSError(err, d)
 	}
+	// Close widened permissions on <state>/a4sx/agent-host via fd and notify once (parity with Python CLI).
+	nw, old := cli.CfgDirs()
+	_ = pf.CloseFolderAndNotifyWithOptions(d, cli.StateA4sx(), errOut, pf.FolderPermOptions{
+		RootDir:          cli.StateA4sx(),
+		FallbackNoteDirs: []string{nw, old},
+		JSONOutput:       cli.IsJSONInvocation(),
+	})
 	dfd, err := unix.Open(d, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return pyOSError(err, d)

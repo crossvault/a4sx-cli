@@ -1115,6 +1115,44 @@ def pf_win_proc_start(pid):
     finally:
         W["k32"].CloseHandle(h)
 
+def pf_win_pid_alive(pid):
+    """Whether `pid` is a currently running process on Windows (read-only query; never os.kill(pid, 0)).
+    Uses ctypes.windll.kernel32 OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, False, pid) +
+    GetExitCodeProcess == STILL_ACTIVE (259) + CloseHandle; ERROR_ACCESS_DENIED (5) counts as alive,
+    0/other errors as dead."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    import ctypes
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return False
+    k32 = windll.kernel32
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+    win_dll_cls = getattr(ctypes, "WinDLL", None)
+    if win_dll_cls is not None and isinstance(k32, win_dll_cls):
+        from ctypes import wintypes as w
+        k32.OpenProcess.restype = w.HANDLE
+        k32.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+        k32.GetExitCodeProcess.restype = w.BOOL
+        k32.GetExitCodeProcess.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD)]
+        k32.CloseHandle.restype = w.BOOL
+        k32.CloseHandle.argtypes = [w.HANDLE]
+        k32.GetLastError.restype = w.DWORD
+        k32.GetLastError.argtypes = []
+    h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not h:
+        err = k32.GetLastError() if hasattr(k32, "GetLastError") else 0
+        return err == ERROR_ACCESS_DENIED
+    try:
+        code = ctypes.c_uint32(0)
+        if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+            return False
+        return code.value == STILL_ACTIVE
+    finally:
+        k32.CloseHandle(h)
+
 
 def pf_win_ppid(pid):
     """The parent pid Windows recorded for `pid` (it may have exited and been reused since)."""
@@ -1415,7 +1453,7 @@ re = _LazyRe(_real_re, __file__)
 sys.modules["re"] = re
 
 
-__version__ = "1.1.0"   # CLI version — bump on every change to this file
+__version__ = "1.1.1"   # CLI version — bump on every change to this file
 
 # Brand constants — the ONE place this standalone CLI names the product, its command and its public
 # domain (it cannot import collector/brand.py). The server reads CLI_NAME from this file (installer,
@@ -9139,25 +9177,1284 @@ def _migrate_config(new: str | None = None, old: str | None = None) -> str:
     return new
 
 
-def _cfg_dir_private(d: str) -> None:
-    """a4sx's own config dir is for this account only: group's and others' rights are taken off a dir an older version
-    made. At every start, by main(). Only the dir itself, never its parents or the files in it. A link and a dir of
-    another account stay as they are, and a failure (a read-only file system) never stops a4sx. Windows has its own
-    check (_pf_win_cfg_dir)."""
+_FOLDER_PERM_NOTICES_FILE = "folder-perm-notices.json"
+_FOLDER_PERM_LOCK_FILE = ".folder-perm-notices.lock"
+_DEFAULT_FOLDER_PERM_LOCK_TIMEOUT = 1.0
+_CELL_SESSION_ENV_VARS = ("A4SX_MESH_SESSION", "A4SX_HARNESS", "A4SX_CELL")
+_VALID_STORED_FOLDER_PERM_FINDINGS = frozenset({
+    "writable",
+    "readable",
+    "failed_symlink",
+    "failed_not_dir",
+    "failed_owner",
+    "failed_chmod",
+    "failed_open",
+})
+# macOS extended ACLs are not inspected (Python lacks os.listxattr on macOS);
+# only Linux POSIX ACL xattrs are checked when group/other mode bits are set.
+_EXTENDED_ACL_XATTRS = frozenset({
+    "system.posix_acl_access",
+    "system.posix_acl_default",
+})
+_MAX_INT64 = (1 << 63) - 1
+
+
+def _posix_single_quote(s: str) -> str:
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def _sanitize_notice_path_info(p: str) -> tuple[str, bool]:
+    """Replace all C0 (0x00-0x1F), DEL (0x7F), and C1 (0x80-0x9F, incl. U+009B) controls with '?'."""
+    out: list[str] = []
+    had_ctrl = False
+    for c in p:
+        cp = ord(c)
+        if cp < 0x20 or cp == 0x7F or (0x80 <= cp <= 0x9F) or (0xDC80 <= cp <= 0xDC9F):
+            out.append("?")
+            had_ctrl = True
+        else:
+            out.append(c)
+    return "".join(out), had_ctrl
+
+
+def _sanitize_notice_path(p: str) -> str:
+    shown, _ = _sanitize_notice_path_info(p)
+    return shown
+
+
+def _strip_trailing_slashes(p: str) -> str:
+    p = (p or "").strip()
+    if not p:
+        return ""
+    while len(p) > 1 and p.endswith("/"):
+        p = p[:-1]
+    return p
+
+
+def _is_cell_session_env() -> bool:
+    for key in _CELL_SESSION_ENV_VARS:
+        if (os.environ.get(key) or "").strip():
+            return True
+    return False
+
+
+def _has_json_flag(argv: list[str] | None = None) -> bool:
+    args = sys.argv[1:] if argv is None else argv
+    for a in args:
+        if a == "--":
+            return False
+        if a == "--json":
+            return True
+    return False
+
+
+def _is_terminal_stream(stream) -> bool:
+    if stream is None:
+        return False
+    try:
+        return bool(stream.isatty())
+    except Exception:
+        return False
+
+
+def _can_show_folder_perm_notice(
+    err_stream,
+    *,
+    json_output: bool | None = None,
+    force_human_tty: bool = False,
+) -> bool:
+    if json_output is None:
+        json_output = _has_json_flag()
+    if json_output or _is_cell_session_env():
+        return False
+    if err_stream is None:
+        return False
+    if force_human_tty:
+        return True
+    return _is_terminal_stream(err_stream)
+
+
+def _write_notice_stderr(err_stream, msg: str) -> bool:
+    """Write a folder-permission notice to err_stream without ever raising OSError or dirtying exit status."""
+    if err_stream is None or not msg:
+        return False
+    data = (msg + "\n").encode("utf-8", "replace")
+    fileno_fn = getattr(err_stream, "fileno", None)
+    if callable(fileno_fn):
+        try:
+            fd = fileno_fn()
+        except Exception:
+            fd = None
+        if isinstance(fd, int) and fd >= 0:
+            try:
+                err_stream.flush()
+            except OSError:
+                pass
+            try:
+                view = memoryview(data)
+                while view:
+                    n = os.write(fd, view)
+                    if n <= 0:
+                        return False
+                    view = view[n:]
+                return True
+            except OSError:
+                return False
+    try:
+        err_stream.write(msg + "\n")
+        err_stream.flush()
+        return True
+    except OSError:
+        return False
+
+
+def _finding_severity(finding: str) -> int:
+    if finding == "writable":
+        return 3
+    if finding == "readable":
+        return 2
+    if finding == "solo_group":
+        return 1
+    return 0
+
+
+def _state_subdir_rel_paths() -> list[tuple[str, ...]]:
+    return [
+        ("agent-host",),
+        ("agents",),
+        ("keys",),
+        ("keys", "cells"),
+        ("cells",),
+        ("attach",),
+        ("run",),
+        ("deploy",),
+    ]
+
+
+def _standard_folder_perm_paths(state_dir: str, new_cfg_dir: str, old_cfg_dir: str) -> list[str]:
+    """Return a4sx's own standard state and settings folders in fixed order (never user-chosen dirs)."""
+    raw = [new_cfg_dir, old_cfg_dir]
+    st = _strip_trailing_slashes(state_dir)
+    if st:
+        raw.append(st)
+        for parts in _state_subdir_rel_paths():
+            raw.append(os.path.join(st, *parts))
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        c = _strip_trailing_slashes(item)
+        if not c or c in seen:
+            continue
+        seen.add(c)
+        out.append(c)
+    return out
+
+
+def _strip_nss_brackets(s: str) -> str:
+    out: list[str] = []
+    in_bracket = False
+    for ch in s:
+        if ch == "[":
+            in_bracket = True
+            out.append(" ")
+        elif ch == "]":
+            in_bracket = False
+            out.append(" ")
+        elif not in_bracket:
+            out.append(ch)
+    return "".join(out)
+
+
+def _has_remote_nss_source(nsswitch_path: str = "/etc/nsswitch.conf") -> bool:
+    """Strict ALLOWLIST: return False ONLY when nsswitch_path is readable and BOTH passwd and group
+    entries exist and list ONLY 'files'. Missing/unreadable nsswitch.conf or any other source
+    (oslogin, extrausers, compat, systemd, ldap, sss, nis, etc.) returns True (not proven alone)."""
+    if not (nsswitch_path or "").strip():
+        return True
+    try:
+        with open(nsswitch_path, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return True
+    if not text:
+        return True
+    saw_passwd = False
+    saw_group = False
+    for line in text.splitlines():
+        if "#" in line:
+            line = line.split("#", 1)[0]
+        line = line.strip()
+        if ":" not in line:
+            continue
+        db, rest = line.split(":", 1)
+        db = db.strip()
+        if db not in ("passwd", "group"):
+            continue
+        if db == "passwd":
+            saw_passwd = True
+        else:
+            saw_group = True
+        toks = _strip_nss_brackets(rest).split()
+        if not toks:
+            return True
+        for tok in toks:
+            if tok.lower() != "files":
+                return True
+    return not (saw_passwd and saw_group)
+
+
+def _has_extended_acl(fd: int) -> bool:
+    """Return True if fd has a Linux POSIX ACL xattr (macOS extended ACLs are not inspected)."""
+    listxattr = getattr(os, "listxattr", None)
+    if listxattr is None:
+        return False
+    try:
+        attrs = listxattr(fd)
+    except OSError:
+        return False
+    for name in attrs:
+        if isinstance(name, bytes):
+            name = name.decode("utf-8", "replace")
+        if name in _EXTENDED_ACL_XATTRS:
+            return True
+    return False
+
+
+def _is_solo_group(
+    uid: int,
+    gid: int,
+    *,
+    passwd_path: str = "/etc/passwd",
+    group_path: str = "/etc/group",
+    nsswitch_path: str = "/etc/nsswitch.conf",
+    _allow_non_linux: bool = False,
+    has_extended_acl_fn=None,
+    _lock_timeout: float | None = None,
+    _flock_fn=None,
+) -> bool:
+    """Return True ONLY when proven from BOTH /etc/group and /etc/passwd (and files-only nsswitch.conf)
+    that no other user belongs to gid."""
+    _ = (has_extended_acl_fn, _lock_timeout, _flock_fn)
+    if sys.platform != "linux" and not _allow_non_linux:
+        return False
+    if _has_remote_nss_source(nsswitch_path):
+        return False
+    try:
+        with open(passwd_path, "r", encoding="utf-8", errors="replace") as fh:
+            passwd_text = fh.read()
+    except OSError:
+        return False
+    if not passwd_text:
+        return False
+    username = ""
+    saw_user = False
+    for line in passwd_text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(":")
+        if len(parts) < 4:
+            continue
+        try:
+            p_uid = int(parts[2].strip())
+            p_gid = int(parts[3].strip())
+        except ValueError:
+            continue
+        if p_uid == uid:
+            name = parts[0].strip()
+            if not name:
+                return False
+            if saw_user and username != name:
+                return False
+            username = name
+            saw_user = True
+        if p_gid == gid and p_uid != uid:
+            return False
+    if not saw_user or not username:
+        return False
+
+    try:
+        with open(group_path, "r", encoding="utf-8", errors="replace") as fh:
+            group_text = fh.read()
+    except OSError:
+        return False
+    if not group_text:
+        return False
+    found_group = False
+    for line in group_text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(":")
+        if len(parts) < 4:
+            continue
+        try:
+            g_gid = int(parts[2].strip())
+        except ValueError:
+            continue
+        if g_gid != gid:
+            continue
+        found_group = True
+        members = parts[3].strip()
+        if members:
+            for m in members.split(","):
+                m = m.strip()
+                if m and m != username:
+                    return False
+    if not found_group:
+        return False
+
+    # Cross-check libc grp/pwd when checking real system files so NSS/directory users are never missed.
+    if passwd_path == "/etc/passwd" and group_path == "/etc/group":
+        try:
+            import grp
+            import pwd
+            gr = grp.getgrgid(gid)
+            for m in gr.gr_mem:
+                if m and m != username:
+                    return False
+            pw_all = pwd.getpwall()
+            if not pw_all:
+                return False
+            saw_self_nss = False
+            for pw in pw_all:
+                if pw.pw_uid == uid:
+                    saw_self_nss = True
+                if pw.pw_gid == gid and pw.pw_uid != uid:
+                    return False
+            if not saw_self_nss:
+                return False
+        except (ImportError, KeyError, OSError):
+            return False
+    return True
+
+
+def _format_folder_perm_readable_notice(clean_path: str, new_perm: int) -> str:
+    shown = _sanitize_notice_path(clean_path)
+    return (
+        f"a4sx: closed permissions on {shown} to {new_perm:04o} so only your account can access it "
+        f"because other users on this computer could read it."
+    )
+
+
+def _format_folder_perm_writable_notice(clean_path: str, new_perm: int) -> str:
+    shown = _sanitize_notice_path(clean_path)
+    return (
+        f"a4sx: closed permissions on {shown} to {new_perm:04o} because other users on this computer "
+        f"could change files in it until now; check its contents (such as settings, keys, or cell files) "
+        f"for unexpected changes."
+    )
+
+
+def _format_folder_perm_readable_notice_multi(paths: list[str], new_perm: int) -> str:
+    if len(paths) == 1:
+        return _format_folder_perm_readable_notice(paths[0], new_perm)
+    shown = ", ".join(_sanitize_notice_path(p) for p in paths if p)
+    return (
+        f"a4sx: closed permissions on {shown} to {new_perm:04o} so only your account can access them "
+        f"because other users on this computer could read them."
+    )
+
+
+def _format_folder_perm_writable_notice_multi(paths: list[str], new_perm: int) -> str:
+    if len(paths) == 1:
+        return _format_folder_perm_writable_notice(paths[0], new_perm)
+    shown = ", ".join(_sanitize_notice_path(p) for p in paths if p)
+    return (
+        f"a4sx: closed permissions on {shown} to {new_perm:04o} because other users on this computer "
+        f"could change files in them until now; check their contents (such as settings, keys, or cell files) "
+        f"for unexpected changes."
+    )
+
+
+def _parse_stored_perm(val) -> int:
+    if isinstance(val, int) and not isinstance(val, bool) and 0 <= val <= 0o777:
+        return val
+    if isinstance(val, str):
+        s = val.strip()
+        if s:
+            try:
+                v = int(s, 8)
+                if 0 <= v <= 0o777:
+                    return v
+            except ValueError:
+                pass
+    return 0o700
+
+
+def _rebuild_folder_perm_notice(clean_path: str, rec: dict) -> str:
+    finding = rec.get("finding")
+    if finding == "writable":
+        return _format_folder_perm_writable_notice(clean_path, _parse_stored_perm(rec.get("new_perm")))
+    if finding == "readable":
+        return _format_folder_perm_readable_notice(clean_path, _parse_stored_perm(rec.get("new_perm")))
+    if finding in ("failed_symlink", "failed_not_dir", "failed_owner", "failed_chmod", "failed_open"):
+        return _format_folder_perm_failed_notice(clean_path, finding, "")
+    return ""
+
+
+def _format_folder_perm_failed_notice(clean_path: str, finding: str, detail: str) -> str:
+    shown, had_ctrl = _sanitize_notice_path_info(clean_path)
+    if finding == "failed_symlink":
+        return (
+            f"a4sx: could not tighten permissions on {shown} (it is a symlink); "
+            f"replace it with a private directory owned by your account."
+        )
+    if had_ctrl:
+        if finding == "failed_owner":
+            return (
+                f"a4sx: could not tighten permissions on {shown} (owned by another account); "
+                f"check ownership and make it private (0700)."
+            )
+        if finding == "failed_not_dir":
+            return (
+                f"a4sx: could not tighten permissions on {shown} (not a directory); "
+                f"replace it with a private directory."
+            )
+        reason = detail or "permission change failed"
+        return (
+            f"a4sx: could not tighten permissions on {shown} ({reason}); "
+            f"fix permissions manually to 0700."
+        )
+    quoted = _posix_single_quote(clean_path)
+    if finding == "failed_owner":
+        return (
+            f"a4sx: could not tighten permissions on {shown} (owned by another account); "
+            f"check ownership and run chmod 700 {quoted}."
+        )
+    if finding == "failed_not_dir":
+        return (
+            f"a4sx: could not tighten permissions on {shown} (not a directory); "
+            f"replace it with a private directory and run chmod 700 {quoted}."
+        )
+    reason = detail or "permission change failed"
+    return (
+        f"a4sx: could not tighten permissions on {shown} ({reason}); "
+        f"fix permissions manually with chmod 700 {quoted}."
+    )
+
+
+def _note_dirs_list(primary: str, fallbacks: list[str] | tuple[str, ...] | None = None) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in [primary, *(fallbacks or [])]:
+        c = _strip_trailing_slashes(raw or "")
+        if not c or c in seen:
+            continue
+        seen.add(c)
+        out.append(c)
+    return out
+
+
+def _acquire_folder_perm_lock(
+    note_dirs: list[str],
+    timeout: float | None = None,
+    *,
+    deadline: float | None = None,
+    flock_fn=None,
+):
+    """Acquire an advisory flock on .folder-perm-notices.lock in the first writable candidate dir,
+    waiting ONLY on EWOULDBLOCK/EAGAIN up to deadline/timeout (default 1.0s max total), then continuing."""
     if pf_win():
-        return
+        return lambda: None
     try:
-        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return
+        import fcntl
+    except ImportError:
+        return lambda: None
+    import errno as _errno
+    import stat
+    if deadline is None:
+        wait_s = _DEFAULT_FOLDER_PERM_LOCK_TIMEOUT if (timeout is None or timeout <= 0) else float(timeout)
+        deadline = time.monotonic() + wait_s
+    do_flock = flock_fn or fcntl.flock
+    me = os.geteuid()
+    for raw in note_dirs:
+        st_dir = _strip_trailing_slashes(raw or "")
+        if not st_dir:
+            continue
+        try:
+            dfd = os.open(st_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            dst = os.fstat(dfd)
+            if not stat.S_ISDIR(dst.st_mode) or dst.st_uid != me:
+                continue
+            lfd = os.open(
+                _FOLDER_PERM_LOCK_FILE,
+                os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=dfd,
+            )
+        except OSError:
+            continue
+        finally:
+            os.close(dfd)
+        try:
+            lst = os.fstat(lfd)
+            if not stat.S_ISREG(lst.st_mode) or lst.st_uid != me:
+                os.close(lfd)
+                continue
+        except OSError:
+            os.close(lfd)
+            continue
+        while True:
+            try:
+                do_flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+                def _unlock(_fd=lfd, _fn=do_flock):
+                    try:
+                        _fn(_fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                    try:
+                        os.close(_fd)
+                    except OSError:
+                        pass
+
+                return _unlock
+            except OSError as e:
+                # Wait/retry ONLY when genuinely held by another process (EWOULDBLOCK/EAGAIN);
+                # on any other error (ENOSYS, ENOLCK, EOPNOTSUPP, EACCES, etc.), proceed immediately.
+                if e.errno not in (_errno.EWOULDBLOCK, _errno.EAGAIN):
+                    try:
+                        os.close(lfd)
+                    except OSError:
+                        pass
+                    return lambda: None
+                if time.monotonic() >= deadline:
+                    try:
+                        os.close(lfd)
+                    except OSError:
+                        pass
+                    return lambda: None
+                time.sleep(0.015)
+    return lambda: None
+
+
+def _load_folder_perm_state_from_dir(state_dir: str) -> tuple[dict, bool, int, bool]:
+    import stat
+    st_dir = _strip_trailing_slashes(state_dir)
+    if not st_dir or pf_win():
+        return {}, False, 0, False
+    dfd = -1
+    fd = -1
+    dir_writable = False
     try:
-        st = os.fstat(fd)
-        if st.st_uid == os.geteuid() and st.st_mode & 0o077:
-            os.fchmod(fd, st.st_mode & 0o7700)
+        dfd = os.open(st_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        dst = os.fstat(dfd)
+        me = os.geteuid()
+        if not stat.S_ISDIR(dst.st_mode) or dst.st_uid != me:
+            return {}, False, 0, False
+        dir_writable = bool(dst.st_mode & 0o200)
+        fd = os.open(
+            _FOLDER_PERM_NOTICES_FILE,
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NONBLOCK", 0),
+            dir_fd=dfd,
+        )
+        fst = os.fstat(fd)
+        if (
+            not stat.S_ISREG(fst.st_mode)
+            or fst.st_uid != me
+            or (fst.st_mode & 0o022) != 0
+            or fst.st_size > 1 << 20
+        ):
+            return {}, False, 0, dir_writable
+        chunks = []
+        total = 0
+        while total < (1 << 20):
+            b = os.read(fd, 4096)
+            if not b:
+                break
+            chunks.append(b)
+            total += len(b)
+        raw = b"".join(chunks)
+        if not raw:
+            return {}, False, 0, dir_writable
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            return {}, False, 0, dir_writable
+        freshness = int(getattr(fst, "st_mtime_ns", int(fst.st_mtime * 1_000_000_000)))
+        clean_out: dict[str, dict] = {}
+        for k, v in parsed.items():
+            if not isinstance(k, str) or not isinstance(v, dict):
+                continue
+            ck = _strip_trailing_slashes(k)
+            if not ck:
+                continue
+            finding = v.get("finding")
+            shown = v.get("shown")
+            if not isinstance(finding, str) or finding not in _VALID_STORED_FOLDER_PERM_FINDINGS:
+                continue
+            if not isinstance(shown, bool):
+                continue
+            closed = bool(v.get("closed", False))
+            new_perm_val = v.get("new_perm")
+            new_perm_str = f"{_parse_stored_perm(new_perm_val):04o}" if new_perm_val is not None else "0700"
+            upd_raw = v.get("updated_at", 0)
+            # updated_at must be an exact whole integer in [0, 2^63-1] (reject floats, inf, nan, bools, >63-bit ints).
+            upd = upd_raw if (isinstance(upd_raw, int) and not isinstance(upd_raw, bool) and 0 <= upd_raw <= _MAX_INT64) else 0
+            if upd > freshness:
+                freshness = upd
+            clean_out[ck] = {
+                "closed": closed,
+                "finding": finding,
+                "new_perm": new_perm_str,
+                "shown": shown,
+                "updated_at": upd,
+            }
+        return clean_out, True, freshness, dir_writable
+    except Exception:
+        return {}, False, 0, dir_writable
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if dfd >= 0:
+            try:
+                os.close(dfd)
+            except OSError:
+                pass
+
+
+def _load_folder_perm_state(state_dir: str) -> dict:
+    try:
+        data, _, _, _ = _load_folder_perm_state_from_dir(state_dir)
+        return data
+    except Exception:
+        return {}
+
+
+def _load_folder_perm_state_any_with_freshness(note_dirs: list[str]) -> tuple[dict, int]:
+    best: dict | None = None
+    best_freshness = 0
+    best_writable = False
+    for d in note_dirs:
+        data, ok, freshness, dir_writable = _load_folder_perm_state_from_dir(d)
+        if not ok:
+            continue
+        if best is None or freshness > best_freshness or (freshness == best_freshness and dir_writable and not best_writable):
+            best = data
+            best_freshness = freshness
+            best_writable = dir_writable
+    if best is None:
+        return {}, 0
+    return best, best_freshness
+
+
+def _load_folder_perm_state_any(note_dirs: list[str]) -> dict:
+    data, _ = _load_folder_perm_state_any_with_freshness(note_dirs)
+    return data
+
+
+def _bump_folder_perm_updated_at(loaded_freshness: int) -> int:
+    if loaded_freshness >= _MAX_INT64:
+        return _MAX_INT64
+    now = time.time_ns()
+    if now <= loaded_freshness:
+        return loaded_freshness + 1
+    return now
+
+
+def _save_folder_perm_state(state_dir: str, state: dict) -> bool:
+    import secrets
+    import stat
+    st_dir = _strip_trailing_slashes(state_dir)
+    if not st_dir or pf_win():
+        return False
+    try:
+        dfd = os.open(st_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
-        pass
+        return False
+    tmp_name = None
+    try:
+        dst = os.fstat(dfd)
+        if not stat.S_ISDIR(dst.st_mode) or dst.st_uid != os.geteuid():
+            return False
+        data = (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        tmp_name = f".{_FOLDER_PERM_NOTICES_FILE}.{secrets.token_hex(8)}.tmp"
+        fd = os.open(
+            tmp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+            dir_fd=dfd,
+        )
+        try:
+            view = memoryview(data)
+            while view:
+                n = os.write(fd, view)
+                if n <= 0:
+                    raise OSError("short write")
+                view = view[n:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp_name, _FOLDER_PERM_NOTICES_FILE, src_dir_fd=dfd, dst_dir_fd=dfd)
+        tmp_name = None
+        return True
+    except OSError:
+        return False
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name, dir_fd=dfd)
+            except OSError:
+                pass
+        os.close(dfd)
+
+
+def _save_folder_perm_state_any(note_dirs: list[str], state: dict) -> bool:
+    for d in note_dirs:
+        if _save_folder_perm_state(d, state):
+            return True
+    return False
+
+
+def _classify_open_dir_err(path: str, e: OSError) -> tuple[int, str, str]:
+    import errno as _errno
+    import stat
+    if e.errno == _errno.ENOENT:
+        return -1, "missing", ""
+    if e.errno == _errno.ELOOP:
+        return -1, "failed_symlink", "it is a symlink"
+    if e.errno == _errno.ENOTDIR:
+        try:
+            lst = os.lstat(path)
+            if stat.S_ISLNK(lst.st_mode):
+                return -1, "failed_symlink", "it is a symlink"
+        except OSError:
+            pass
+        return -1, "failed_not_dir", "not a directory"
+    return -1, "failed_open", e.strerror or str(e)
+
+
+def _open_dir_nofollow_under_root(
+    root_dir: str,
+    clean_path: str,
+) -> tuple[int, bool, str, str]:
+    """Open clean_path with O_NOFOLLOW|O_DIRECTORY. When root_dir is a strict ancestor of
+    clean_path, walk component-by-component with openat(..., O_NOFOLLOW|O_DIRECTORY) and verify
+    owner at every intermediate component so a symlinked intermediate subdir can NEVER be traversed.
+    Also reports ancestor_private=True when root_dir or any intermediate component is already private."""
+    import stat
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    root = _strip_trailing_slashes(root_dir)
+    if root and clean_path != root:
+        try:
+            rel = os.path.relpath(clean_path, root)
+        except ValueError:
+            rel = ".."
+        if rel not in (".", "..") and not rel.startswith(".." + os.sep):
+            try:
+                cur_fd = os.open(root, flags)
+            except OSError as e:
+                fd, f, d = _classify_open_dir_err(root, e)
+                return fd, False, f, d
+            try:
+                rst = os.fstat(cur_fd)
+            except OSError as e:
+                os.close(cur_fd)
+                return -1, False, "failed_open", e.strerror or str(e)
+            if not stat.S_ISDIR(rst.st_mode):
+                os.close(cur_fd)
+                return -1, False, "failed_not_dir", "not a directory"
+            me = os.geteuid()
+            if rst.st_uid != me:
+                os.close(cur_fd)
+                return -1, False, "failed_owner", "owned by another account"
+            ancestor_private = (rst.st_mode & 0o077) == 0
+            parts = [p for p in rel.split(os.sep) if p and p != "."]
+            cur_path = root
+            for idx, comp in enumerate(parts):
+                cur_path = os.path.join(cur_path, comp)
+                try:
+                    next_fd = os.open(comp, flags, dir_fd=cur_fd)
+                except OSError as e:
+                    os.close(cur_fd)
+                    fd, f, d = _classify_open_dir_err(cur_path, e)
+                    return fd, ancestor_private, f, d
+                os.close(cur_fd)
+                cur_fd = next_fd
+                if idx < len(parts) - 1:
+                    try:
+                        ist = os.fstat(cur_fd)
+                    except OSError as e:
+                        os.close(cur_fd)
+                        return -1, ancestor_private, "failed_open", e.strerror or str(e)
+                    if not stat.S_ISDIR(ist.st_mode):
+                        os.close(cur_fd)
+                        return -1, ancestor_private, "failed_not_dir", "not a directory"
+                    if ist.st_uid != me:
+                        os.close(cur_fd)
+                        return -1, ancestor_private, "failed_owner", "owned by another account"
+                    if not ancestor_private and (ist.st_mode & 0o077) == 0:
+                        ancestor_private = True
+            return cur_fd, ancestor_private, "", ""
+    try:
+        fd = os.open(clean_path, flags)
+    except OSError as e:
+        f2, f, d = _classify_open_dir_err(clean_path, e)
+        return f2, False, f, d
+    return fd, False, "", ""
+
+
+def _inspect_and_close_one(
+    clean_path: str,
+    root_dir: str,
+    solo_cfg: dict | None,
+    *,
+    check_ancestor_private: bool = True,
+) -> dict:
+    import stat
+    cfg = solo_cfg or {}
+    acl_fn = cfg.get("has_extended_acl_fn") or _has_extended_acl
+
+    fd, ancestor_private, fail_finding, detail = _open_dir_nofollow_under_root(
+        root_dir,
+        clean_path,
+    )
+    if fd < 0:
+        return {
+            "path": clean_path,
+            "finding": fail_finding,
+            "closed": False,
+            "failed": fail_finding != "missing",
+            "detail": detail,
+            "perm": 0,
+            "new_perm": 0,
+        }
+    try:
+        try:
+            st = os.fstat(fd)
+        except OSError as e:
+            return {"path": clean_path, "finding": "failed_open", "closed": False, "failed": True, "detail": e.strerror or str(e), "perm": 0, "new_perm": 0}
+        if not stat.S_ISDIR(st.st_mode):
+            return {"path": clean_path, "finding": "failed_not_dir", "closed": False, "failed": True, "detail": "not a directory", "perm": 0, "new_perm": 0}
+        if st.st_uid != os.geteuid():
+            return {"path": clean_path, "finding": "failed_owner", "closed": False, "failed": True, "detail": "owned by another account", "perm": 0, "new_perm": 0}
+
+        raw_mode = st.st_mode & 0o7777
+        perm = raw_mode & 0o777
+
+        # macOS extended ACLs are not inspected (Python lacks os.listxattr on macOS);
+        # POSIX mode bits are inspected everywhere, and Linux POSIX ACL xattrs are checked when group/other bits are set.
+        if (perm & 0o077) == 0:
+            return {"path": clean_path, "finding": "private", "closed": False, "failed": False, "detail": "", "perm": perm, "new_perm": perm}
+        has_acl = bool(acl_fn(fd))
+        solo_group = False
+        if not has_acl and (((perm & 0o020) and not (perm & 0o002)) or ((perm & 0o070) and not (perm & 0o007))):
+            solo_group = _is_solo_group(st.st_uid, st.st_gid, **cfg)
+        others_can_write = has_acl or bool(perm & 0o002) or (bool(perm & 0o020) and not solo_group)
+        others_can_read = has_acl or bool(perm & 0o007) or (bool(perm & 0o070) and not solo_group)
+
+        if others_can_write:
+            finding = "writable"
+        elif others_can_read:
+            finding = "readable"
+        else:
+            finding = "solo_group"
+
+        new_mode = raw_mode & ~0o077
+        try:
+            os.fchmod(fd, new_mode)
+            st_after = os.fstat(fd)
+        except OSError as e:
+            return {"path": clean_path, "finding": "failed_chmod", "closed": False, "failed": True, "detail": e.strerror or str(e), "perm": perm, "new_perm": 0}
+        if (st_after.st_mode & 0o077) != 0:
+            return {
+                "path": clean_path,
+                "finding": "failed_chmod",
+                "closed": False,
+                "failed": True,
+                "detail": f"mode remained {st_after.st_mode & 0o777:04o} after fchmod",
+                "perm": perm,
+                "new_perm": 0,
+            }
+        if check_ancestor_private and ancestor_private:
+            finding = "private"
+        return {
+            "path": clean_path,
+            "finding": finding,
+            "closed": True,
+            "failed": False,
+            "detail": "",
+            "perm": perm,
+            "new_perm": st_after.st_mode & 0o777,
+        }
     finally:
         os.close(fd)
+
+
+def _close_folder_and_notify(
+    path: str,
+    state_dir: str,
+    err_stream=None,
+    *,
+    root_dir: str = "",
+    fallback_note_dirs: list[str] | tuple[str, ...] | None = None,
+    json_output: bool | None = None,
+    force_human_tty: bool = False,
+    _solo_cfg: dict | None = None,
+    _lock_deadline: float | None = None,
+) -> dict:
+    """Inspect path via O_NOFOLLOW|O_DIRECTORY fd, tighten group/other bits via fchmod, and emit one notice."""
+    clean_path = _strip_trailing_slashes(path)
+    if not clean_path or pf_win():
+        return {"path": clean_path, "finding": "missing" if not clean_path else "private", "closed": False, "notice": "", "pending": False, "suppressed": False}
+
+    note_dirs = _note_dirs_list(state_dir, fallback_note_dirs)
+    can_show = _can_show_folder_perm_notice(err_stream, json_output=json_output, force_human_tty=force_human_tty)
+    out = _inspect_and_close_one(clean_path, root_dir, _solo_cfg, check_ancestor_private=True)
+
+    if out["finding"] == "missing":
+        return {"path": clean_path, "finding": "missing", "closed": False, "notice": "", "pending": False, "suppressed": False}
+
+    lock_timeout = (_solo_cfg or {}).get("_lock_timeout")
+    flock_fn = (_solo_cfg or {}).get("_flock_fn")
+    unlock = _acquire_folder_perm_lock(note_dirs, timeout=lock_timeout, deadline=_lock_deadline, flock_fn=flock_fn)
+    try:
+        if out["failed"]:
+            raw = _format_folder_perm_failed_notice(clean_path, out["finding"], out["detail"])
+            res = {"path": clean_path, "finding": out["finding"], "closed": False, "notice": "", "raw_notice": raw, "pending": False, "suppressed": False}
+            state, loaded_freshness = _load_folder_perm_state_any_with_freshness(note_dirs)
+            prev = state.get(clean_path)
+            # Never overwrite a waiting (shown: false) "writable" finding with a transient failure.
+            if isinstance(prev, dict) and not prev.get("shown") and prev.get("finding") == "writable":
+                if can_show:
+                    res["notice"] = raw
+                    _write_notice_stderr(err_stream, raw)
+                else:
+                    res["pending"] = True
+                return res
+            if isinstance(prev, dict) and not prev.get("closed") and prev.get("finding") == out["finding"] and prev.get("shown"):
+                res["suppressed"] = True
+                return res
+            rec = {"closed": False, "finding": out["finding"], "shown": False, "updated_at": _bump_folder_perm_updated_at(loaded_freshness)}
+            if can_show:
+                rec["shown"] = True
+                state[clean_path] = rec
+                _save_folder_perm_state_any(note_dirs, state)
+                res["notice"] = raw
+                _write_notice_stderr(err_stream, raw)
+                return res
+            state[clean_path] = rec
+            _save_folder_perm_state_any(note_dirs, state)
+            res["pending"] = True
+            return res
+
+        if out["finding"] in ("private", "solo_group"):
+            state, loaded_freshness = _load_folder_perm_state_any_with_freshness(note_dirs)
+            prev = state.get(clean_path)
+            if isinstance(prev, dict):
+                if not prev.get("shown"):
+                    notice = _rebuild_folder_perm_notice(clean_path, prev)
+                    if notice:
+                        if can_show:
+                            prev["shown"] = True
+                            prev["updated_at"] = _bump_folder_perm_updated_at(loaded_freshness)
+                            state[clean_path] = prev
+                            _save_folder_perm_state_any(note_dirs, state)
+                            _write_notice_stderr(err_stream, notice)
+                            return {
+                                "path": clean_path,
+                                "finding": prev.get("finding") or out["finding"],
+                                "closed": bool(prev.get("closed") or out["closed"]),
+                                "notice": notice,
+                                "raw_notice": notice,
+                                "pending": False,
+                                "suppressed": False,
+                            }
+                        return {
+                            "path": clean_path,
+                            "finding": prev.get("finding") or out["finding"],
+                            "closed": bool(prev.get("closed") or out["closed"]),
+                            "notice": "",
+                            "raw_notice": notice,
+                            "pending": True,
+                            "suppressed": False,
+                        }
+                elif not prev.get("closed"):
+                    del state[clean_path]
+                    _save_folder_perm_state_any(note_dirs, state)
+            return {"path": clean_path, "finding": out["finding"], "closed": out["closed"], "notice": "", "pending": False, "suppressed": False}
+
+        state, loaded_freshness = _load_folder_perm_state_any_with_freshness(note_dirs)
+        eff_finding = out["finding"]
+        prev = state.get(clean_path)
+        if isinstance(prev, dict) and not prev.get("shown") and _finding_severity(prev.get("finding", "")) > _finding_severity(eff_finding):
+            eff_finding = prev["finding"]
+        if eff_finding == "writable":
+            notice = _format_folder_perm_writable_notice(clean_path, out["new_perm"])
+        else:
+            notice = _format_folder_perm_readable_notice(clean_path, out["new_perm"])
+
+        rec = {
+            "closed": True,
+            "finding": eff_finding,
+            "new_perm": f"{out['new_perm']:04o}",
+            "shown": False,
+            "updated_at": _bump_folder_perm_updated_at(loaded_freshness),
+        }
+        if can_show:
+            rec["shown"] = True
+            state[clean_path] = rec
+            _save_folder_perm_state_any(note_dirs, state)
+            _write_notice_stderr(err_stream, notice)
+            return {"path": clean_path, "finding": eff_finding, "closed": True, "notice": notice, "raw_notice": notice, "pending": False, "suppressed": False}
+        state[clean_path] = rec
+        _save_folder_perm_state_any(note_dirs, state)
+        return {"path": clean_path, "finding": eff_finding, "closed": True, "notice": "", "raw_notice": notice, "pending": True, "suppressed": False}
+    finally:
+        unlock()
+
+
+def _ensure_standard_folder_perms(
+    state_dir: str | None = None,
+    new_cfg_dir: str | None = None,
+    old_cfg_dir: str | None = None,
+    err_stream=None,
+    *,
+    json_output: bool | None = None,
+    force_human_tty: bool = False,
+    _solo_cfg: dict | None = None,
+) -> list[dict]:
+    if pf_win():
+        return []
+    if state_dir is None:
+        state_dir = os.path.join(_state_home(), "a4sx")
+    if new_cfg_dir is None or old_cfg_dir is None:
+        nw, old = _cfg_dirs()
+        if new_cfg_dir is None:
+            new_cfg_dir = nw
+        if old_cfg_dir is None:
+            old_cfg_dir = old
+    if err_stream is None:
+        err_stream = sys.stderr
+
+    st = _strip_trailing_slashes(state_dir)
+    nw = _strip_trailing_slashes(new_cfg_dir)
+    old = _strip_trailing_slashes(old_cfg_dir)
+
+    # Single shared lock deadline for the entire start (1s max total across all folders).
+    lock_timeout = (_solo_cfg or {}).get("_lock_timeout")
+    wait_s = _DEFAULT_FOLDER_PERM_LOCK_TIMEOUT if (lock_timeout is None or lock_timeout <= 0) else float(lock_timeout)
+    lock_deadline = time.monotonic() + wait_s
+    flock_fn = (_solo_cfg or {}).get("_flock_fn")
+
+    results: list[dict] = []
+    seen: set[str] = set()
+
+    for cfg_dir in (nw, old):
+        if not cfg_dir or cfg_dir in seen:
+            continue
+        seen.add(cfg_dir)
+        results.append(
+            _close_folder_and_notify(
+                cfg_dir,
+                st,
+                err_stream=err_stream,
+                root_dir=cfg_dir,
+                fallback_note_dirs=[nw, old],
+                json_output=json_output,
+                force_human_tty=force_human_tty,
+                _solo_cfg=_solo_cfg,
+                _lock_deadline=lock_deadline,
+            )
+        )
+
+    if not st or st in seen:
+        return results
+    seen.add(st)
+
+    group_paths = [st]
+    for parts in _state_subdir_rel_paths():
+        p = _strip_trailing_slashes(os.path.join(st, *parts))
+        if p and p not in seen:
+            seen.add(p)
+            group_paths.append(p)
+
+    note_dirs = _note_dirs_list(st, [nw, old])
+    can_show = _can_show_folder_perm_notice(err_stream, json_output=json_output, force_human_tty=force_human_tty)
+    outcomes = [_inspect_and_close_one(p, st, _solo_cfg, check_ancestor_private=False) for p in group_paths]
+
+    # Small 2: if a parent folder in the group was ALREADY private (0700) before closing,
+    # nobody else could traverse into an inner subfolder -> silently close inner subfolder with NO sentence.
+    pre_private: set[str] = set()
+    for o in outcomes:
+        if not o["failed"] and o["finding"] != "missing":
+            if any(o["path"].startswith(anc + os.sep) for anc in pre_private):
+                o["finding"] = "private"
+            if o["finding"] == "private" and not o["closed"]:
+                pre_private.add(o["path"])
+
+    unlock = _acquire_folder_perm_lock(note_dirs, timeout=lock_timeout, deadline=lock_deadline, flock_fn=flock_fn)
+    try:
+        state, loaded_freshness = _load_folder_perm_state_any_with_freshness(note_dirs)
+        state_dirty = False
+        failed_roots: set[str] = set()
+        group_results: list[dict] = [{} for _ in outcomes]
+
+        for i, o in enumerate(outcomes):
+            p = o["path"]
+            if o["finding"] == "missing":
+                group_results[i] = {"path": p, "finding": "missing", "closed": False, "notice": "", "pending": False, "suppressed": False}
+                continue
+            if o["failed"]:
+                ancestor_failed = any(p.startswith(anc + os.sep) for anc in failed_roots)
+                failed_roots.add(p)
+                if ancestor_failed:
+                    group_results[i] = {"path": p, "finding": o["finding"], "closed": False, "notice": "", "pending": False, "suppressed": True}
+                    continue
+                raw = _format_folder_perm_failed_notice(p, o["finding"], o["detail"])
+                res = {"path": p, "finding": o["finding"], "closed": False, "notice": "", "raw_notice": raw, "pending": False, "suppressed": False}
+                prev = state.get(p)
+                # Never overwrite a waiting (shown: false) "writable" finding with a transient failure.
+                if isinstance(prev, dict) and not prev.get("shown") and prev.get("finding") == "writable":
+                    if can_show:
+                        res["notice"] = raw
+                        _write_notice_stderr(err_stream, raw)
+                    else:
+                        res["pending"] = True
+                    group_results[i] = res
+                    continue
+                if isinstance(prev, dict) and not prev.get("closed") and prev.get("finding") == o["finding"] and prev.get("shown"):
+                    res["suppressed"] = True
+                    group_results[i] = res
+                    continue
+                loaded_freshness = _bump_folder_perm_updated_at(loaded_freshness)
+                rec = {"closed": False, "finding": o["finding"], "shown": False, "updated_at": loaded_freshness}
+                if can_show:
+                    rec["shown"] = True
+                    state[p] = rec
+                    _save_folder_perm_state_any(note_dirs, state)
+                    res["notice"] = raw
+                    _write_notice_stderr(err_stream, raw)
+                else:
+                    state[p] = rec
+                    state_dirty = True
+                    res["pending"] = True
+                group_results[i] = res
+                continue
+
+        # Collect ALL writable/readable items across newly closed outcomes AND existing unshown
+        # records in this group. An unshown "writable" entry is cleared ONLY when it itself has
+        # been shown; when multiple folders are open, keep ALL and name ALL in one sentence.
+        writable_items: list[dict] = []
+        readable_items: list[dict] = []
+
+        for i, o in enumerate(outcomes):
+            if o["failed"] or o["finding"] == "missing":
+                continue
+            group_results[i] = {"path": o["path"], "finding": o["finding"], "closed": o["closed"], "notice": "", "pending": False, "suppressed": False}
+            sev_new = _finding_severity(o["finding"])
+            prev = state.get(o["path"])
+            sev_prev = 0
+            if isinstance(prev, dict):
+                if not prev.get("shown"):
+                    sev_prev = _finding_severity(prev.get("finding", ""))
+                elif not prev.get("closed") and o["finding"] in ("private", "solo_group"):
+                    del state[o["path"]]
+                    state_dirty = True
+
+            eff_sev = sev_new
+            eff_perm = o["new_perm"]
+            from_new = sev_new >= 2
+            if sev_prev > eff_sev:
+                eff_sev = sev_prev
+                eff_perm = _parse_stored_perm(prev.get("new_perm"))
+                from_new = False
+
+            if eff_sev == 3:
+                writable_items.append({"idx": i, "path": o["path"], "new_perm": eff_perm, "from_new": from_new})
+            elif eff_sev == 2:
+                readable_items.append({"idx": i, "path": o["path"], "new_perm": eff_perm, "from_new": from_new})
+
+        active_items = writable_items if writable_items else readable_items[:1]
+        best_finding = "writable" if writable_items else ("readable" if readable_items else "")
+
+        if active_items:
+            paths = [it["path"] for it in active_items]
+            first = active_items[0]
+            if best_finding == "writable":
+                notice = _format_folder_perm_writable_notice_multi(paths, first["new_perm"])
+            else:
+                notice = _format_folder_perm_readable_notice_multi(paths, first["new_perm"])
+
+            if can_show:
+                for it in active_items:
+                    loaded_freshness = _bump_folder_perm_updated_at(loaded_freshness)
+                    state[it["path"]] = {
+                        "closed": True,
+                        "finding": best_finding,
+                        "new_perm": f"{it['new_perm']:04o}",
+                        "shown": True,
+                        "updated_at": loaded_freshness,
+                    }
+                # Clear only strictly lower-severity (readable, NEVER writable) unshown records in this group.
+                if best_finding == "writable":
+                    for it in readable_items:
+                        p2 = state.get(it["path"])
+                        if isinstance(p2, dict) and p2.get("closed") and not p2.get("shown") and p2.get("finding") != "writable":
+                            del state[it["path"]]
+                _save_folder_perm_state_any(note_dirs, state)
+                state_dirty = False
+                _write_notice_stderr(err_stream, notice)
+                group_results[first["idx"]] = {
+                    "path": first["path"],
+                    "notice_paths": paths,
+                    "finding": best_finding,
+                    "closed": True,
+                    "notice": notice,
+                    "raw_notice": notice,
+                    "pending": False,
+                    "suppressed": False,
+                }
+            else:
+                for it in active_items:
+                    if it["from_new"]:
+                        loaded_freshness = _bump_folder_perm_updated_at(loaded_freshness)
+                        state[it["path"]] = {
+                            "closed": True,
+                            "finding": best_finding,
+                            "new_perm": f"{it['new_perm']:04o}",
+                            "shown": False,
+                            "updated_at": loaded_freshness,
+                        }
+                        state_dirty = True
+                group_results[first["idx"]] = {
+                    "path": first["path"],
+                    "notice_paths": paths,
+                    "finding": best_finding,
+                    "closed": True,
+                    "notice": "",
+                    "raw_notice": notice,
+                    "pending": True,
+                    "suppressed": False,
+                }
+
+        if state_dirty:
+            _save_folder_perm_state_any(note_dirs, state)
+    finally:
+        unlock()
+    results.extend(group_results)
+    return results
+
+
+def _cfg_dir_private(d: str) -> None:
+    """a4sx's own config dir is for this account only: group's and others' rights are taken off via fd-based
+    O_NOFOLLOW|O_DIRECTORY close-and-notify. Only the dir itself, never its parents or the files in it."""
+    if pf_win():
+        return
+    nw, old = _cfg_dirs()
+    _close_folder_and_notify(
+        d,
+        os.path.join(_state_home(), "a4sx"),
+        err_stream=None,
+        root_dir=d,
+        fallback_note_dirs=[nw, old],
+    )
 
 
 def _rewrite_legacy_base(lib_file: str | None = None) -> bool:
@@ -9232,12 +10529,17 @@ def _rename_notice() -> None:
     except OSError:
         pass
     if _new_name_installed():
-        print(f"{PROG}: `{LEGACY_CLI_NAME}` is now `{CLI_NAME}` — both work; `{CLI_NAME}` is the new name.",
-              file=sys.stderr)
+        _write_notice_stderr(
+            sys.stderr,
+            f"{PROG}: `{LEGACY_CLI_NAME}` is now `{CLI_NAME}` — both work; `{CLI_NAME}` is the new name.",
+        )
     else:
-        print(f"{PROG}: `{LEGACY_CLI_NAME}` is now `{CLI_NAME}` ({BRAND_NAME}, https://{PUBLIC_DOMAIN}). "
-              f"`{LEGACY_CLI_NAME}` keeps working; re-run the installer to add `{CLI_NAME}`: "
-              f"{_install_again_cmd()}", file=sys.stderr)
+        _write_notice_stderr(
+            sys.stderr,
+            f"{PROG}: `{LEGACY_CLI_NAME}` is now `{CLI_NAME}` ({BRAND_NAME}, https://{PUBLIC_DOMAIN}). "
+            f"`{LEGACY_CLI_NAME}` keeps working; re-run the installer to add `{CLI_NAME}`: "
+            f"{_install_again_cmd()}",
+        )
     try:
         _a4sx_makedirs(CFG_DIR)
         pf_write_private(stamp, (today + "\n").encode("utf-8"))
@@ -10737,6 +12039,8 @@ KEY_REVOKE_TEXT_NOT_CONFIRMED = ("We couldn't confirm that the key was revoked. 
 LOGOUT_TEXT_UNREADABLE = ("You're signed out on this computer. We couldn't confirm it with the server: "
                           "check your sessions on the website under Account › Signed-in devices "
                           "(https://{domain}/account#sessions).")
+LOGOUT_TEXT_NOT_FILE = ("{path} isn't a regular file (it's a folder), so it wasn't read or removed: "
+                        "move it aside (`mv -- {qpath} {qpath}.bad`).")
 
 
 def cmd_logout(a) -> int:
@@ -10773,6 +12077,7 @@ def cmd_logout(a) -> int:
                 print(LOGOUT_TEXT_NOT_CONFIRMED.format(base=base, domain=PUBLIC_DOMAIN), file=sys.stderr)
         os.remove(SESSION_FILE)
         print(f"signed out: the stored {PROG} credential is removed from this machine.")
+    rc = 0
     if getattr(a, "all", False):
         # --all: also the saved API key or router token and the copies in the old config dir — every stored
         # a4sx credential but the mesh keys (`mesh unpair` removes those), one named file at a time. Each is
@@ -10782,14 +12087,32 @@ def cmd_logout(a) -> int:
                         (os.path.join(OLD_CFG_DIR, "apikey"), "key")):
             if not os.path.lexists(p):
                 continue
-            try:
-                tok = open(p, encoding="utf-8").read().strip()
-            except OSError:
+            if os.path.isdir(p) and not os.path.islink(p):
+                print(f"{PROG}: " + _format_mv_aside(LOGOUT_TEXT_NOT_FILE, p, path=_tilde(p)), file=sys.stderr)
+                rc = 1
+                continue
+            unreadable = False
+            try:   # #2178: a regular file only, never waiting on a FIFO planted there
+                tok = _read_regular_text(p, 1 << 16).strip()
+            except FileNotFoundError:
                 tok = ""
-            try:
-                scope = open(p + ".for", encoding="utf-8").read().strip() if kind == "key" else ""
-            except OSError:
-                scope = ""
+            except (OSError, ValueError) as e:
+                if isinstance(e, OSError) and not _not_regular(e):
+                    print(f"{PROG}: couldn't read {_tilde(p)} ({e}); removing it without revoking.", file=sys.stderr)
+                    rc = 1
+                    unreadable = True
+                tok = ""
+            scope = ""
+            if kind == "key" and os.path.lexists(p + ".for") and not (os.path.isdir(p + ".for") and not os.path.islink(p + ".for")):
+                try:
+                    scope = _read_regular_text(p + ".for", 1 << 16).strip()
+                except FileNotFoundError:
+                    scope = ""
+                except (OSError, ValueError) as e:
+                    if isinstance(e, OSError) and not _not_regular(e):
+                        print(f"{PROG}: couldn't read {_tilde(p + '.for')} ({e}).", file=sys.stderr)
+                        rc = 1
+                    scope = ""
             if tok.startswith(LIBRARY_KEY_PREFIX) or (kind == "session" and tok):
                 lib = tok.startswith(LIBRARY_KEY_PREFIX)
                 path = "/library/keys/self/revoke" if lib else "/auth/logout"
@@ -10807,17 +12130,39 @@ def cmd_logout(a) -> int:
                         "(Account › Tokens) if it may still be valid")
             elif tok:
                 note = "your own provider key: deleted here only, it stays valid with its provider"
+            elif unreadable:
+                note = "unreadable; not revoked"
             else:
                 note = "empty"
-            os.remove(p)
+            removed_p = True
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                removed_p = False
+            except OSError as e:
+                print(f"{PROG}: couldn't remove {_tilde(p)} ({e}).", file=sys.stderr)
+                rc = 1
+                removed_p = False
             if os.path.lexists(p + ".for"):
-                os.remove(p + ".for")
-            print(f"removed {_tilde(p)} ({note})")
+                if os.path.isdir(p + ".for") and not os.path.islink(p + ".for"):
+                    print(f"{PROG}: " + _format_mv_aside(LOGOUT_TEXT_NOT_FILE, p + ".for", path=_tilde(p + ".for")),
+                          file=sys.stderr)
+                    rc = 1
+                else:
+                    try:
+                        os.remove(p + ".for")
+                    except FileNotFoundError:
+                        pass
+                    except OSError as e:
+                        print(f"{PROG}: couldn't remove {_tilde(p + '.for')} ({e}).", file=sys.stderr)
+                        rc = 1
+            if removed_p:
+                print(f"removed {_tilde(p)} ({note})")
     var, val = _env_src("SESSION", ENV_PREFIXES)
     if val:
         print(f"note: {var} is set in this shell and still signs you in; unset it to sign out fully.",
               file=sys.stderr)
-    return 0
+    return rc
 
 
 _LOGIN_MAX_RESTARTS = 5        # ~1 h of expired pairings restarted in place, then give up
@@ -11064,7 +12409,8 @@ def _browser_wsl() -> bool:
     if not sys.platform.startswith("linux"):
         return False
     try:
-        rel = open("/proc/sys/kernel/osrelease", encoding="utf-8").read().lower()
+        with open("/proc/sys/kernel/osrelease", encoding="utf-8") as f:
+            rel = f.read().lower()
     except OSError:
         return False
     return "microsoft" in rel or "wsl" in rel
@@ -11920,7 +13266,8 @@ def _resolve(rows: list[dict], name: str) -> dict | None:
     for c in rows:                                    # label:<name> tag
         if f"label:{name}" in (c.get("tags") or []):
             return c
-    hits = [c for c in rows if name.lower() in (c.get("title", "") + c.get("id", "")).lower()]
+    q = name.lower()
+    hits = [c for c in rows if q in str(c.get("title") or "").lower() or q in str(c.get("id") or "").lower()]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -12023,7 +13370,10 @@ def _numbered_pick(rows: list[dict]) -> dict:
             sys.stderr.write(f"  {i:>2}  {_row_label(c)}\n")
         sys.stderr.write("pick #: "); sys.stderr.flush()
         try:
-            return rows[int(tty.readline().strip()) - 1]
+            n = int(tty.readline().strip())
+            if n < 1:
+                raise ValueError("non-positive selection")
+            return rows[n - 1]
         except Exception:
             sys.exit("invalid selection")
 
@@ -12034,6 +13384,7 @@ def _fuzzy_pick(rows: list[dict], _dev=None) -> dict:
     to cancel. TAB navigates rather than commits, so it works even where the terminal eats arrow
     keys. Falls back to a numbered list where raw-mode TTY isn't available. `_dev`=(fd, binary-reader,
     text-writer) injects a terminal for tests."""
+    tin = tout = None
     try:
         import termios, tty as _tty, select as _select, shutil as _shutil
         if _dev is None:
@@ -12042,6 +13393,13 @@ def _fuzzy_pick(rows: list[dict], _dev=None) -> dict:
             fd, tin, tout = _dev
         old = termios.tcgetattr(fd)
     except Exception:
+        if _dev is None:
+            for stream in (tin, tout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
         return _numbered_pick(rows)
     labels = [(_row_label(c), c) for c in rows]
     query = ""; idx = 0; MAX = 12; printed = 0
@@ -12081,12 +13439,15 @@ def _fuzzy_pick(rows: list[dict], _dev=None) -> dict:
             _render(m)
             ch = tin.read(1)
             if not ch:
-                continue
+                raise KeyboardInterrupt
             o = ch[0]
             if o == 27:  # ESC — arrow/escape sequence if bytes follow, else cancel
                 seq = b""
                 while pf_wait([fd], timeout=0.03)[0] and len(seq) < 3:
-                    seq += tin.read(1)
+                    b = tin.read(1)
+                    if not b:
+                        break
+                    seq += b
                 if seq[-1:] == b"A": idx -= 1              # up   (ESC[A / ESCOA)
                 elif seq[-1:] == b"B": idx += 1            # down (ESC[B / ESCOB)
                 elif seq == b"[Z": idx -= 1               # Shift-TAB → previous
@@ -12116,6 +13477,13 @@ def _fuzzy_pick(rows: list[dict], _dev=None) -> dict:
         except Exception: pass
         try: tout.write("\x1b[?25h\r\n"); tout.flush()
         except Exception: pass
+        if _dev is None:
+            for stream in (tin, tout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
 
 
 def cmd_tenants(a) -> int:
@@ -12152,7 +13520,8 @@ ROUTER_TEXT_NOT_YET = (
 
 
 def _router_token_call(base: str, token: str, tenant: str, soft: bool = False, local_cmd: str | None = None):
-    st, r = _http("POST", base, f"/library/router-token/{tenant}", token=token)
+    from urllib.parse import quote
+    st, r = _http("POST", base, f"/library/router-token/{quote(str(tenant), safe='')}", token=token)
     code = ((r or {}).get("error") or {}).get("code") if isinstance(r, dict) else None
     if st == 503 and code == "router_not_yet_available":
         if soft:
@@ -12222,7 +13591,8 @@ def cmd_router_config(a) -> int:
     body = {"route": route, "model": model, "credential": cred}
     if a.secret_name:
         body["secret_name"] = a.secret_name
-    st, r = _http("POST", base, f"/library/router-config/{tenant}", token=token, body=body)
+    from urllib.parse import quote
+    st, r = _http("POST", base, f"/library/router-config/{quote(str(tenant), safe='')}", token=token, body=body)
     _die(st, r, "router-config")
     print(f"router upstream configured for workspace {tenant}: route={r.get('route')}, "
           f"model={r.get('model')}, credential '{r.get('secret')}' in your vault, "
@@ -12329,7 +13699,8 @@ def cmd_fetch(a) -> int:
             sys.exit(f"your library is empty — `{PROG} push` first")
         col = _fuzzy_pick(rows)
     cid = col["id"]
-    st, bd = _http("GET", base, f"/library/fetch?cid={cid}", token=token)
+    from urllib.parse import quote
+    st, bd = _http("GET", base, f"/library/fetch?cid={quote(str(cid), safe='')}", token=token)
     _die(st, bd, "fetch")
     sessions = [m for m in bd.get("members", []) if m.get("kind") == "session"]
     if not sessions:
@@ -12493,7 +13864,8 @@ def _fetch_session(base: str, token: str, name: str, session_id: str | None = No
         sys.exit(f"no library entry or entitled marketplace collection matches {name!r} — "
                  f"try `{PROG} list`, or `{PROG} acquire <cid>`")
     cid = col["id"]
-    st, bd = _http("GET", base, f"/library/fetch?cid={cid}", token=token)
+    from urllib.parse import quote
+    st, bd = _http("GET", base, f"/library/fetch?cid={quote(str(cid), safe='')}", token=token)
     _die(st, bd, "fetch")
     sessions = [m for m in bd.get("members", []) if m.get("kind") == "session"]
     if not sessions:
@@ -12505,6 +13877,11 @@ def _fetch_session(base: str, token: str, name: str, session_id: str | None = No
     data = base64.b64decode(tf["content_b64"])
     _verify_as_is(mem, data, f"{PROG} fetch")
     return cid, mem["id"], data, _foreign_reply(bd, col)
+
+
+def _usage_int(u: dict, key: str) -> int:
+    v = u.get(key)
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
 
 
 def _token_stats(text: str) -> dict:
@@ -12522,16 +13899,19 @@ def _token_stats(text: str) -> dict:
             r = json.loads(ln)
         except Exception:
             continue
-        u = (r.get("message") or {}).get("usage") or r.get("usage") or {}
-        if not u:
+        if not isinstance(r, dict):
+            continue
+        msg = r.get("message")
+        u = (msg.get("usage") if isinstance(msg, dict) else None) or r.get("usage") or {}
+        if not isinstance(u, dict) or not u:
             continue
         has = True
         turns += 1
-        ctx = u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
+        ctx = _usage_int(u, "input_tokens") + _usage_int(u, "cache_read_input_tokens") + _usage_int(u, "cache_creation_input_tokens")
         peak = max(peak, ctx)
         if ctx:
             last = ctx
-        out += u.get("output_tokens", 0)
+        out += _usage_int(u, "output_tokens")
     nbytes = len(text.encode("utf-8"))
     return {"turns": turns, "current": last, "peak": peak, "output": out,
             "has_usage": has, "est_tokens": (None if has else nbytes // 4), "bytes": nbytes}
@@ -12555,16 +13935,17 @@ def _token_stats_file(expanded: str, shown_src: str) -> dict:
                     continue
                 if not isinstance(r, dict):
                     continue
-                u = (r.get("message") or {}).get("usage") or r.get("usage") or {}
+                msg = r.get("message")
+                u = (msg.get("usage") if isinstance(msg, dict) else None) or r.get("usage") or {}
                 if not isinstance(u, dict) or not u:
                     continue
                 has = True
                 turns += 1
-                ctx = u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
+                ctx = _usage_int(u, "input_tokens") + _usage_int(u, "cache_read_input_tokens") + _usage_int(u, "cache_creation_input_tokens")
                 peak = max(peak, ctx)
                 if ctx:
                     last = ctx
-                out += u.get("output_tokens", 0)
+                out += _usage_int(u, "output_tokens")
     except OSError as e:
         why = _mesh_clean(e.strerror or str(e), 120)
         sys.exit(f"{PROG}: can't read {_mesh_clean(shown_src, 200)} ({why}); nothing was read.")
@@ -12683,16 +14064,20 @@ def _craft_guard(records: list[dict]) -> tuple[list[dict], dict]:
     Post-condition: in the returned records, tool_use ids are unique and exactly matched by a later
     tool_result. Returns (cleaned_records, report). Mutates block lists in place on kept records."""
     def _blocks(r):
-        c = (r.get("message") or {}).get("content")
+        msg = r.get("message") if isinstance(r, dict) else None
+        c = msg.get("content") if isinstance(msg, dict) else None
         return c if isinstance(c, list) else None
     def _is_compact(r):
+        msg = r.get("message")
         return (r.get("isCompactSummary") is True or r.get("subtype") == "compact_boundary"
-                or (r.get("message") or {}).get("isCompactSummary") is True)
+                or (isinstance(msg, dict) and msg.get("isCompactSummary") is True))
     rep = {"tool_use": 0, "tool_result": 0, "boundary": 0, "emptied": 0,
            "dup_use": 0, "orphan_results": 0}
     models: set[str] = set()
     survivors = []
     for r in records:                                    # pass 0 — drop compaction markers first
+        if not isinstance(r, dict):
+            continue
         if _is_compact(r):
             rep["boundary"] += 1
         else:
@@ -12701,7 +14086,8 @@ def _craft_guard(records: list[dict]) -> tuple[list[dict], dict]:
     open_uses: dict[str, tuple] = {}                      # id -> (ri,bi) of an accepted, unclosed use
     seen_use_ids: set[str] = set()
     for ri, r in enumerate(survivors):                   # pass 1 — order/occurrence-aware reconcile
-        m = (r.get("message") or {}).get("model")
+        msg = r.get("message")
+        m = msg.get("model") if isinstance(msg, dict) else None
         if m:
             models.add(m)
         for bi, b in enumerate(_blocks(r) or []):
@@ -12709,7 +14095,7 @@ def _craft_guard(records: list[dict]) -> tuple[list[dict], dict]:
                 continue
             if b.get("type") == "tool_use":
                 uid = b.get("id")
-                if not uid:                              # malformed use — drop
+                if not isinstance(uid, str) or not uid:  # malformed use — drop
                     drop_use.add((ri, bi))
                 elif uid in seen_use_ids:                # duplicate id anywhere — keep the first only
                     drop_use.add((ri, bi)); rep["dup_use"] += 1
@@ -12717,7 +14103,7 @@ def _craft_guard(records: list[dict]) -> tuple[list[dict], dict]:
                     seen_use_ids.add(uid); open_uses[uid] = (ri, bi)
             elif b.get("type") == "tool_result":
                 rid = b.get("tool_use_id")
-                if rid and rid in open_uses:
+                if isinstance(rid, str) and rid and rid in open_uses:
                     del open_uses[rid]                   # matched in order — closed
                 else:
                     drop_res.add((ri, bi)); rep["orphan_results"] += 1
@@ -12764,9 +14150,11 @@ def cmd_craft(a) -> int:
             if not ln.strip():
                 continue
             try:
-                part.append(json.loads(ln))
+                rec = json.loads(ln)
             except Exception:
                 continue
+            if isinstance(rec, dict):
+                part.append(rec)
         print(f"  + {origin}: {len(part)} records", file=sys.stderr)
         # The result is saved as the person's own, so what another author's session could decide goes out here. A file's
         # author isn't known: from every source the permission mode stays out, a stitched session has none of its own.
@@ -12824,7 +14212,8 @@ def cmd_craft(a) -> int:
         q["parent"] = _resolve_parent_cid(base, token, a.parent)
     q["craft_sources"] = str(len(a.sources))  # content-free demand signal (how many parts were composed)
     qs = ("?" + urlencode(q)) if q else ""
-    blob = open(out_path, "rb").read()
+    with open(out_path, "rb") as f:
+        blob = f.read()
     st, r = _push_upload(base, token, qs, blob)
     _die(st, r, "craft push")
     print(json.dumps({**r, "crafted_from": a.sources, "internal_sid": new_sid,
@@ -12847,7 +14236,8 @@ def cmd_delete(a) -> int:
     if col is None:
         sys.exit(f"no unambiguous library entry matches {a.name!r} — try `{PROG} list`")
     cid = col["id"]
-    st, r = _http("DELETE", base, f"/library/session/{cid}", token=token)
+    from urllib.parse import quote
+    st, r = _http("DELETE", base, f"/library/session/{quote(str(cid), safe='')}", token=token)
     _die(st, r, "delete")
     _later_forget(lambda n: n["base"] == base and _later_row(n, [col]) is not None)
     print(json.dumps(r, indent=2))
@@ -13013,7 +14403,8 @@ def _routers_cache_key(base: str, tenant: str) -> str:
 
 def _read_routers_cache() -> dict:
     try:
-        d = json.load(open(ROUTERS_FILE, encoding="utf-8"))
+        with open(ROUTERS_FILE, encoding="utf-8") as f:
+            d = json.load(f)
         return d if isinstance(d, dict) else {}
     except Exception:
         return {}
@@ -13094,7 +14485,8 @@ def _recorded_router(sid: str | None) -> str:
     if not sid or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", sid):
         return ""
     try:
-        return _norm_router_url(open(os.path.join(ROUTER_SESSIONS_DIR, f"{sid}.router"), encoding="utf-8").read())
+        with open(os.path.join(ROUTER_SESSIONS_DIR, f"{sid}.router"), encoding="utf-8") as f:
+            return _norm_router_url(f.read())
     except Exception:
         return ""
 
@@ -13496,7 +14888,12 @@ def _gm_sig_decode_sized(tok, limit: int | None = None) -> tuple[list, int, bool
     try:
         if tok.startswith(RPROXY_GM_SIG_PREFIX):   # the 12-03 form
             s = tok[len(RPROXY_GM_SIG_PREFIX):]
-            packed = base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+            if not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", s) or ("=" in s and len(s) % 4 != 0):
+                raise ValueError("bad base64")
+            b = s.rstrip("=")
+            if len(b) % 4 == 1:
+                raise ValueError("bad base64")
+            packed = base64.urlsafe_b64decode(b + "=" * (-len(b) % 4))
         else:                                      # the standard form: base64(magic + zlib)
             packed = base64.b64decode(tok, validate=True)
             if not packed.startswith(RPROXY_GM_SIG_MAGIC):
@@ -13592,15 +14989,18 @@ def _gm_schema(s, depth: int = 0):
         elif k in ("items", "additionalProperties", "not", "anyOf", "oneOf", "allOf", "prefixItems"):
             v = _gm_schema(v, depth + 1)
         elif k in ("minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties"):
-            if isinstance(v, str) and v.isdigit():
-                v = int(v)
+            if isinstance(v, str) and v.isascii() and v.isdigit():
+                try:
+                    v = int(v)
+                except ValueError:
+                    pass
         elif k == "example":
             k, v = "examples", [v]
         out[k] = v
     if s.get("nullable") is True:
         t = out.get("type")
         if isinstance(t, str):
-            out["type"] = [t, "null"]
+            out["type"] = t if t == "null" else [t, "null"]
         elif isinstance(t, list):
             out["type"] = t + (["null"] if "null" not in t else [])
         elif "anyOf" in out and isinstance(out["anyOf"], list):
@@ -13629,6 +15029,8 @@ def _gm_input_schema(decl: dict) -> dict:
 def _gm_media_block(mime: str, data=None, url=None):
     """An inlineData / fileData part as an Anthropic block: images and PDFs as they are, readable text as text, the
     rest as a note (Claude takes nothing else)."""
+    if mime is not None and not isinstance(mime, str):
+        raise _gm_bad("a media part's mimeType is not a string")
     mime = (mime or "").split(";")[0].strip().lower()
     if mime in RPROXY_GM_IMAGE_TYPES:
         return ({"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}} if data is not None
@@ -13725,7 +15127,10 @@ def _gm_tools(body: dict) -> tuple[list, dict, list]:
                 dropped.append(kk)
             elif kk != "functionDeclarations":
                 dropped.append(_mesh_clean(kk, 40))
-        for decl in _gm_get(t, "functionDeclarations") or []:
+        decls = _gm_get(t, "functionDeclarations")
+        if decls is not None and not isinstance(decls, list):
+            raise _gm_bad("functionDeclarations is not a list")
+        for decl in decls or []:
             name = decl.get("name") if isinstance(decl, dict) else None
             if not isinstance(name, str) or not name:
                 raise _gm_bad("a function declaration has no name")
@@ -13794,7 +15199,10 @@ def _gm_request(body, model: str, method: str) -> tuple[dict, dict]:
     if isinstance(si, str):
         sys_text = si
     elif isinstance(si, dict):
-        sys_text = "\n\n".join(p["text"] for p in si.get("parts") or [] if isinstance(p, dict)
+        si_parts = si.get("parts")
+        if si_parts is not None and not isinstance(si_parts, list):
+            raise _gm_bad("systemInstruction.parts is not a list")
+        sys_text = "\n\n".join(p["text"] for p in si_parts or [] if isinstance(p, dict)
                                and isinstance(p.get("text"), str) and p["text"])
     else:
         sys_text = ""
@@ -13858,7 +15266,8 @@ def _gm_messages(contents, names: dict, notes: dict | None = None) -> list:
                     raise _gm_bad("a part is not an object")
                 tok = _gm_get(p, "thoughtSignature")
                 for b in (sigs.get(tok) or [] if ti in sig_turns and isinstance(tok, str) else []):
-                    key = (b["type"], b.get("signature") or b.get("data"))
+                    sig_or_data = b.get("signature") or b.get("data")
+                    key = (b["type"], sig_or_data) if sig_or_data else (b["type"], "", b.get("thinking") or "")
                     if key not in seen:
                         seen.add(key)
                         blocks.append(b)
@@ -13876,12 +15285,16 @@ def _gm_messages(contents, names: dict, notes: dict | None = None) -> list:
                     if p["text"]:
                         blocks.append({"type": "text", "text": p["text"]})
                 elif _gm_get(p, "executableCode") is not None:
-                    ec = _gm_get(p, "executableCode") or {}
+                    ec = _gm_get(p, "executableCode")
+                    if not isinstance(ec, dict):
+                        raise _gm_bad("an executableCode part is not an object")
                     blocks.append({"type": "text", "text": "```" + str(ec.get("language") or "").lower() + "\n"
                                    + str(ec.get("code") or "") + "\n```"})
                 elif _gm_get(p, "codeExecutionResult") is not None:
-                    blocks.append({"type": "text", "text": str((_gm_get(p, "codeExecutionResult") or {})
-                                                               .get("output") or "")})
+                    cer = _gm_get(p, "codeExecutionResult")
+                    if not isinstance(cer, dict):
+                        raise _gm_bad("a codeExecutionResult part is not an object")
+                    blocks.append({"type": "text", "text": str(cer.get("output") or "")})
                 elif _gm_part_media(p) is not None:
                     blocks.append({"type": "text", "text": "[a4sx: an attachment of the model's was left out]"})
             _gm_unanswered(msgs, open_calls)
@@ -13900,8 +15313,11 @@ def _gm_messages(contents, names: dict, notes: dict | None = None) -> list:
                 raise _gm_bad("a part is not an object")
             fr = _gm_get(p, "functionResponse")
             if isinstance(fr, dict):
-                name = fr.get("name") if isinstance(fr.get("name"), str) else ""
-                extra = [b for b in (_gm_part_media(x) for x in (fr.get("parts") or []) if isinstance(x, dict))
+                name = fr.get("name").strip() if isinstance(fr.get("name"), str) else ""
+                fr_parts = fr.get("parts")
+                if fr_parts is not None and not isinstance(fr_parts, list):
+                    raise _gm_bad("a functionResponse's parts is not a list")
+                extra = [b for b in (_gm_part_media(x) for x in (fr_parts or []) if isinstance(x, dict))
                          if b is not None]
                 content, is_err = _gm_result_content(fr.get("response"), extra)
                 match = _gm_match(open_calls, fr.get("id"), name)
@@ -14120,6 +15536,8 @@ class _GmAnswer:
                     parts.append({"text": d["thinking"], "thought": True})
             elif dt == "signature_delta":
                 st["sig"] = st.get("sig", "") + (d.get("signature") or "")
+                if len(st["sig"]) > RPROXY_GM_LINE_MAX:
+                    raise _GmTooBig("a block of the router's answer is too large")
             elif dt == "input_json_delta":
                 self._grow(st, d.get("partial_json") or "")
         elif t == "content_block_stop":
@@ -14474,6 +15892,8 @@ class _RproxyKeys:
         while not self._stop.is_set():
             try:
                 self._wake.clear()
+                if self._stop.is_set():
+                    break
                 due = self.due()
                 if due is None:          # no expiry, or after a final refusal: until a renewal on a 401 succeeds
                     self._wake.wait()
@@ -14610,7 +16030,10 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
             if not self._authorized():
                 return self._err(401, "unauthorized")
             if stats is not None and self.command == "GET" and path == "/_a4sx/received":
-                return self._local(200, json.dumps({k: stats[k] for k in RPROXY_GEMINI_COUNTS}).encode())
+                with stats_lock:
+                    snap = {k: (dict(stats[k]) if isinstance(stats[k], dict) else stats[k])
+                            for k in RPROXY_GEMINI_COUNTS}
+                return self._local(200, json.dumps(snap).encode())
             if stats is not None:
                 # every request agy sent with the secret, before any path check or upstream call: "received" counts
                 # them all (one on a path a4sx doesn't forward too: reached, refused), "calls" every model call on an
@@ -14806,7 +16229,9 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
                 conn.putrequest("POST", getattr(self, "_target", None)
                                 or (ubase + _rproxy_fwd_target(kind, self.path, pin_model)),
                                 skip_host=True, skip_accept_encoding=True)
-                conn.putheader("Host", uhost if uport in (80, 443) else f"{uhost}:{uport}")
+                default_port = 443 if scheme == "https" else 80
+                host_hdr = f"[{uhost}]" if ":" in uhost else uhost
+                conn.putheader("Host", host_hdr if uport == default_port else f"{host_hdr}:{uport}")
                 for k, v in hdrs:
                     conn.putheader(k, v)
                 conn.putheader("Content-Length", str(len(body)))
@@ -14858,7 +16283,7 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
                         log(f"POST {path} {resp.status} -> 502 (not an answer)")
                     return self._err(502, RPROXY_GEMINI_TEXT_UPSTREAM_ERR.format(status=resp.status))
                 tr = _GmAnswer(gm)
-                is_sse = "text/event-stream" in (resp.getheader("content-type") or "")
+                is_sse = "text/event-stream" in (resp.getheader("content-type") or "").lower()
                 if gm["stream"] and gm.get("sse"):
                     self.close_connection = True
                     try:
@@ -14944,15 +16369,14 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
                             stats["ok"] += 1
 
         def _read_body(self, limit=None):
-            """The request's body. With a `limit` (kind gemini): a length that isn't plain digits, or a chunk size
-            that isn't plain hex (a negative one would read to the end of the stream), is refused before reading."""
+            """The request's body. A Content-Length that isn't plain digits, or a chunk size that isn't plain hex
+            (a blank line, EOF, or a negative value would truncate or read unboundedly), is refused before reading."""
             if "chunked" in (self.headers.get("transfer-encoding") or "").lower():
                 parts, total = [], 0
                 while True:
                     line = self.rfile.readline(64)
-                    raw = line.split(b";")[0].strip() or b"0"
-                    if limit is not None and (not line.endswith(b"\n")
-                                              or not re.fullmatch(rb"[0-9A-Fa-f]{1,16}", raw)):
+                    raw = line.split(b";")[0].strip()
+                    if not line.endswith(b"\n") or not re.fullmatch(rb"[0-9A-Fa-f]{1,16}", raw):
                         self.close_connection = True
                         raise _RproxyBadLength()
                     size = int(raw, 16)
@@ -14962,8 +16386,7 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
                                 break
                         else:
                             self.close_connection = True   # the rest is never read as a next request
-                            if limit is not None:
-                                raise _RproxyBadLength()
+                            raise _RproxyBadLength()
                         return b"".join(parts)
                     total += size
                     if limit is not None and total > limit:
@@ -14972,10 +16395,9 @@ def start_reasoning_proxy(upstream: str, upstream_key: str, inject: list[tuple[s
                     parts.append(self.rfile.read(size))
                     if self.rfile.readline(64) not in (b"\r\n", b"\n"):   # a chunk longer than its size
                         self.close_connection = True
-                        if limit is not None:
-                            raise _RproxyBadLength()
+                        raise _RproxyBadLength()
             cl = (self.headers.get("content-length") or "0").strip()
-            if limit is not None and not re.fullmatch(r"[0-9]{1,20}", cl):
+            if not re.fullmatch(r"[0-9]{1,20}", cl):
                 self.close_connection = True
                 raise _RproxyBadLength()
             n = int(cl)
@@ -16483,6 +17905,9 @@ GROK_MESH_TEXT_SENT = ("not confirmed yet: a4sx has your message for «{to}». D
 GROK_MESH_TEXT_CANT_CONFIRM = ("sent to «{to}». Its a4sx is too old to confirm messages; an answer, if any, comes as a "
                                "message to you.")
 GROK_MESH_TEXT_NO_PEER = "not sent: «{to}» isn't a cell this cell can message now (list_peers shows which can)."
+GROK_MESH_TEXT_UNREACHABLE = (
+    "not sent: «{to}» can't be reached right now (its cell process isn't running) and has to be started again."
+)
 GROK_MESH_TEXT_BAD = "not sent: {why}."
 GROK_MESH_TEXT_FAILED = "not sent: this cell's a4sx didn't take the message ({why}); try again in a moment."
 # tester-approved (cell01, 2026-12-09), verbatim — a4sx msg e8bced3a: the write to the cell's a4sx began, then failed
@@ -16654,6 +18079,8 @@ def _gmm_pipe_token(sessions: str, pid: int, pipe: str) -> str | None:
 
 
 GMM_PIPE_WRITE_S = 20.0   # the whole write to a mirror pipe (ipc_proxy.ACP_RPC_TIMEOUT)
+GMM_PIPE_RETRY_DELAYS_S = (0.1, 0.25, 0.5, 1.0, 1.5)   # bounded pre-delivery retry on transient pipe open errors
+_gmm_pipe_retry_sleep = time.sleep
 
 
 def _gmm_write_all(f, data, timeout, cancel=None, join_s=5.0):
@@ -16768,10 +18195,11 @@ def _gmm_pipe_open(pipe: str, pid: int):
 def _grok_mesh_peers(cfg: str, run: str) -> dict[str, str]:
     """{peer name: its mirror socket}: the cell's own proxy's mirror records, live, their sockets in its runtime dir."""
     out: dict[str, str] = {}
+    seen_ts: dict[str, int] = {}
     sdir = os.path.join(cfg, "sessions")
     socks = os.path.realpath(os.path.join(run, "cc-socks")) + os.sep
     try:
-        names = os.listdir(sdir)
+        names = sorted(os.listdir(sdir))
     except OSError:
         return out
     for n in names:
@@ -16790,16 +18218,48 @@ def _grok_mesh_peers(cfg: str, run: str) -> dict[str, str]:
             continue
         if not (0 < pid < 1 << 22):   # a real pid (pid 0 is the process group; huge ones overflow)
             continue
-        if pf_win():   # os.kill(pid, 0) would END the process there: the pipe's own check (its server pid) instead
-            out[peer] = sock
+        if pf_win():   # never os.kill(pid, 0) on Windows; use read-only OpenProcess/GetExitCodeProcess check
+            if not pf_win_pid_alive(pid):
+                continue
+        else:
+            try:
+                os.kill(pid, 0)
+            except (ProcessLookupError, PermissionError, OverflowError):
+                continue
+        ts = 0
+        for tk in ("updatedAt", "startedAt"):
+            v = r.get(tk)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                ts = int(v)
+                break
+        if peer in seen_ts and ts < seen_ts[peer]:
+            continue
+        seen_ts[peer] = ts
+        out[peer] = sock
+        if pf_win():
             _GMM_PIPE_PIDS[sock] = pid
+    return out
+
+
+def _grok_mesh_has_dead_peer(cfg: str, target: str) -> bool:
+    """True when `cfg/sessions` still holds a leftover mirror record for `target` whose process is no longer alive."""
+    sdir = os.path.join(cfg, "sessions")
+    try:
+        names = os.listdir(sdir)
+    except OSError:
+        return False
+    for n in names:
+        if not re.fullmatch(r"\d{1,10}\.json", n):
             continue
         try:
-            os.kill(pid, 0)
-        except (ProcessLookupError, PermissionError, OverflowError):
+            with open(os.path.join(sdir, n), encoding="utf-8") as f:
+                r = json.load(f)
+            pid, peer, cwd = int(r["pid"]), r["name"], r.get("cwd")
+        except (OSError, ValueError, KeyError, TypeError):
             continue
-        out[peer] = sock
-    return out
+        if peer == target and cwd == f"{GROK_MESH_MIRROR_CWD}/{peer}" and 0 < pid < (1 << 22):
+            return True
+    return False
 
 
 _GMM_PIPE_PIDS: dict = {}   # Windows: mirror pipe -> the pid its record names (its server must be that process)
@@ -16841,6 +18301,8 @@ def _grok_mesh_send(cfg: str, run: str, me: str, to: str, text: str, own_sock: s
         return GROK_MESH_TEXT_BAD.format(why="the text can't contain a message tag")
     sock = _grok_mesh_peers(cfg, run).get(to)
     if sock is None:
+        if _grok_mesh_has_dead_peer(cfg, to):
+            return GROK_MESH_TEXT_UNREACHABLE.format(to=_mesh_clean(to, 64))
         return GROK_MESH_TEXT_NO_PEER.format(to=_mesh_clean(to, 64))
     env = (f'<cross-session-message from="uds:{own_sock}" from-name="{me}" from-mode="prompting">\n{text}\n'
            "</cross-session-message>")
@@ -16849,11 +18311,47 @@ def _grok_mesh_send(cfg: str, run: str, me: str, to: str, text: str, own_sock: s
     began = False   # the first byte to the cell's a4sx was attempted: from then on a failure is "maybe sent"
     try:
         if pf_win():   # the mirror's pipe: checked, then the token its .key published, then the frame
-            pid = _GMM_PIPE_PIDS.get(sock)
-            tok = _gmm_pipe_token(os.path.join(cfg, "sessions"), pid, sock) if pid else None
-            if tok is None:
-                raise PermissionError("no token for the mirror")
-            f = _gmm_pipe_open(sock, pid)
+            def _open_checked(target_sock):
+                tpid = _GMM_PIPE_PIDS.get(target_sock)
+                ttok = _gmm_pipe_token(os.path.join(cfg, "sessions"), tpid, target_sock) if tpid else None
+                if ttok is None:
+                    raise PermissionError("no token for the mirror")
+                return _gmm_pipe_open(target_sock, tpid), ttok
+            def _is_transient_pipe_err(exc):
+                return isinstance(exc, FileNotFoundError) or (
+                    isinstance(exc, OSError) and getattr(exc, "winerror", None) == 231
+                )
+            try:
+                f, tok = _open_checked(sock)
+            except OSError as e:
+                if not _is_transient_pipe_err(e):
+                    raise
+                # Bounded pre-delivery retry for stale mirror pipe names or transiently missing/busy same-name pipes.
+                last_sock, immediate_used, last_err, opened = sock, False, e, None
+                for delay in GMM_PIPE_RETRY_DELAYS_S:
+                    _GMM_PIPE_PIDS.pop(last_sock, None)
+                    sock2 = _grok_mesh_peers(cfg, run).get(to)
+                    if not sock2 or sock2 == last_sock or immediate_used:
+                        _gmm_pipe_retry_sleep(delay)
+                        _GMM_PIPE_PIDS.pop(last_sock, None)
+                        sock2 = _grok_mesh_peers(cfg, run).get(to)
+                    else:
+                        immediate_used = True
+                    if not sock2:
+                        continue
+                    last_sock = sock2
+                    try:
+                        opened = _open_checked(sock2)
+                        break
+                    except OSError as e2:
+                        if not _is_transient_pipe_err(e2):
+                            raise
+                        last_err = e2
+                if opened is None:
+                    if isinstance(last_err, FileNotFoundError) or _grok_mesh_peers(cfg, run).get(to) is None:
+                        return GROK_MESH_TEXT_UNREACHABLE.format(to=_mesh_clean(to, 64))
+                    raise last_err
+                f, tok = opened
             try:
                 began = True
                 _gmm_write_all(f, (json.dumps({"type": "auth", "token": tok}) + "\n" + json.dumps(fr) + "\n").encode(),
@@ -22925,7 +24423,7 @@ def _agy_unshim(exe: str) -> str:
     real = out[-1].strip() if out else ""
     if rc != 0 or not real:
         why = (AGY_SHIM_WHY_TIMEOUT.format(s=int(AGY_SHIM_WHICH_S)) if timed_out
-               else f"`mise which agy` ended with {rc} and named nothing")
+               else f"`mise which agy` ended with {rc}" + ("" if real else " and named nothing"))
         print(f"{PROG}: " + AGY_TEXT_SHIM_NO_MISE.format(shim=_tilde(exe), why=why), file=sys.stderr)
         return exe
     why = _agy_exe_problem(real)
@@ -23459,6 +24957,8 @@ def _agy_own_settings_update(home: str, change, seen: dict | None = None) -> Non
                 if not _agy_own_settings_file_ok(st, tok):
                     raise ConfigError("agy's settings.json there isn't a file a4sx can add to")
                 raw = f.read(AGY_OWN_SETTINGS_MAX + 1)
+                if len(raw) > AGY_OWN_SETTINGS_MAX:
+                    raise ConfigError("agy's settings.json there isn't a file a4sx can add to")
             try:
                 text = raw.decode("utf-8-sig")   # a BOM (Windows PowerShell's default) is not broken JSON
                 cur = json.loads(text) if text.strip() else {}
@@ -27104,6 +28604,8 @@ class _OpenCodeRecap:
                     self._buf_all_len = 0
                     self._buf_after_tool.clear()
                     self._buf_after_tool_len = 0
+                else:
+                    self._cancelled_turn = True
                 return None
             if not turn_ended:
                 return None
@@ -28313,8 +29815,34 @@ def _opencode2_jsonc(text: str):
         else:
             out.append(ch)
         i += 1
+    stripped = "".join(out)
+    clean, j, m, in_s = [], 0, len(stripped), False
+    while j < m:
+        c = stripped[j]
+        if in_s:
+            clean.append(c)
+            if c == "\\" and j + 1 < m:
+                clean.append(stripped[j + 1])
+                j += 2
+                continue
+            if c == '"':
+                in_s = False
+        elif c == '"':
+            in_s = True
+            clean.append(c)
+        elif c == ",":
+            k = j + 1
+            while k < m and stripped[k] in " \t\r\n":
+                k += 1
+            if k < m and stripped[k] in "}]":
+                j += 1
+                continue
+            clean.append(c)
+        else:
+            clean.append(c)
+        j += 1
     try:
-        return json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out)))
+        return json.loads("".join(clean))
     except (ValueError, RecursionError):
         return None
 
@@ -41862,10 +43390,12 @@ def _mesh_inbound_read(cwd: str | None = None) -> tuple[dict, dict, list, list]:
 
 def _mesh_inbound_layers(harness_args, cwd: str | None = None) -> tuple[bool, bool, bool]:
     """#2872 piece 2: (the session starts in Claude Code's bypass class, a person's own user/local
-    `crossSessionInbound: hold`, a repo's or the organization's hold), from the same layers as _mesh_inbound_detail."""
+    `crossSessionInbound: hold`, a repo's or the organization's hold), from the same layers as _mesh_inbound_detail. "refuse"
+    is the stricter word and counts, too: our own layer would outrank it."""
     inbound, layer_mode, user, strict = _mesh_inbound_read(cwd)
-    return (_mesh_starts_bypass(harness_args, layer_mode, user, strict), "hold" in inbound["user"],
-            "hold" in inbound["strict"])
+    asks = {"hold", "refuse"}
+    return (_mesh_starts_bypass(harness_args, layer_mode, user, strict), bool(asks & inbound["user"]),
+            bool(asks & inbound["strict"]))
 
 
 def _cc_option_tokens(harness_args) -> list:
@@ -46706,6 +48236,16 @@ def _pf_win_breakaway_ok(argv) -> bool:
     return stem in kinds or any(f"{k}-cell-run" in (str(x).lower() for x in argv[1:4]) for k in kinds)
 
 
+_PF_WIN_DEFAULT_ENV_KEY = "NoDefaultCurrentDirectoryInExePath"
+
+
+def _pf_win_default_env(env: dict | None) -> dict:
+    base = dict(os.environ if env is None else env)
+    if not any(k.lower() == _PF_WIN_DEFAULT_ENV_KEY.lower() for k in base):
+        base[_PF_WIN_DEFAULT_ENV_KEY] = "1"
+    return base
+
+
 class _PfTree:
     """A child and everything it starts, stopped as one (opencode2-windows-design §5 "PfTree"; its users: the
     harnesses a4sx starts here, later the OpenCode runner and the Codex Windows adapter). A thin class over the
@@ -46756,6 +48296,7 @@ class _PfTree:
         import threading
         if not pf_win():
             return cls(subprocess.Popen(argv, **kw))
+        kw["env"] = _pf_win_default_env(kw.get("env"))
         plain = dict(kw)
         kw["creationflags"] = kw.get("creationflags", 0) | PF_WIN_CREATE_SUSPENDED
         # no interrupt while it is suspended; a handler installed outside Python (getsignal None) can't be put back,
@@ -49478,7 +51019,7 @@ def _bin_unused(paths: list, names: tuple = ()) -> list:
 # `python3 tools/stamp_ipc_proxy_sha.py`. The sibling sits next to this file's realpath (or, when that dir
 # is not writable, in the user cache as ipc_proxy-<sha>.py) and is fetched on first use, so a CLI that was
 # updated by an older `update` (which replaced amdx.py only) still works.
-IPC_PROXY_SHA = "f02a0de3925a622a570e9919fc9be62714edd7137aa01c0e6d298b468f7e1842"
+IPC_PROXY_SHA = "a85ff9b0f80cf8d48d4fde62922e4cf24328de238b64b18af11001e5378c7c52"
 IPC_PROXY_FILE = "ipc_proxy.py"
 IPC_PROXY_PATH = f"/cli/{IPC_PROXY_FILE}"
 #: The pin line. `update` reads the NEW build's pin with it, and tools/stamp_ipc_proxy_sha.py writes it.
@@ -56961,8 +58502,18 @@ def mesh_verify_peer(member_token, *, peer_spki_der: bytes, own_mesh_id: str, jw
     if expected_spki_s256 is not None and not _mv_hmac.compare_digest(s256, str(expected_spki_s256)):
         raise MeshVerifyError("pin_mismatch")
     kids = set()
+    if lists is not None and not isinstance(lists, dict):
+        raise MeshVerifyError("revocation_stale")
     for lc in (lists or {}).values():
-        kids.update(k for k in lc.get("kids_revoked", []) if isinstance(k, str))
+        if not isinstance(lc, dict):
+            raise MeshVerifyError("revocation_stale")
+        kr = lc.get("kids_revoked", [])
+        if not isinstance(kr, (list, tuple, set)):
+            raise MeshVerifyError("revocation_stale")
+        for k in kr:
+            if not isinstance(k, str):
+                raise MeshVerifyError("revocation_stale")
+            kids.add(k)
     c = mesh_verify_jws(member_token, MESH_MEMBER_TYP, jwks, issuer, now=now, revoked_kids=kids)   # steps 2-4
     aud, sub, mbr = c.get("aud"), c.get("sub"), c.get("mbr")
     if not all(isinstance(v, str) and v for v in (aud, sub, mbr)):
@@ -71093,7 +72644,8 @@ def _mesh_claim_start(base: str, name: str | None, join: str | None = None, mesh
 
     def bad_field(st, r) -> str | None:
         if st == 400 and _server_error(r)[0] == "bad_field" and isinstance(r, dict) and isinstance(r.get("error"), dict):
-            f = (r["error"].get("details") or {}).get("field")
+            det = r["error"].get("details")
+            f = det.get("field") if isinstance(det, dict) else None
             return f if isinstance(f, str) else None
         return None
     st, r = _http("POST", base, MESH_CLAIM_START, body={**body, **machine, **hint, **target_part, **qr_part}, timeout=30)
@@ -71113,8 +72665,7 @@ def _mesh_claim_start(base: str, name: str | None, join: str | None = None, mesh
             break
         st, r = _http("POST", base, MESH_CLAIM_START, body={**body, **machine, **hint, **target_part, **qr_part},
                       timeout=30)
-    if join and st == 400 and _server_error(r)[0] == "bad_field" and isinstance(r, dict) \
-            and isinstance(r.get("error"), dict) and (r["error"].get("details") or {}).get("field") == "join":
+    if join and bad_field(st, r) == "join":
         return {"join_unsupported": True}
     if join and st in (400, 403, 404, 409, 410, 429) and _server_error(r)[0] in JOIN_TEXT_ERRORS:
         code, msg = _server_error(r)
@@ -75030,13 +76581,20 @@ def _cell_relay_pins(iid) -> list:
     return list(v) if isinstance(v, list) else []
 
 
+def _cell_relay_pin_limit() -> tuple:
+    """(pins allowed, whether the account's link cap was read, raw link limit or None)."""
+    u = _mesh_usage_fetch()
+    links = (u or {}).get("links") if isinstance(u, dict) else None
+    lim = links.get("limit") if isinstance(links, dict) else None
+    if isinstance(lim, int) and not isinstance(lim, bool) and lim > 0:
+        return max(1, lim // 2), True, lim
+    return CELL_RELAY_PINS_DEFAULT_MAX, False, None
+
+
 def _cell_relay_pin_cap() -> tuple:
     """(pins allowed, whether the account's link cap was read): half the cap from `mesh usage`, else 8."""
-    u = _mesh_usage_fetch()
-    lim = ((u or {}).get("links") or {}).get("limit")
-    if isinstance(lim, int) and not isinstance(lim, bool) and lim > 0:
-        return max(1, lim // 2), True
-    return CELL_RELAY_PINS_DEFAULT_MAX, False
+    cap, known, _lim = _cell_relay_pin_limit()
+    return cap, known
 
 
 def cmd_mesh_cell_pin(a, add: bool = True) -> int:
@@ -75048,33 +76606,57 @@ def cmd_mesh_cell_pin(a, add: bool = True) -> int:
     iid = c["instance_id"]
     have = _cell_relay_pins(iid)
     shown = lambda ps: ", ".join(f"«{p}»" for p in ps) or "none"   # noqa: E731
+    cap, known, lim = CELL_RELAY_PINS_DEFAULT_MAX, False, None
     if add:
         if peer in have:
             print(MESH_TEXT_PIN_ADDED.format(cell=c["name"], peer=peer, pins=shown(have)))
             return 0
         if peer == c["name"]:
             sys.exit(f"{PROG}: «{peer}» is this cell itself; pin another cell of its mesh. Nothing changed.")
-        cap, known = _cell_relay_pin_cap()
-        if len(have) >= cap:
-            sys.exit(f"{PROG}: " + (MESH_TEXT_PIN_FULL if known else MESH_TEXT_PIN_FULL_UNKNOWN).format(
-                cell=c["name"], n=len(have), cap=cap * 2, peer=peer, prog=PROG))
-        new = have + [peer]
-    else:
-        if peer not in have:
-            print(MESH_TEXT_PIN_NOT.format(cell=c["name"], peer=peer, pins=shown(have)))
-            return 0
-        new = [p for p in have if p != peer]
+        cap, known, lim = _cell_relay_pin_limit()
+    elif peer not in have:
+        print(MESH_TEXT_PIN_NOT.format(cell=c["name"], peer=peer, pins=shown(have)))
+        return 0
+    outcome: list = []
 
     def put(lst):
         pins = lst.setdefault("relay_pins", {})
         if not isinstance(pins, dict):
             lst["relay_pins"] = pins = {}
-        if new:
-            pins[iid] = new
+        cur = list(pins.get(iid)) if isinstance(pins.get(iid), list) else []
+        if add:
+            if peer in cur:
+                outcome.append(("already", cur))
+                return
+            if len(cur) >= cap:
+                outcome.append(("full", cur))
+                return
+            nxt = cur + [peer]
+            pins[iid] = nxt
+            outcome.append(("added", nxt))
         else:
-            pins.pop(iid, None)
+            if peer not in cur:
+                outcome.append(("missing", cur))
+                return
+            nxt = [p for p in cur if p != peer]
+            if nxt:
+                pins[iid] = nxt
+            else:
+                pins.pop(iid, None)
+            outcome.append(("removed", nxt))
     _mesh_cells_list_set(put)
-    print((MESH_TEXT_PIN_ADDED if add else MESH_TEXT_PIN_REMOVED).format(cell=c["name"], peer=peer, pins=shown(new)))
+    kind, final = outcome[0]
+    if kind == "full":
+        if known and lim == 1:
+            sys.exit(f"{PROG}: «{c['name']}» already pins {len(final)} peer, the 1 relay link your plan "
+                     f"allows, so «{peer}» wasn't pinned. Unpin one first (`{PROG} mesh cell unpin "
+                     f"{c['name']} <peer>`); nothing changed.")
+        sys.exit(f"{PROG}: " + (MESH_TEXT_PIN_FULL if known else MESH_TEXT_PIN_FULL_UNKNOWN).format(
+            cell=c["name"], n=len(final), cap=(lim if known else cap * 2), peer=peer, prog=PROG))
+    if kind == "missing":
+        print(MESH_TEXT_PIN_NOT.format(cell=c["name"], peer=peer, pins=shown(final)))
+        return 0
+    print((MESH_TEXT_PIN_ADDED if add else MESH_TEXT_PIN_REMOVED).format(cell=c["name"], peer=peer, pins=shown(final)))
     return 0
 
 
@@ -76300,24 +77882,26 @@ def _mesh_usage_lines(u: dict, names: dict | None = None) -> list:
     names = names or {}
     num = lambda v: v if isinstance(v, int) and not isinstance(v, bool) else 0   # noqa: E731
     cap = lambda v: str(v) if isinstance(v, int) and not isinstance(v, bool) else MESH_TEXT_USAGE_UNKNOWN  # noqa: E731
-    lk, by = u.get("links") or {}, u.get("bytes_today") or {}
+    as_dict = lambda v: v if isinstance(v, dict) else {}   # noqa: E731
+    is_int = lambda v: isinstance(v, int) and not isinstance(v, bool)   # noqa: E731
+    lk, by, meshes = as_dict(u.get("links")), as_dict(u.get("bytes_today")), as_dict(u.get("meshes"))
     plan = u.get("plan") if u.get("plan") in ("free", "paid", "unknown", "personal", "team", "business",
                                               "enterprise", "swarm") else "unknown"
     blim = by.get("limit")
     out = [MESH_TEXT_USAGE_LINKS.format(open=num(lk.get("open")), limit=cap(lk.get("limit")), plan=plan),
            MESH_TEXT_USAGE_BYTES.format(used=_mesh_bytes_shown(by.get("used")),
-                                        limit=_mesh_bytes_shown(blim) if isinstance(blim, int) else MESH_TEXT_USAGE_UNKNOWN,
+                                        limit=_mesh_bytes_shown(blim) if is_int(blim) else MESH_TEXT_USAGE_UNKNOWN,
                                         resets=_mesh_clean(u.get("day_resets_at") or "at midnight UTC", 32))]
-    for mid, m in sorted((u.get("meshes") or {}).items()):
+    for mid, m in sorted(meshes.items()):
         if isinstance(m, dict) and MESH_ID_RE.fullmatch(str(mid)):
-            ml = m.get("links") or {}
+            ml = as_dict(m.get("links"))
             shown = m.get("name") if isinstance(m.get("name"), str) and m.get("name") else names.get(mid)
             out.append(MESH_TEXT_USAGE_MESH.format(mesh=_mesh_clean(shown or mid, 64), open=num(ml.get("open")),
                                                    limit=cap(ml.get("limit"))))
     mp = u.get("mesh_plan") if isinstance(u.get("mesh_plan"), dict) else None
     has_split_cells = isinstance((mp or {}).get("cells"), dict) and isinstance((mp or {}).get("cells_outside"), dict)
     if not has_split_cells:
-        out.append(MESH_TEXT_USAGE_CELLS.format(n=num((u.get("cells") or {}).get("live"))))
+        out.append(MESH_TEXT_USAGE_CELLS.format(n=num(as_dict(u.get("cells")).get("live"))))
     if mp is not None:   # #2355
         pname = _mesh_clean(mp.get("plan_name") or mp.get("plan") or "?", 32)
         out.append(MESH_TEXT_USAGE_PLAN.format(plan=pname))
@@ -76332,9 +77916,9 @@ def _mesh_usage_lines(u: dict, names: dict | None = None) -> list:
                     return (MESH_TEXT_USAGE_PLAN_COUNT.format(used=num(c.get("used")), max=cap(cmx))
                             if cmx is not None else MESH_TEXT_USAGE_PLAN_COUNT_NO_LIMIT.format(used=num(c.get("used"))))
                 line = MESH_TEXT_USAGE_PLAN_CELLS_BOTH.format(in_meshes=_fmt_count(one), elsewhere=_fmt_count(outside))
-                if one.get("over"):
+                if one.get("over") and is_int(one.get("max")):
                     line += MESH_TEXT_USAGE_PLAN_OVER.format(plan=pname, max=num(one.get("max")))
-                elif outside.get("over"):
+                elif outside.get("over") and is_int(outside.get("max")):
                     line += MESH_TEXT_USAGE_PLAN_OVER.format(plan=pname, max=num(outside.get("max")))
                 elif one.get("full") or outside.get("full"):
                     line += MESH_TEXT_USAGE_PLAN_FULL.format(plan=pname)
@@ -76343,16 +77927,16 @@ def _mesh_usage_lines(u: dict, names: dict | None = None) -> list:
             mx = one.get("max")
             line = (t.format(used=num(one.get("used")), max=cap(mx)) if mx is not None
                     else MESH_TEXT_USAGE_PLAN_LINE_NO_LIMIT[k].format(used=num(one.get("used"))))
-            if one.get("over"):
+            if one.get("over") and is_int(mx):
                 line += MESH_TEXT_USAGE_PLAN_OVER.format(plan=pname, max=num(mx))
             elif one.get("full") and k == "admins_per_mesh" and mx == 1 and num(one.get("used")) == 1:
                 line += MESH_TEXT_USAGE_PLAN_OWNER_ADMIN.format(plan=pname)   # the owner counts as the one admin
             elif one.get("full"):
                 line += MESH_TEXT_USAGE_PLAN_FULL.format(plan=pname)
             out.append(line)
-    mnames = {mid: m.get("name") for mid, m in (u.get("meshes") or {}).items()
+    mnames = {mid: m.get("name") for mid, m in meshes.items()
               if isinstance(m, dict) and isinstance(m.get("name"), str) and m.get("name")}
-    for w in u.get("warnings") or []:
+    for w in (u.get("warnings") if isinstance(u.get("warnings"), list) else []):
         t = MESH_TEXT_USAGE_WARN.get(w.get("code")) if isinstance(w, dict) else None
         if t:
             bytes_ = w.get("code") == "relay_bytes_high"
@@ -76524,8 +78108,9 @@ def _mesh_me_lines(o: dict) -> list[str]:
             k = "cell_wake_failed"
         tpl = MESH_TEXT_ME_ACTIVITY.get(k, MESH_TEXT_ME_ACTIVITY_OTHER)
         cn = cell_names.get(_mesh_me_str(x.get("instance_id")))
-        t = (tpl.replace("{mesh}", mesh_of(x.get("mesh_id"), x.get("mesh_name")))
-             .replace("{cell}", f"«{_mesh_claim_show(cn)}»" if cn else "a cell"))
+        reps = {"{mesh}": mesh_of(x.get("mesh_id"), x.get("mesh_name")),
+                "{cell}": f"«{_mesh_claim_show(cn)}»" if cn else "a cell"}
+        t = re.sub(r"\{mesh\}|\{cell\}", lambda m: reps[m.group(0)], tpl)
         return t[:1].upper() + t[1:]
     lines = [f"{_mesh_me_when(x.get('at'))}  {phrase(x)}"
              + (f" (by {MESH_TEXT_ME_ACTOR[x['actor']]})" if x.get("actor") in MESH_TEXT_ME_ACTOR else "")
@@ -76536,8 +78121,9 @@ def _mesh_me_lines(o: dict) -> list[str]:
     for w in (o.get("warnings") if isinstance(o.get("warnings"), list) else []):   # unknown codes: not shown
         tpl = MESH_TEXT_ME_WARNING.get(_mesh_me_str(w.get("code"))) if isinstance(w, dict) else None
         if tpl:
-            line = (tpl.replace("{mesh}", mesh_of(w.get("mesh_id")))
-                    .replace("{what}", MESH_TEXT_ME_PLAN_LIMIT.get(_mesh_me_str(w.get("limit_of")), "")))
+            reps = {"{mesh}": mesh_of(w.get("mesh_id")),
+                    "{what}": MESH_TEXT_ME_PLAN_LIMIT.get(_mesh_me_str(w.get("limit_of")), "")}
+            line = re.sub(r"\{mesh\}|\{what\}", lambda m: reps[m.group(0)], tpl)
             out.append(line + (f" {MESH_TEXT_ME_AT_LIMIT}" if w.get("at_limit") is True
                                and str(w.get("code")).startswith("relay_") else ""))
     return out
@@ -78056,11 +79642,19 @@ def _mesh_cell_stop_attached(c: dict, t: dict) -> int:
                 pass
         sys.exit(f"{PROG}: " + MESH_TEXT_STOP_FAILED.format(name=c["name"], pid=pid, err=err))
     end = time.time() + MESH_CELL_STOP_WAIT_S
+    stopped = False
     while time.time() < end:
         now = _proc_facts(pid)
         if now is None or str(now["start"]) != str(t["proxy_start"]):
+            stopped = True
             break
         time.sleep(0.2)
+    if not stopped:
+        now = _proc_facts(pid)
+        if now is not None and str(now["start"]) == str(t["proxy_start"]):
+            print(f"{PROG}: «{c['name']}» was asked to stop, but its ipc-proxy (pid {pid}) is still running after "
+                  f"{MESH_CELL_STOP_WAIT_S} s. Run `{PROG} mesh cell stop {c['name']}` again.", file=sys.stderr)
+            return 1
     print(_mesh_cell_stop_attached_text(c["name"], t))
     return 0
 
@@ -78089,19 +79683,26 @@ def _mesh_cell_stop_attached_all(c: dict, targets: list[dict]) -> int:
         signaled_any = True
     if not signaled_any and first_err is not None:
         sys.exit(first_err)
-    end = time.time() + MESH_CELL_STOP_WAIT_S
-    while time.time() < end:
-        any_alive = False
+    def _alive_pids():
+        alive = []
         for t in targets:
             now = _proc_facts(t["proxy_pid"])
             if now is not None and str(now["start"]) == str(t["proxy_start"]):
-                any_alive = True
-                break
-        if not any_alive:
+                alive.append(str(t["proxy_pid"]))
+        return alive
+
+    end = time.time() + MESH_CELL_STOP_WAIT_S
+    while time.time() < end:
+        if not _alive_pids():
             break
         time.sleep(0.2)
     if first_err is not None:
         sys.exit(first_err)
+    still = _alive_pids()
+    if still:
+        print(f"{PROG}: «{c['name']}» was asked to stop, but its ipc-proxy (pid {', '.join(still)}) is still running "
+              f"after {MESH_CELL_STOP_WAIT_S} s. Run `{PROG} mesh cell stop {c['name']}` again.", file=sys.stderr)
+        return 1
     print(_mesh_cell_stop_attached_text(c["name"], targets[0]))
     return 0
 
@@ -79916,6 +81517,7 @@ def _mesh_uid_session(sel: dict, name: str):
     info = sel["uid"]
     ours, theirs = _so.socketpair(_so.AF_UNIX, _so.SOCK_STREAM)
     child = None
+    sup = None
     try:
         if info.get("supervisor") == "systemd":
             sup = _so.socket(_so.AF_UNIX, _so.SOCK_STREAM)
@@ -79924,10 +81526,10 @@ def _mesh_uid_session(sel: dict, name: str):
             cred = sup.getsockopt(_so.SOL_SOCKET, _so.SO_PEERCRED, struct.calcsize("3i"))
             _pid, uid, _gid = struct.unpack("3i", cred)
             if uid != info["uid"]:
-                sup.close()
                 raise ConfigError(f"the supervisor socket is served by uid {uid}, not by the proxy user")
             _so.send_fds(sup, [MESH_PROTO.encode() + b"\n"], [theirs.fileno()])
             sup.close()
+            sup = None
         else:
             problems: list = []
             if not _mesh_sudo_ok(problems):
@@ -79937,6 +81539,7 @@ def _mesh_uid_session(sel: dict, name: str):
                                      stdout=theirs.fileno(), stderr=subprocess.DEVNULL, close_fds=True,
                                      env=_helper_env())
         theirs.close()
+        theirs = None
         ours.settimeout(30)
         # `client_version` (v0.3 §17.7): the proxy user's side passes it on as --mesh-client-version (additive;
         # a supervisor that doesn't know the field ignores it)
@@ -79962,11 +81565,27 @@ def _mesh_uid_session(sel: dict, name: str):
                 raise ConfigError("the proxy that answered is not running as the proxy user")
         ours.settimeout(None)
         return ours, child
-    except OSError as e:
+    except BaseException as e:
+        if sup is not None:
+            sup.close()
+        if theirs is not None:
+            theirs.close()
         ours.close()
-        raise ConfigError(f"could not reach the proxy user's supervisor ({e.strerror or e})") from None
-    except ConfigError:
-        ours.close()
+        if child is not None:
+            try:
+                if child.poll() is None:
+                    child.terminate()
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    child.kill()
+                    child.wait(timeout=2)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            except OSError:
+                pass
+        if isinstance(e, OSError):
+            raise ConfigError(f"could not reach the proxy user's supervisor ({e.strerror or e})") from None
         raise
 
 
@@ -89241,6 +90860,15 @@ def _agent_host_private_write(name: str, data: dict) -> None:
         os.mkdir(d, 0o700)
     except FileExistsError:
         pass
+    _st_root = os.path.join(_state_home(), "a4sx")
+    _nw_cfg, _old_cfg = _cfg_dirs()
+    _close_folder_and_notify(
+        d,
+        _st_root,
+        err_stream=sys.stderr,
+        root_dir=_st_root,
+        fallback_note_dirs=[_nw_cfg, _old_cfg],
+    )
     dfd = os.open(d, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
                   | getattr(os, "O_CLOEXEC", 0))
     tmp = None
@@ -100514,8 +102142,7 @@ def main() -> int:
         _set_cfg_dir(_pick_cfg_dir(NEW_CFG_DIR, OLD_CFG_DIR))   # cmd_uninstall rewrites a legacy base once it isn't a dry run
     else:
         _set_cfg_dir(_migrate_config())
-        for d in _cfg_dirs():   # the old one too: it keeps its copy of everything
-            _cfg_dir_private(d)
+        _ensure_standard_folder_perms()
         _rewrite_legacy_base()
         _rename_notice()
         _own_rights_start()

@@ -41,10 +41,12 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("XDG_STATE_HOME", str(h / "state"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(h / ".claude"))
-    managed = tmp_path / "managed" / "managed-settings.json"
-    monkeypatch.setattr(amdx, "_mesh_managed_settings_paths", lambda: [str(managed)])
+    managed_dir = tmp_path / "managed"
+    managed = managed_dir / "managed-settings.json"
+    monkeypatch.setattr(amdx, "_mesh_managed_settings_dirs", lambda: [str(managed_dir)])
     monkeypatch.chdir(proj)
-    return types.SimpleNamespace(home=h, proj=proj, managed=managed, user=h / ".claude" / "settings.json")
+    return types.SimpleNamespace(home=h, proj=proj, managed=managed, managed_dir=managed_dir,
+                                 user=h / ".claude" / "settings.json")
 
 
 def _a(flag=None, held=None):
@@ -141,6 +143,40 @@ def test_h5_a_repos_or_the_organizations_hold_stays(home, tmp_path):
         assert amdx._ipc_launch_hint_detail(BYPASS, None, False) == ("hold", "strict")
         assert amdx._ipc_launch_mode(BYPASS, None, False) == {"permission_bypass": True, "auto_allow_ipc": False}
         path.unlink()
+
+
+def _layer_path(home, layer):
+    return {
+        "user": home.user,
+        "local": home.proj / ".claude" / "settings.local.json",
+        "repo": home.proj / ".claude" / "settings.json",
+        "org": home.managed,
+        "org_part": home.managed_dir / "managed-settings.d" / "10.json",
+    }[layer]
+
+
+@pytest.mark.parametrize("word,takes", [("accept", True), ("hold", False), ("refuse", False)])
+@pytest.mark.parametrize("layer", ["user", "local", "repo", "org", "org_part"])
+def test_the_default_yields_to_refuse_as_to_hold(home, layer, word, takes):
+    """"refuse" is stricter than "hold"; the default's accept would outrank it"""
+    path = _layer_path(home, layer)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"crossSessionInbound": word}))
+    assert amdx._ipc_auto_allow_default(None, "claude-code", BYPASS, False, False, True, str(home.proj)) is takes
+
+
+@pytest.mark.parametrize("name,raw", [
+    ("damaged", '{"crossSessionInbound": "acc'),
+    ("empty", ""),
+    ("unknown_int", json.dumps({"crossSessionInbound": 1})),
+    ("unknown_word", json.dumps({"crossSessionInbound": "maybe"})),
+])
+@pytest.mark.parametrize("layer", ["user", "local", "repo", "org", "org_part"])
+def test_damaged_empty_and_unknown_count_as_a_hold(home, layer, name, raw):
+    path = _layer_path(home, layer)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(raw)
+    assert amdx._ipc_auto_allow_default(None, "claude-code", BYPASS, False, False, True, str(home.proj)) is False
 
 
 def test_only_the_bypass_class_start_counts(home, monkeypatch):
@@ -430,7 +466,7 @@ def test_a_headless_bypass_start_follows_h7_end_to_end(home, tmp_path, monkeypat
 
 
 def test_the_version_is_bumped():
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 # ---- 8. bypass detection (review of #2891 F2) ------------------------------------------------------------------------

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -250,8 +251,11 @@ func stdioStartProc(exe string, args []string, cwd string, env []string, stderr 
 	}
 	_ = windows.CloseHandle(pi.Thread)
 
+	var stderrDone chan struct{}
 	if stderrR != nil {
+		stderrDone = make(chan struct{})
 		go func() {
+			defer close(stderrDone)
 			_, _ = io.Copy(stderr, stderrR)
 			if c, ok := stderr.(io.Closer); ok {
 				_ = c.Close()
@@ -265,6 +269,16 @@ func stdioStartProc(exe string, args []string, cwd string, env []string, stderr 
 	waitFn := func() {
 		defer windows.CloseHandle(waitHandle)
 		_, _ = windows.WaitForSingleObject(waitHandle, windows.INFINITE)
+		if stderrDone != nil {
+			timer := time.NewTimer(1 * time.Second)
+			select {
+			case <-stderrDone:
+				timer.Stop()
+			case <-timer.C:
+				_ = stderrR.Close()
+				<-stderrDone
+			}
+		}
 	}
 	return int(pi.ProcessId), &stdioWinProc{job: job, proc: termHandle}, stdinW, stdoutR, waitFn, nil
 }

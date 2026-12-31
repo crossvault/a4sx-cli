@@ -470,7 +470,7 @@ func TestT13_5_InternalBackupRejectsSymlinksHardlinksAndTraversal(t *testing.T) 
 		}
 	}
 
-	// 5. backup.Restore rejects a link where the file goes
+	// 5. backup.Restore rejects symlinked subdirectory inside destDir
 	snap := backup.Snapshot{
 		Schema:  backup.SchemaVersion,
 		ID:      "snap-1",
@@ -490,7 +490,7 @@ func TestT13_5_InternalBackupRejectsSymlinksHardlinksAndTraversal(t *testing.T) 
 	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(outer, "chat.jsonl"), filepath.Join(destDir, "restored-1-chat.jsonl")); err != nil {
+	if err := os.Symlink(outer, filepath.Join(destDir, "sub")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := backup.Restore(backup.RestoreOptions{
@@ -499,9 +499,9 @@ func TestT13_5_InternalBackupRejectsSymlinksHardlinksAndTraversal(t *testing.T) 
 		DestDir:  destDir,
 		Yes:      true,
 	}); err == nil {
-		t.Fatal("expected backup.Restore to reject a link where the file goes")
+		t.Fatal("expected backup.Restore to reject symlinked subdir inside destDir")
 	}
 	if _, err := os.Stat(filepath.Join(outer, "chat.jsonl")); err == nil {
-		t.Fatal("backup.Restore wrote through the link into the outer directory!")
+		t.Fatal("backup.Restore wrote through symlinked subdir into outer directory!")
 	}
 }

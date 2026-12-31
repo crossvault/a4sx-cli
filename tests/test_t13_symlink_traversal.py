@@ -56,7 +56,7 @@ def test_session_backup_rejects_symlinks_parents_hardlinks_and_traversal(tmp_pat
         with pytest.raises(sb.BackupError):
             sb.validate_rel_path(bad)
 
-    # 5. Restore rejects a link where the file goes
+    # 5. Restore rejects symlinked subdir under dest_dir
     snap_path = work / f"snap-1{sb.FILE_SUFFIX}"
     snap_path.write_text(
         json.dumps(
@@ -73,7 +73,7 @@ def test_session_backup_rejects_symlinks_parents_hardlinks_and_traversal(tmp_pat
     )
     dest = work / "dest"
     dest.mkdir()
-    os.symlink(outer / "chat.txt", dest / "restored-1-chat.txt")
+    os.symlink(outer, dest / "sub")
     with pytest.raises(sb.BackupError):
         sb.restore_backup(
             store_root=store,

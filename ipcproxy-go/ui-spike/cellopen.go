@@ -2,10 +2,11 @@ package main
 
 import (
 	"errors"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
-
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/launch"
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/ui-spike/status"
 )
@@ -28,11 +29,30 @@ type cellOpener interface {
 
 // openCells is nil while the switch is off.
 type openCells struct {
-	sys  cellOpener
-	now  func() time.Time
-	mu   sync.Mutex // one click at a time
-	at   map[string]time.Time
-	atMu sync.Mutex
+	sys      cellOpener
+	now      func() time.Time
+	goos     func() string
+	prefsDir func() string
+	mu       sync.Mutex // one click at a time
+	at       map[string]time.Time
+	atMu     sync.Mutex
+}
+
+func (o *openCells) currentGOOS() string {
+	if o != nil && o.goos != nil {
+		return o.goos()
+	}
+	return runtime.GOOS
+}
+
+func (o *openCells) currentPrefsDir(override string) string {
+	if o != nil && o.prefsDir != nil {
+		return o.prefsDir()
+	}
+	if dir := strings.TrimSpace(override); dir != "" {
+		return dir
+	}
+	return status.A4SX()
 }
 
 func newOpenCells(sys cellOpener) *openCells {
@@ -77,8 +97,18 @@ func (o *openCells) opened(id string) {
 	o.at[id] = o.now()
 }
 
+func (o *openCells) clearOpened(id string) {
+	o.atMu.Lock()
+	defer o.atMu.Unlock()
+	delete(o.at, id)
+}
+
 // open makes the one start that the person asked for.
 func (o *openCells) open(b CellBack) error {
+	return o.openWithPrefs(b, "")
+}
+
+func (o *openCells) openWithPrefs(b CellBack, prefsDir string) error {
 	o.opened(b.Cell) // also when it fails: a second click at once would do the same
 	if b.Kind == backProgram {
 		return o.sys.OpenProgram(b.App)
@@ -88,7 +118,15 @@ func (o *openCells) open(b CellBack) error {
 		return errAgainGone
 	}
 	c := cs[0]
-	return o.sys.OpenInTerminal(c.Folder, launch.OpenByClickArgs(c.Name, c.MeshID, c.localLogin()))
+	args := launch.OpenByClickArgs(c.Name, c.MeshID, c.localLogin())
+	if isMacMeshCell(o.currentGOOS(), c.MeshID) {
+		if !hasMacReducedIsolationConsentInDir(o.currentPrefsDir(prefsDir), c.MeshID, c.Name) {
+			o.clearOpened(b.Cell)
+			return errMacReducedIsolationRequired
+		}
+		args = insertFlagBeforeSeparator(args, macReducedIsolationFlag)
+	}
+	return o.sys.OpenInTerminal(c.Folder, args)
 }
 
 // localLogin: the last start used the person's own sign-in.
@@ -115,11 +153,24 @@ func (u *UI) OpenCell(id string) status.ActionResult {
 		return res
 	}
 	res.Cell = rows[i].Name
-	switch err := u.clicks.open(rows[i]); {
+	switch err := u.clicks.openWithPrefs(rows[i], u.statePrefsDir()); {
 	case errors.Is(err, errAgainOlder):
 		res.Status = openCellOlder
 	case err != nil:
 		res.Status, res.Error = openCellNot, status.SanitizeOutputWithLimit(err.Error(), 256)
+		if errors.Is(err, errMacReducedIsolationRequired) {
+			meshID := strings.TrimSpace(rows[i].MeshID)
+			if meshID == "" {
+				meshID = strings.TrimSpace(rows[i].home)
+			}
+			if meshID != "" {
+				res.Data = map[string]any{
+					"mesh_id":               meshID,
+					"mac_consent_mesh_id":   meshID,
+					"mac_consent_cell_name": rows[i].Name,
+				}
+			}
+		}
 	default:
 		res.OK, res.Status = true, status.ActionStatusOK
 	}

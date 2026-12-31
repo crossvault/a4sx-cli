@@ -261,6 +261,34 @@ func closeOwnSocket() {
 	ownSock = ""
 }
 
+// hasDeadPeer reports whether sessions still holds a leftover mirror record for target whose process is dead.
+func (c *launchCell) hasDeadPeer(target string) bool {
+	sdir := filepath.Join(c.overlay, "sessions")
+	ents, err := os.ReadDir(sdir)
+	if err != nil {
+		return false
+	}
+	for _, e := range ents {
+		if !recordNameRe.MatchString(e.Name()) {
+			continue
+		}
+		r := readAttachJSON(filepath.Join(sdir, e.Name()))
+		pid, ok := pyjson.Int(r["pid"])
+		peer := strField(r, "name")
+		if ok && pid > 0 && pid < 1<<22 && peer == target && strField(r, "cwd") == ccproto.MirrorCwd+"/"+peer {
+			return true
+		}
+	}
+	return false
+}
+
+// sendToMirrorFn is sendToMirror; replaceable in tests.
+var (
+	sendToMirrorFn  = sendToMirror
+	pipeRetryDelays = ccpipe.PipeOpenRetryDelays
+	pipeRetrySleep  = time.Sleep
+)
+
 // send is _grok_mesh_send: one message to a peer's mirror, as Claude Code sends it.
 func (c *launchCell) send(to, text string) (string, bool) {
 	own, err := c.ownSocket()
@@ -269,17 +297,55 @@ func (c *launchCell) send(to, text string) (string, bool) {
 	}
 	p, ok := c.peers()[to]
 	if !ok {
+		if c.hasDeadPeer(to) {
+			return fmtText(TextGrokUnreachable, "to", meshClean(to, 64)), true
+		}
 		return fmtText(TextGrokNoPeer, "to", meshClean(to, 64)), true
 	}
 	fr, err := ccproto.NativeFrame(own, c.name, "prompting", text, "")
 	if err != nil {
 		return fmtText(TextGrokFailed, "why", pyErrClass(err)), true
 	}
-	if err := sendToMirror(filepath.Join(c.overlay, "sessions"), p, []byte(pyjson.Dumps(fr)+"\n")); err != nil {
+	sessions := filepath.Join(c.overlay, "sessions")
+	line := []byte(pyjson.Dumps(fr) + "\n")
+	if err := sendToMirrorFn(sessions, p, line); err != nil {
 		var sock *ccproto.InboxHanded
 		var pipe *ccpipe.Handed
 		if errors.As(err, &sock) || errors.As(err, &pipe) { // the frame had started going out
 			return fmtText(TextGrokMaybe, "why", pyErrClass(errors.Unwrap(err))), true
+		}
+		if ccpipe.IsTransientOpenErr(err) {
+			lastSock := p.sock
+			immediateUsed := false
+			for _, delay := range pipeRetryDelays {
+				p2, ok2 := c.peers()[to]
+				if !ok2 || p2.sock == "" || p2.sock == lastSock || immediateUsed {
+					pipeRetrySleep(delay)
+					p2, ok2 = c.peers()[to]
+				} else {
+					immediateUsed = true
+				}
+				if !ok2 || p2.sock == "" {
+					continue
+				}
+				lastSock = p2.sock
+				err = sendToMirrorFn(sessions, p2, line)
+				if err == nil {
+					return fmtText(TextGrokSent, "to", meshClean(to, 64)), false
+				}
+				if errors.As(err, &sock) || errors.As(err, &pipe) {
+					return fmtText(TextGrokMaybe, "why", pyErrClass(errors.Unwrap(err))), true
+				}
+				if !ccpipe.IsTransientOpenErr(err) {
+					break
+				}
+			}
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return fmtText(TextGrokUnreachable, "to", meshClean(to, 64)), true
+		}
+		if _, alive := c.peers()[to]; !alive {
+			return fmtText(TextGrokUnreachable, "to", meshClean(to, 64)), true
 		}
 		return fmtText(TextGrokFailed, "why", pyErrClass(err)), true
 	}

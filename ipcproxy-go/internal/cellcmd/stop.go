@@ -499,7 +499,7 @@ func stopViaHost(s cli.Streams, c cli.Cell, run cli.Obj) (int, error) {
 	_ = os.Remove(ahPath(ahCellStop))
 	doc := cli.Obj{{K: "v", V: 1}, {K: "pid", V: pidv}, {K: "token_fp", V: fp}, {K: "cell", V: c.InstanceID},
 		{K: "at", V: ahpNow()}}
-	if err := ahWritePrivate(ahCellStop, []byte(cli.DumpsPy(doc, 1)+"\n")); err != nil {
+	if err := ahWritePrivate(ahCellStop, []byte(cli.DumpsPy(doc, 1)+"\n"), s.Err); err != nil {
 		return 0, refuse(cli.Format(cli.MeshTextStopHostWrite, "name", c.Name, "pid", pid,
 			"dir", cli.Tilde(filepath.Dir(ahPath(ahCellStop))), "why", plainOSErr(err, 200)))
 	}

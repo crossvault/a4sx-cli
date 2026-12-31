@@ -2516,6 +2516,7 @@ async function loadSnap() {
       render();
       followCellsOnProgramsPage(s);
       loadCellsBack();
+      loadMacReducedIsolationConsents();
       loadAccounts(false);
       if (cellKeyPageStatus.available) loadCellKeyPageStatus();
     }
@@ -2560,6 +2561,73 @@ async function loadCellsBack() {
     // what was known stays; the app itself looks again before it connects anything
   } finally { cellsBackAsked = false; }
 }
+
+// mac reduced-isolation consent: begin
+const MAC_REDUCED_ISOLATION_TITLE = "Start this cell with reduced isolation?";
+const MAC_REDUCED_ISOLATION_BODY = "a4sx can't sandbox an agent on macOS yet. The agent in this cell runs as you, so it could read this cell's mesh key and your files. a4sx remembers your yes for this cell. You can take it back in the cell's menu.";
+let macReducedIsolationConsents = new Set();
+
+async function loadMacReducedIsolationConsents() {
+  try {
+    const list = await call("ListMacReducedIsolationConsents");
+    const next = new Set(Array.isArray(list) ? list : []);
+    const changed = next.size !== macReducedIsolationConsents.size || [...next].some((k) => !macReducedIsolationConsents.has(k));
+    macReducedIsolationConsents = next;
+    if (changed) render();
+  } catch (_) {}
+}
+
+function hasMacReducedIsolationConsentFor(meshID, cellName) {
+  const m = String(meshID || "").trim();
+  const c = String(cellName || "").trim();
+  if (!m || !c) return false;
+  return macReducedIsolationConsents.has(`${m}/${c}`);
+}
+
+function confirmMacReducedIsolation(meshID, cellName, onAccepted) {
+  openConfirmModal({
+    title: MAC_REDUCED_ISOLATION_TITLE,
+    body: MAC_REDUCED_ISOLATION_BODY,
+    confirmLabel: typeof onAccepted === "function" ? "Start" : "Allow",
+    confirmClass: "btn-primary",
+    onConfirm: async () => {
+      await call("AcceptMacReducedIsolationConsent", meshID, cellName);
+      await loadMacReducedIsolationConsents();
+      await loadCellsBack();
+      if (window.A4SXSidebarMenu && typeof window.A4SXSidebarMenu.refresh === "function") {
+        window.A4SXSidebarMenu.refresh();
+      }
+      if (typeof onAccepted === "function") await onAccepted();
+    },
+  });
+}
+
+async function revokeMacReducedIsolationFor(meshID, cellName) {
+  if (!meshID || !cellName) return;
+  try {
+    await call("RevokeMacReducedIsolationConsent", meshID, cellName);
+    await loadMacReducedIsolationConsents();
+    await loadCellsBack();
+    if (window.A4SXSidebarMenu && typeof window.A4SXSidebarMenu.refresh === "function") {
+      window.A4SXSidebarMenu.refresh();
+    }
+    showToast({ ok: true, status: "ok", summary: `Reduced isolation is no longer allowed for ${cellName}. If the cell is running, it keeps it until you stop it.` }, false);
+  } catch (err) {
+    showToast({ ok: false, status: "error", summary: `Couldn't turn off reduced isolation for ${cellName}.`, error: safeErrorText((err && err.message) || err) }, true);
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.A4SXConfirmMacReducedIsolation = confirmMacReducedIsolation;
+  window.A4SXShowToast = showToast;
+}
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("a4sx-mac-consent-changed", () => {
+    loadMacReducedIsolationConsents();
+    loadCellsBack();
+  });
+}
+// mac reduced-isolation consent: end
 let lastLiveFeedSig = "";
 let lastLivePollMs = 0;
 let liveFetchFailed = false;
@@ -8159,6 +8227,16 @@ async function runCellAction(kind, cell, at) {
     busyCells.delete(cell);
     render();
   }
+  if (kind === "open" && res && res.status === "not_opened" && res.error === "mac_reduced_isolation_required") {
+    const data = (res && res.data && typeof res.data === "object") ? res.data : {};
+    const back = cellBackOf(cell, localCellAt(cell, at && at.meshID, at && at.instanceID));
+    const meshID = String(data.mac_consent_mesh_id || data.mesh_id || (at && at.meshID) || (back && back.mesh_id) || "").trim();
+    const cellName = String(data.mac_consent_cell_name || (res && res.cell) || (back && back.name) || cell || "").trim();
+    if (meshID && cellName) {
+      confirmMacReducedIsolation(meshID, cellName, () => runCellAction("open", cell, { ...(at || {}), meshID }));
+      return;
+    }
+  }
   if (kind === "open" && res && res.status !== "not_now") {
     const said = openCellSaid(res);
     showToast({ ...res, summary: said, error: "" }, false);
@@ -8235,7 +8313,8 @@ function showBulkActionDrawer(res, open = true) {
     listEl.hidden = items.length === 0;
     listEl.replaceChildren(...items.map((item) => {
       const mLabel = item.mesh_id ? meshNameById(item.mesh_id) : "standalone";
-      const detail = item.error || item.summary || "";
+      const rawDetail = item.error || item.summary || "";
+      const detail = rawDetail === "mac_reduced_isolation_required" ? againSaid(rawDetail) : rawDetail;
       const code = item.verify_code ? ` (code ${item.verify_code})` : "";
       return domEl("li", { class: "bulk-result-item" },
         domEl("strong", { text: bulkStatusSymbolText(item, verbPast) }),
@@ -8281,6 +8360,15 @@ async function runBulkAction(action, targets) {
     for (const t of targets) busyCellKeys.delete(t.key);
   }
   const items = Array.isArray(res.items) ? res.items : [];
+  if (!isStop && targets.length === 1 && items.length === 1 && items[0].error === "mac_reduced_isolation_required") {
+    const meshID = String(items[0].mesh_id || targets[0].mesh_id || "").trim();
+    const cellName = String(items[0].name || targets[0].name || "").trim();
+    if (meshID && cellName) {
+      render();
+      confirmMacReducedIsolation(meshID, cellName, () => runBulkAction("bulk-start", targets));
+      return;
+    }
+  }
   for (const item of items) {
     const k = cellKey(item.mesh_id || "", item.name);
     if (item.status === "ok" || item.status === "skipped") selectedCellKeys.delete(k);
@@ -8288,7 +8376,8 @@ async function runBulkAction(action, targets) {
   const openDrawer = !res.ok || !!res.partial || res.needs_user > 0 || !$("#action-drawer").hidden;
   showBulkActionDrawer(res, openDrawer);
   const toastStatus = res.ok ? "ok" : (res.needs_user > 0 ? "approve_in_browser" : (res.partial ? "partial" : "error"));
-  showToast({ ok: !!res.ok, status: toastStatus, summary: res.summary || "" }, true);
+  const singleFailSummary = (!res.ok && targets.length === 1 && items.length === 1 && items[0].summary) ? items[0].summary : "";
+  showToast({ ok: !!res.ok, status: toastStatus, summary: singleFailSummary || res.summary || "", error: singleFailSummary ? items[0].error || "" : "" }, true);
   render();
   loadSnap();
   loadLive();
@@ -9584,6 +9673,8 @@ function formatToastError(res) {
   const combined = [rawErrMsg, rawErr, rawSummary].filter(Boolean).join(" ");
   const cls = typeof classifyErrorReason === "function" ? classifyErrorReason(combined) : { kind: "other", message: "" };
   const isPlain = (s) => typeof isPlainErrorSentence === "function" ? isPlainErrorSentence(s) : true;
+  // The app's own sentence, with the folder's name in it: said as it is, and its code adds nothing.
+  if (rawSummary && (rawErr === "no_folder" || rawErr === "no_program")) return { msg: rawSummary, sub: "", detail: "", kind: "other" };
   const msg = (rawSummary && isPlain(rawSummary)) ? rawSummary
     : (rawErrMsg && isPlain(rawErrMsg)) ? rawErrMsg
     : (cls.message || "Action failed. Please try again.");
@@ -10154,6 +10245,15 @@ function cellMenuItems(name, meshIDOverride, peerRec, instanceID) {
     },
     ...(backupEntries.length ? [null, ...backupEntries] : []),
     null,
+    ...(isLocal && hasMacReducedIsolationConsentFor(meshID, name)
+      ? [
+          {
+            label: "Don't allow reduced isolation",
+            icon: "stop",
+            onClick: () => revokeMacReducedIsolationFor(meshID, name),
+          },
+        ]
+      : []),
     {
       label: "Diagnose cell",
       icon: "alert",
@@ -13767,8 +13867,13 @@ function cellBackText(row, cell) {
     };
   }
   if (!row.command) return { text: `a4sx doesn't know which program ${name} last ran in. Start it the same way as before. If it belongs to a chat, run this in that chat:`, line: `a4sx cell attach --as ${row.name}` };
-  return row.folder ? { text: `To open ${name} again with its last conversation, run this in a terminal, in the folder`, folder: row.folder, line: row.command }
+  const out = row.folder ? { text: `To open ${name} again with its last conversation, run this in a terminal, in the folder`, folder: row.folder, line: row.command }
     : { text: `a4sx can't find the folder ${name} last ran in. Run this in a terminal, in the folder you want:`, line: row.command };
+  if (row.needs_mac_reduced_consent) {
+    out.macReducedConsentNote = "On a Mac, this command doesn't start the cell until you allow reduced isolation for it.";
+    out.macReducedConsent = { meshID: row.mesh_id || (cell && cell.mesh_id) || "", cellName: row.name };
+  }
+  return out;
 }
 // cellWindowMayBe: false only when the cell isn't open and no window can have it. Of a closed Claude Code chat that needs a
 // program that has shown itself as one in a terminal: VS Code keeps its window without the chat.
@@ -13779,10 +13884,19 @@ function cellWindowMayBe(row, cell) {
 }
 function cellBackEl(back) {
   if (!back) return null;
+  const allowBtn = back.macReducedConsent && back.macReducedConsent.meshID && back.macReducedConsent.cellName
+    ? domEl("button", {
+        class: "btn btn-xs",
+        type: "button",
+        text: "Allow reduced isolation…",
+        onclick: () => confirmMacReducedIsolation(back.macReducedConsent.meshID, back.macReducedConsent.cellName),
+      })
+    : null;
   return domEl("div", { class: "insp-section cell-back" },
     domEl("div", {}, back.text, back.folder ? " " : null, back.folder ? domEl("code", { text: back.folder }) : null, back.folder ? ":" : null),
     back.line ? domEl("div", { class: "cell-back-line" }, domEl("code", { text: back.line }),
-      domEl("button", { class: "btn btn-xs", type: "button", dataset: { copy: back.line, copyWhat: "command" }, "aria-label": "Copy the command", text: "Copy" })) : null);
+      domEl("button", { class: "btn btn-xs", type: "button", dataset: { copy: back.line, copyWhat: "command" }, "aria-label": "Copy the command", text: "Copy" })) : null,
+    back.macReducedConsentNote ? domEl("div", { class: "muted cell-back-note" }, back.macReducedConsentNote, allowBtn ? " " : null, allowBtn) : null);
 }
 
 // "yes" only means that a4sx connects the cell again once its chat is open; a4sx opens no chat by itself.
@@ -14316,7 +14430,8 @@ function againSaid(code) {
   const [what, no] = String(code || "").split(":");
   const known = { gone: "a4sx doesn't know this chat any more", no_folder: "its folder isn't there any more", not_here: "it isn't on this computer", not_signed: "it isn't signed by its maker", no_answer: "the system gave no answer",
     ended: "it closed again at once", no_session: "nobody is signed in at the screen", no_target: "a4sx can't open this chat", no_program: "a4sx doesn't know which program ran there last",
-    not_safe: "other people on this computer can change its files", older: "the a4sx on this computer can't do this" };
+    not_safe: "other people on this computer can change its files", older: "the a4sx on this computer can't do this",
+    mac_reduced_isolation_required: "reduced isolation on macOS hasn't been allowed for this cell yet" };
   return Object.hasOwn(known, what) ? known[what] : "the system refused it" + (what === "refused" && /^-?\d+$/.test(no) ? ` (${no})` : "");
 }
 function againErrorText(v) {
@@ -14467,6 +14582,19 @@ async function runAgain(method, arg) {
   try {
     againView = await call(method, arg);
     againErrorCode = (againView && againView.error) || "";
+    if (method === "OpenAgainNow" && againErrorCode === "not_opened" && againView && againView.detail === "mac_reduced_isolation_required") {
+      const row = Array.isArray(againView.rows) ? againView.rows.find((r) => r.cell === arg) : null;
+      const back = cellsBack.get(arg) || null;
+      const meshID = (againView && againView.mac_consent_mesh_id) || (back && back.mesh_id) || "";
+      const cellName = (againView && againView.mac_consent_cell_name) || (row && row.name) || (back && back.name) || "";
+      if (meshID && cellName) {
+        againError = "";
+        againErrorDetail = "";
+        againErrorCode = "";
+        confirmMacReducedIsolation(meshID, cellName, () => runAgain("OpenAgainNow", arg));
+        return false;
+      }
+    }
     const mappedAgainErr = againErrorText(againView);
     const backendDetailMsg = (againView && safeErrorText(againView.detail_message)) || "";
     againError = (againErrorCode === "not_opened" && backendDetailMsg) ? backendDetailMsg : mappedAgainErr;
@@ -18681,16 +18809,34 @@ function resolveRepairWakeTarget(act) {
 }
 
 function resolveRepairCellTarget(act) {
+  const meshForCellName = (name, instID) => {
+    const cells = typeof cellsOf === "function" ? cellsOf(snap) : [];
+    const localHits = cells.filter((c) => c && c.name === name && c.local !== false && (!instID || c.instance_id === instID));
+    if (localHits.length > 1) return "";
+    if (localHits.length === 1) {
+      if (localHits[0].standalone && !localHits[0].mesh_id) return "standalone";
+      return String(localHits[0].mesh_id || "");
+    }
+    const proxies = (snap && snap.proxies) || {};
+    const proxyHits = Object.entries(proxies).filter(([k, ps]) => ((ps && ps.cell) || k) === name && (!instID || (ps && ps.instance_id === instID)));
+    if (proxyHits.length > 1) return "";
+    if (proxyHits.length === 1 && proxyHits[0][1] && proxyHits[0][1].mesh_id) return String(proxyHits[0][1].mesh_id);
+    const info = cellIndex.get(name);
+    if (info && info.mesh_id && (!instID || !info.instance_id || info.instance_id === instID)) return String(info.mesh_id);
+    return "";
+  };
   if (act && act.cell) {
-    return { cell: String(act.cell), meshID: String(act.mesh_id || "") };
+    const name = String(act.cell);
+    const instID = String(act.instance_id || "");
+    return { cell: name, meshID: String(act.mesh_id || meshForCellName(name, instID) || "") };
   }
   const proxies = (snap && snap.proxies) || {};
   const proxyEntries = Object.entries(proxies);
   if (selectedItem && selectedItem.kind === "cell" && selectedItem.id) {
-    const matched = proxyEntries.find(([name, ps]) => (ps && ps.cell ? ps.cell : name) === selectedItem.id);
+    const matched = proxyEntries.find(([name, ps]) => (ps && ps.cell ? ps.cell : name) === selectedItem.id && (!selectedItem.meshID || !(ps && ps.mesh_id) || ps.mesh_id === selectedItem.meshID));
     if (matched) {
       const [name, ps] = matched;
-      return { cell: String((ps && ps.cell) || name), meshID: String((ps && ps.mesh_id) || selectedItem.meshID || "") };
+      return { cell: String((ps && ps.cell) || name), meshID: String(selectedItem.meshID || (ps && ps.mesh_id) || "") };
     }
     return { cell: String(selectedItem.id), meshID: String(selectedItem.meshID || "") };
   }
@@ -18862,7 +19008,7 @@ async function runRepairAction(act) {
             showToast({ ok: false, status: "unavailable", summary: msg }, false);
             return;
           }
-          const meshID = target.meshID || "standalone";
+          const meshID = target.meshID || "";
           const instID = String((cellIndex.get(target.cell) || {}).instance_id || act.instance_id || "");
           const startFallback = {
             label: "Start",
@@ -18877,11 +19023,19 @@ async function runRepairAction(act) {
               busyCells.set(target.cell, "Starting…");
               render();
               try {
-                const retryRes = await call("ReconnectCell", target.cell, target.meshID || "", instID);
+                const retryRes = await call("ReconnectCell", target.cell, meshID, instID);
                 if (retryRes && retryRes.ok) {
                   const okMsg = retryRes.summary || `Started “${target.cell}”.`;
                   noteRepair(okMsg, false);
                   showToast({ ...retryRes, summary: okMsg }, false);
+                } else if (retryRes && retryRes.error === "mac_reduced_isolation_required" && typeof confirmMacReducedIsolation === "function") {
+                  const consentMesh = (retryRes.data && (retryRes.data.mac_consent_mesh_id || retryRes.data.mesh_id)) || meshID;
+                  busyCells.delete(target.cell);
+                  render();
+                  confirmMacReducedIsolation(consentMesh, target.cell, async () => {
+                    await startFallback.onClick();
+                  });
+                  return;
                 } else {
                   const retryReason = (retryRes && (retryRes.summary || retryRes.error)) || "Couldn't start it.";
                   const failMsg = `Couldn't start “${target.cell}”: ${retryReason}`;
@@ -18900,61 +19054,58 @@ async function runRepairAction(act) {
               }
             },
           };
+          const executeRestart = async () => {
+            if (busyCells.has(target.cell)) {
+              const msg = `“${target.cell}” is already busy. Wait a moment, then try again.`;
+              noteRepair(msg, true);
+              showToast({ ok: false, status: "busy", summary: msg }, false);
+              return;
+            }
+            noteRepair(`Restarting “${target.cell}”…`, false);
+            busyCells.set(target.cell, "Restarting…");
+            render();
+            try {
+              const restartRes = await call("RestartCell", target.cell, meshID, instID);
+              if (restartRes && restartRes.ok) {
+                const msg = restartRes.summary || `Restarted “${target.cell}”.`;
+                noteRepair(msg, false);
+                showToast({ ...restartRes, summary: msg }, false);
+              } else if (restartRes && restartRes.error === "mac_reduced_isolation_required" && !(restartRes.data && restartRes.data.stopped) && typeof confirmMacReducedIsolation === "function") {
+                const consentMesh = (restartRes.data && (restartRes.data.mac_consent_mesh_id || restartRes.data.mesh_id)) || meshID;
+                busyCells.delete(target.cell);
+                render();
+                confirmMacReducedIsolation(consentMesh, target.cell, async () => {
+                  await executeRestart();
+                });
+                return;
+              } else if (restartRes && restartRes.data && restartRes.data.stopped) {
+                const msg = restartRes.summary || `Stopped “${target.cell}”, but couldn't start it again.`;
+                noteRepair(msg, true, startFallback);
+                showToast({ ok: false, status: (restartRes && restartRes.status) || "error", summary: msg, error: (restartRes && restartRes.error) || "" }, false);
+              } else {
+                const reason = (restartRes && (restartRes.summary || restartRes.error)) || "Couldn't restart the cell.";
+                const msg = reason.includes(target.cell) ? reason : `Couldn't restart “${target.cell}”: ${reason}`;
+                noteRepair(msg, true);
+                showToast({ ok: false, status: (restartRes && restartRes.status) || "error", summary: msg, error: (restartRes && restartRes.error) || "" }, false);
+              }
+            } catch (err) {
+              const reason = String((err && err.message) || err);
+              const msg = `Couldn't restart “${target.cell}”: ${reason}`;
+              noteRepair(msg, true);
+              showToast({ ok: false, status: "error", summary: msg }, false);
+            } finally {
+              busyCells.delete(target.cell);
+              render();
+              loadSnap();
+              loadRepairCards();
+            }
+          };
           openConfirmModal({
             title: `Restart cell "${target.cell}"?`,
             body: "The cell stops for a moment and starts again. The chat stays.",
             confirmLabel: "Restart cell",
             confirmClass: "btn-primary",
-            onConfirm: async () => {
-              if (busyCells.has(target.cell)) {
-                const msg = `“${target.cell}” is already busy. Wait a moment, then try again.`;
-                noteRepair(msg, true);
-                showToast({ ok: false, status: "busy", summary: msg }, false);
-                return;
-              }
-              noteRepair(`Restarting “${target.cell}”…`, false);
-              busyCells.set(target.cell, "Restarting…");
-              render();
-              let stopped = false;
-              try {
-                const stopRes = await call("StopCellInMesh", target.cell, meshID);
-                if (!stopRes || stopRes.ok === false) {
-                  const reason = (stopRes && (stopRes.summary || stopRes.error)) || "Couldn't stop the cell.";
-                  const msg = `Couldn't restart “${target.cell}”: ${reason}`;
-                  noteRepair(msg, true);
-                  showToast({ ok: false, status: (stopRes && stopRes.status) || "error", summary: msg, error: (stopRes && stopRes.error) || "" }, false);
-                  return;
-                }
-                stopped = true;
-                const startRes = await call("ReconnectCell", target.cell, target.meshID || "", instID);
-                if (startRes && startRes.ok) {
-                  const msg = startRes.summary || `Restarted “${target.cell}”.`;
-                  noteRepair(msg, false);
-                  showToast({ ...startRes, summary: msg }, false);
-                } else {
-                  const reason = (startRes && (startRes.summary || startRes.error)) || "Couldn't start it again.";
-                  const msg = `Stopped “${target.cell}”, but couldn't start it again: ${reason}`;
-                  noteRepair(msg, true, startFallback);
-                  showToast({ ok: false, status: (startRes && startRes.status) || "error", summary: msg, error: (startRes && startRes.error) || "" }, false);
-                }
-              } catch (err) {
-                const reason = String((err && err.message) || err);
-                if (stopped) {
-                  const msg = `Stopped “${target.cell}”, but couldn't start it again: ${reason}`;
-                  noteRepair(msg, true, startFallback);
-                  showToast({ ok: false, status: "error", summary: msg }, false);
-                } else {
-                  const msg = `Couldn't restart “${target.cell}”: ${reason}`;
-                  noteRepair(msg, true);
-                  showToast({ ok: false, status: "error", summary: msg }, false);
-                }
-              } finally {
-                busyCells.delete(target.cell);
-                render();
-                loadSnap();
-                loadRepairCards();
-              }
-            },
+            onConfirm: executeRestart,
           });
           return;
         }
@@ -19029,12 +19180,22 @@ async function loadRepairCards() {
       panel.hidden = false;
       return;
     }
+    // Cards that say the same stay as they are: a button drawn anew under the mouse loses the click.
+    const shown = JSON.stringify([cards, cards.map((card) => (card.actions || []).map((act) => !!resolveRepairCellTarget(act)))]);
+    if (panel.dataset && panel.dataset.shown === shown && panel.querySelector("[data-fault-id]")) {
+      panel.hidden = false;
+      return;
+    }
     const items = cards.map((card) => {
-      const btns = (card.actions || []).map((act) =>
-        domEl("button", {
+      const btns = (card.actions || []).map((act) => {
+        const isRestartAct = act && (act.target === "RestartCell" || act.id === "restart-cell");
+        const noRestartTarget = isRestartAct && !resolveRepairCellTarget(act);
+        return domEl("button", {
           class: "btn btn-sm",
           type: "button",
-          text: act.label,
+          text: noRestartTarget ? `${act.label} (choose a cell first)` : act.label,
+          disabled: noRestartTarget,
+          title: noRestartTarget ? "Choose a cell first." : "",
           onclick: () => {
             if (act.needs_confirm) {
               openConfirmModal({
@@ -19048,8 +19209,8 @@ async function loadRepairCards() {
               runRepairAction(act);
             }
           },
-        })
-      );
+        });
+      });
       return domEl("div", { class: "panel-card mb-6", dataset: { faultId: String(card.fault_id) } },
         domEl("div", { class: "setting-row-title", text: card.title }),
         domEl("div", { class: "muted panel-row-sub", text: card.message }),
@@ -19057,6 +19218,7 @@ async function loadRepairCards() {
       );
     });
     panel.replaceChildren(...items);
+    if (panel.dataset) panel.dataset.shown = shown;
     if (lastRepairActionStatus) {
       setRepairActionStatus(lastRepairActionStatus.text, lastRepairActionStatus.isError, lastRepairActionStatus.action);
     }

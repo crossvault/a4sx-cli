@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/ccpipe"
+
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/pf"
 )
 
@@ -287,5 +289,124 @@ func TestALaunchedSessionThatCouldNotBeToldForAMomentTakesNoCellAlong(t *testing
 				t.Fatalf("it took mia along: %s\nbefore %s\nafter %s", out, before, after)
 			}
 		})
+	}
+}
+
+// Stale mirror pipe lookup repair: if sendToMirror fails before delivery with os.ErrNotExist
+// while a restarted mirror wrote a fresh pipe name, launchCell.send looks up peers fresh and retries once;
+// never retries after *ccpipe.Handed; returns clear not-sent error when fresh pipe is still missing.
+func TestLaunchCellSendRetriesOnceOnStaleMirrorPipe(t *testing.T) {
+	overlay, run := launchedCellForTest(t, os.Getppid())
+	oldSock := filepath.Join(run, "cc-socks", "old.sock")
+	newSock := filepath.Join(run, "cc-socks", "new.sock")
+	if runtime.GOOS == "windows" {
+		oldSock = `\\.\pipe\LOCAL\cc-msg-11111111111111111111111111111111`
+		newSock = `\\.\pipe\LOCAL\cc-msg-22222222222222222222222222222222`
+	}
+	recPath := filepath.Join(overlay, "sessions", "1.json")
+	writePeer := func(sock string) {
+		rec := fmt.Sprintf(`{"pid":%d,"name":"bob","messagingSocketPath":%q,"cwd":"/a4sx-ipc-mirror/bob"}`, os.Getpid(), sock)
+		if err := os.WriteFile(recPath, []byte(rec), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePeer(oldSock)
+
+	origSend, origSleep := sendToMirrorFn, pipeRetrySleep
+	pipeRetrySleep = func(time.Duration) {}
+	t.Cleanup(func() { sendToMirrorFn, pipeRetrySleep = origSend, origSleep })
+	var attempts []string
+	sendToMirrorFn = func(sessions string, p launchPeer, line []byte) error {
+		attempts = append(attempts, p.sock)
+		if p.sock == oldSock {
+			// Simulate mirror restarting with a new pipe name before the fresh lookup runs.
+			writePeer(newSock)
+			return &os.PathError{Op: "open", Path: p.sock, Err: os.ErrNotExist}
+		}
+		if p.sock == newSock {
+			return nil
+		}
+		return &os.PathError{Op: "open", Path: p.sock, Err: os.ErrNotExist}
+	}
+
+	txt, isErr := callCCTool("send_message", map[string]any{"to": "bob", "text": "hello"})
+	if isErr || txt != fmtText(TextGrokSent, "to", "bob") {
+		t.Fatalf("send_message = %q, isErr=%v; attempts=%v", txt, isErr, attempts)
+	}
+	if len(attempts) != 2 || attempts[0] != oldSock || attempts[1] != newSock {
+		t.Fatalf("attempts = %v, want [%s %s]", attempts, oldSock, newSock)
+	}
+
+	// Still missing after bounded retries -> clear not-sent error, never hangs.
+	attempts = nil
+	var slept time.Duration
+	pipeRetrySleep = func(d time.Duration) { slept += d }
+	sendToMirrorFn = func(sessions string, p launchPeer, line []byte) error {
+		attempts = append(attempts, p.sock)
+		return &os.PathError{Op: "open", Path: p.sock, Err: os.ErrNotExist}
+	}
+	txt, isErr = callCCTool("send_message", map[string]any{"to": "bob", "text": "hello"})
+	if !isErr || !strings.Contains(txt, "not sent") {
+		t.Fatalf("expected clear not-sent error, got %q (isErr=%v)", txt, isErr)
+	}
+	if len(attempts) != 1+len(pipeRetryDelays) {
+		t.Fatalf("expected %d bounded attempts when pipe stays missing, got %d (%v)", 1+len(pipeRetryDelays), len(attempts), attempts)
+	}
+	if slept < 3*time.Second || slept > 4*time.Second {
+		t.Fatalf("total bounded sleep = %v, want in [3s, 4s]", slept)
+	}
+}
+
+func TestLaunchCellSendTransientSamePipeBoundedRetry(t *testing.T) {
+	overlay, run := launchedCellForTest(t, os.Getppid())
+	sock := filepath.Join(run, "cc-socks", "same.sock")
+	if runtime.GOOS == "windows" {
+		sock = `\\.\pipe\LOCAL\cc-msg-33333333333333333333333333333333`
+	}
+	recPath := filepath.Join(overlay, "sessions", "1.json")
+	rec := fmt.Sprintf(`{"pid":%d,"name":"bob","messagingSocketPath":%q,"cwd":"/a4sx-ipc-mirror/bob"}`, os.Getpid(), sock)
+	if err := os.WriteFile(recPath, []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origSend, origSleep := sendToMirrorFn, pipeRetrySleep
+	t.Cleanup(func() { sendToMirrorFn, pipeRetrySleep = origSend, origSleep })
+
+	for _, missingFor := range []time.Duration{500 * time.Millisecond, 3000 * time.Millisecond} {
+		var elapsed time.Duration
+		pipeRetrySleep = func(d time.Duration) { elapsed += d }
+		var delivered int
+		sendToMirrorFn = func(sessions string, p launchPeer, line []byte) error {
+			if elapsed < missingFor {
+				return &os.PathError{Op: "open", Path: p.sock, Err: os.ErrNotExist}
+			}
+			delivered++
+			return nil
+		}
+		txt, isErr := callCCTool("send_message", map[string]any{"to": "bob", "text": "hello"})
+		if isErr || txt != fmtText(TextGrokSent, "to", "bob") {
+			t.Fatalf("missingFor=%v: send_message = %q, isErr=%v, elapsed=%v", missingFor, txt, isErr, elapsed)
+		}
+		if delivered != 1 {
+			t.Fatalf("missingFor=%v: delivered=%d, want 1", missingFor, delivered)
+		}
+	}
+
+	// Never retries after *ccpipe.Handed even if wrapped error is os.ErrNotExist.
+	var attempts int
+	pipeRetrySleep = func(time.Duration) {}
+	sendToMirrorFn = func(sessions string, p launchPeer, line []byte) error {
+		attempts++
+		return &ccpipe.Handed{Err: os.ErrNotExist}
+	}
+	txt, isErr := callCCTool("send_message", map[string]any{"to": "bob", "text": "once"})
+	if !isErr || !strings.Contains(txt, "maybe") && !strings.Contains(txt, "may have") {
+		// TextGrokMaybe wording check: must not report sent, and must attempt exactly once.
+		if txt == fmtText(TextGrokSent, "to", "bob") {
+			t.Fatalf("expected maybe/error after Handed, got %q", txt)
+		}
+	}
+	if attempts != 1 {
+		t.Fatalf("must never retry after Handed, attempts=%d", attempts)
 	}
 }

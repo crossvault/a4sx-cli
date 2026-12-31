@@ -152,6 +152,8 @@ type Proxy struct {
 
 	pinned            *pinnedHarness
 	winAlias          *winHarnessAlias // Windows .cmd wrapper child alias (cli/ipc_proxy.py _win_alias), guarded by mu
+	pipeDeadMu        sync.Mutex
+	pipeDeadUntil     map[pipeDeadKey]time.Time // 30s cooldown after a full missing-pipe retry round fails
 	ambiguous         bool
 	links             map[string]*Link
 	meshPeerSeq       map[string]uint64 // N1: highest MeshLink.Seq seen per peer (guarded by mu)

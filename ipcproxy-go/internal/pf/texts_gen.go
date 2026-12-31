@@ -21,3 +21,31 @@ const WinDirNotPrivateText = "refusing %s: not private to us (its owner or an AC
 const WinOwnDirNotPrivateText = "refusing %s: not a private directory of ours (only we and SYSTEM)"
 
 const NotRealDirTextPf = "refusing %s: not a real directory (a symlink or a file)"
+
+const FolderPermsClosedReadableText = "a4sx: closed permissions on %s to %04o so only your account can access it because other users on this computer could read it."
+
+const FolderPermsClosedWritableText = "a4sx: closed permissions on %s to %04o because other users on this computer could change files in it until now; check its contents (such as settings, keys, or cell files) for unexpected changes."
+
+const FolderPermsClosedReadableMultiText = "a4sx: closed permissions on %s to %04o so only your account can access them because other users on this computer could read them."
+
+const FolderPermsClosedWritableMultiText = "a4sx: closed permissions on %s to %04o because other users on this computer could change files in them until now; check their contents (such as settings, keys, or cell files) for unexpected changes."
+
+const FolderPermsFailedSymlinkText = "a4sx: could not tighten permissions on %s (it is a symlink); replace it with a private directory owned by your account."
+
+const FolderPermsFailedOwnerCtrlText = "a4sx: could not tighten permissions on %s (owned by another account); check ownership and make it private (0700)."
+
+const FolderPermsFailedNotDirCtrlText = "a4sx: could not tighten permissions on %s (not a directory); replace it with a private directory."
+
+const FolderPermsFailedOtherCtrlText = "a4sx: could not tighten permissions on %s (%s); fix permissions manually to 0700."
+
+const FolderPermsFailedOwnerText = "a4sx: could not tighten permissions on %s (owned by another account); check ownership and run chmod 700 %s."
+
+const FolderPermsFailedNotDirText = "a4sx: could not tighten permissions on %s (not a directory); replace it with a private directory and run chmod 700 %s."
+
+const FolderPermsFailedOtherText = "a4sx: could not tighten permissions on %s (%s); fix permissions manually with chmod 700 %s."
+
+const FolderPermsDetailForeignOwnerText = "owned by another account"
+
+const FolderPermsDetailSymlinkText = "it is a symlink"
+
+const FolderPermsDetailModeRemainedText = "mode remained %04o after fchmod"

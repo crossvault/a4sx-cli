@@ -264,6 +264,18 @@ func buildChildEnvForOS(baseEnv []string, overlay, hrun string, port int, secret
 	if isMesh {
 		setChild(MeshSessionEnv, "1")
 	}
+	if isWin {
+		hasNoCurDir := false
+		for existing := range child {
+			if strings.EqualFold(existing, winNoCurrentDirEnv) {
+				hasNoCurDir = true
+				break
+			}
+		}
+		if !hasNoCurDir {
+			child[winNoCurrentDirEnv] = "1"
+		}
+	}
 	out := make([]string, 0, len(child))
 	for k, v := range child {
 		out = append(out, k+"="+v)
@@ -271,6 +283,20 @@ func buildChildEnvForOS(baseEnv []string, overlay, hrun string, port int, secret
 	slices.Sort(out)
 	return out
 }
+const winNoCurrentDirEnv = "NoDefaultCurrentDirectoryInExePath"
+
+func ensureWinDefaultEnv(env []string, isWin bool) []string {
+	if !isWin {
+		return env
+	}
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, winNoCurrentDirEnv) {
+			return env
+		}
+	}
+	return append(append([]string(nil), env...), winNoCurrentDirEnv+"=1")
+}
+
 func BuildProxyEnv(baseEnv []string, secrets ...string) (out []string) {
 	for _, kv := range baseEnv {
 		k, v, ok := strings.Cut(kv, "=")
@@ -404,6 +430,36 @@ func resolvePlatformIsolation(goos string, opts *Options, cell *cli.Cell) (sandb
 	default:
 		return !opts.NoSandbox && !opts.MeshReducedIsolation, "", nil
 	}
+}
+
+// CheckStartAccepted checks whether `a4sx launch` will accept args for (cellName, meshID)
+// on goos without touching disk, acquiring the launch lock, or starting any process.
+// Used by the desktop app to verify a start will be accepted BEFORE stopping a running cell.
+func CheckStartAccepted(goos string, args []string, cellName, meshID string) error {
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	opts, err := ParseFlagsForOS(args, goos)
+	if err != nil {
+		return err
+	}
+	if !opts.HasCell {
+		return exitFmt(TextNeedCellFlag)
+	}
+	name := strings.TrimSpace(cellName)
+	if name == "" {
+		name = strings.TrimSpace(opts.Cell)
+	}
+	mesh := strings.TrimSpace(meshID)
+	if mesh == "" {
+		mesh = strings.TrimSpace(opts.Mesh)
+	}
+	if strings.EqualFold(mesh, StandaloneMeshDir) {
+		mesh = ""
+	}
+	cell := &cli.Cell{StoredCell: cli.StoredCell{Name: name, MeshID: mesh}}
+	_, _, err = resolvePlatformIsolation(goos, opts, cell)
+	return err
 }
 
 type identityCappedWriter struct {

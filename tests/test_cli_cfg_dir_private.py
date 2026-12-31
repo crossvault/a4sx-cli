@@ -49,6 +49,55 @@ def _start(home: pathlib.Path) -> subprocess.CompletedProcess:
     return r
 
 
+def _start_tty(home: pathlib.Path) -> str:
+    """A real start with stderr attached to a PTY (human terminal)."""
+    import pty
+    import select
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("A4SX_", "AGENT_MDX_", "XDG_"))}
+    master_fd, slave_fd = pty.openpty()
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, str(CLI), "--version"],
+            env=guarded_env({**env, "HOME": str(home)}),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=slave_fd,
+        )
+        os.close(slave_fd)
+        slave_fd = -1
+        chunks: list[bytes] = []
+        while True:
+            r, _, _ = select.select([master_fd], [], [], 0.2)
+            if r:
+                try:
+                    data = os.read(master_fd, 4096)
+                except OSError:
+                    break
+                if not data:
+                    break
+                chunks.append(data)
+            elif proc.poll() is not None:
+                while True:
+                    r2, _, _ = select.select([master_fd], [], [], 0.05)
+                    if not r2:
+                        break
+                    try:
+                        data = os.read(master_fd, 4096)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    chunks.append(data)
+                break
+        rc = proc.wait(timeout=120)
+        assert rc == 0
+        return b"".join(chunks).decode("utf-8", "replace")
+    finally:
+        if slave_fd >= 0:
+            os.close(slave_fd)
+        os.close(master_fd)
+
+
 @posix
 @pytest.mark.parametrize("um", [0o000, 0o002, 0o022, 0o077])
 def test_dirs_are_made_private_with_every_umask(home, um):
@@ -75,8 +124,18 @@ def test_an_existing_dir_is_private_after_the_next_start(tmp_path, mode):
     old.write_text("x")
     for p, m in ((old, 0o644), (cfg / "cache", 0o755), (cfg, mode), (tmp_path / ".config", 0o755)):
         p.chmod(m)
+    # Non-TTY start closes silently and leaves notice pending until a human TTY run.
     r = _start(tmp_path)
-    assert _mode(cfg) == 0o700 and "config" not in r.stderr
+    assert _mode(cfg) == 0o700
+    assert "closed permissions" not in r.stderr and "could not tighten" not in r.stderr, r.stderr
+    tty_err = _start_tty(tmp_path)
+    if mode == 0o777:
+        assert f"closed permissions on {cfg} to 0700" in tty_err and "could change files" in tty_err, tty_err
+    elif mode in (0o755, 0o711):
+        assert f"closed permissions on {cfg} to 0700" in tty_err and "could read it" in tty_err, tty_err
+    # Second TTY start on now-private dir is silent.
+    tty_err2 = _start_tty(tmp_path)
+    assert "closed permissions" not in tty_err2 and "could not tighten" not in tty_err2, tty_err2
     # only the dir itself: neither its parent nor what lies in it
     assert (_mode(tmp_path / ".config"), _mode(cfg / "cache"), _mode(old)) == (0o755, 0o755, 0o644)
 

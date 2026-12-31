@@ -660,7 +660,7 @@ def _write_exclusive_utf8(target: Path, content: str) -> None:
         return os.open(p, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
 
     try:
-        with open(target, "x", encoding="utf-8", errors="backslashreplace", newline="\n", opener=_nofollow_opener) as fh:
+        with open(target, "x", encoding="utf-8", newline="\n", opener=_nofollow_opener) as fh:
             created = True
             fh.write(content)
     except FileExistsError as exc:
@@ -691,16 +691,13 @@ def _check_not_symlink(path: Path) -> None:
 
 def _parse_jsonl_records(text: str, harness_label: str) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
-    lines = text.rstrip().split("\n")
-    for lineno, raw in enumerate(lines, 1):
+    for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line:
             continue
         try:
             obj = json.loads(line)
         except (ValueError, RecursionError) as exc:
-            if records and lineno == len(lines):
-                break   # the chat was saved while its program was writing this line
             raise SnapshotFormatError(
                 f"{harness_label} transcript is not valid JSON on line {lineno}."
             ) from exc
@@ -715,7 +712,7 @@ def _parse_jsonl_records(text: str, harness_label: str) -> list[dict[str, Any]]:
 
 
 def _serialize_jsonl(records: list[dict[str, Any]]) -> str:
-    return "".join(json.dumps(r) + "\n" for r in records)   # ASCII: a text may hold half of a character pair
+    return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
 
 
 def _validate_cell_name(cell_name: str) -> str:
@@ -727,29 +724,6 @@ def _validate_cell_name(cell_name: str) -> str:
             "cell_name may only contain letters, digits, dots, underscores, and hyphens."
         )
     return cleaned
-
-
-# ---------------------------------------------------------------------------
-# What comes back: nobody can tell who wrote the file, so only the conversation does, as with `a4sx launch`
-# ---------------------------------------------------------------------------
-
-def _launch_module():
-    """cli/amdx.py: its `_foreign_records` says what `a4sx launch` takes over from a saved session, and so does it here."""
-    if hasattr(sys.modules["__main__"], "_foreign_records"):
-        return sys.modules["__main__"]   # `a4sx restore` runs as this file
-    from cli import amdx
-    return amdx
-
-
-def _nothing_said() -> SnapshotFormatError:
-    return SnapshotFormatError(_launch_module().LAUNCH_TEXT_SEED_NOTHING.format(done="started"))
-
-
-def _said_text(content: Any) -> str:
-    """The text of a message: the content itself, or the text of its parts."""
-    parts = content if isinstance(content, list) else [content]
-    texts = [p.get("text") if isinstance(p, dict) else p for p in parts]
-    return "\n".join(t for t in texts if isinstance(t, str))
 
 
 # ---------------------------------------------------------------------------
@@ -898,11 +872,15 @@ class ClaudeCodeAdapter(SessionHarnessAdapter):
 
         _guard_target_path(target, new_sid, active_session_ids)
 
-        launch = _launch_module()
-        records = [_scrub_json_obj(rec)[0] for rec in _parse_jsonl_records(snapshot.text(), self.display_name)]
-        rewritten = launch._foreign_records(records, new_sid, resolved_dest)
-        if launch._foreign_nothing(rewritten):
-            raise _nothing_said()
+        records = _parse_jsonl_records(snapshot.text(), self.display_name)
+        rewritten: list[dict[str, Any]] = []
+        for rec in records:
+            srec, _ = _scrub_json_obj(rec)
+            if "sessionId" in srec:
+                srec["sessionId"] = new_sid
+            if "cwd" in srec:
+                srec["cwd"] = resolved_dest
+            rewritten.append(srec)
 
         _write_exclusive_utf8(target, _serialize_jsonl(rewritten))
 
@@ -1042,32 +1020,19 @@ class CodexAdapter(SessionHarnessAdapter):
         if records[0].get("type") != "session_meta" or not isinstance(records[0].get("payload"), dict):
             raise SnapshotFormatError("Codex chat file must start with a `session_meta` record.")
 
-        said: list[dict[str, Any]] = []
-        for rec in records[1:]:
+        rewritten: list[dict[str, Any]] = []
+        for idx, rec in enumerate(records):
             srec, _ = _scrub_json_obj(rec)
-            old = srec.get("payload")
-            if not isinstance(old, dict):
-                continue
-            if srec.get("type") == "response_item" and old.get("role") in ("user", "assistant"):   # what the model reads
-                text, part = _said_text(old.get("content")), "input_text" if old["role"] == "user" else "output_text"
-                payload = {"type": "message", "role": old["role"], "content": [{"type": part, "text": text}]}
-            elif srec.get("type") == "event_msg" and old.get("type") in ("user_message", "agent_message"):   # what Codex shows
-                text = _said_text(old.get("message"))
-                payload = {"type": old["type"], "message": text}
-            else:
-                continue
-            if text.strip():
-                when = srec.get("timestamp")
-                said.append({"timestamp": when if isinstance(when, str) else _utc_now_iso(ts), "type": srec["type"],
-                             "payload": payload})
-        if not said:
-            raise _nothing_said()
-        # Codex opens no chat without `originator` and `cli_version`
-        meta = {"id": new_sid, "timestamp": _utc_now_iso(ts), "cwd": resolved_dest, "originator": "a4sx-restore",
-                "cli_version": ""}
-        said.insert(0, {"timestamp": _utc_now_iso(ts), "type": "session_meta", "payload": meta})
+            payload = srec.get("payload")
+            if idx == 0 and isinstance(payload, dict):
+                payload["id"] = new_sid
+                payload["cwd"] = resolved_dest
+                payload["timestamp"] = _utc_now_iso(ts)
+            elif srec.get("type") == "turn_context" and isinstance(payload, dict) and "cwd" in payload:
+                payload["cwd"] = resolved_dest
+            rewritten.append(srec)
 
-        _write_exclusive_utf8(target, _serialize_jsonl(said))
+        _write_exclusive_utf8(target, _serialize_jsonl(rewritten))
 
         if mode == "cell":
             assert cell_name is not None
@@ -1168,7 +1133,7 @@ class OpenCodeAdapter(SessionHarnessAdapter):
         detected_title = title or str(info.get("title") or "")
 
         scrubbed_doc, redactions = _scrub_json_obj(doc)
-        compact = json.dumps(scrubbed_doc, separators=(",", ":")) + "\n"
+        compact = json.dumps(scrubbed_doc, ensure_ascii=False, separators=(",", ":")) + "\n"
 
         return SessionSnapshot(
             harness=self.harness_id,
@@ -1210,38 +1175,19 @@ class OpenCodeAdapter(SessionHarnessAdapter):
             raise SnapshotFormatError("OpenCode snapshot must contain `info` and `messages`.")
 
         scrubbed_doc, _ = _scrub_json_obj(doc)
-        now = int(_utc_now(None).timestamp() * 1000) - len(scrubbed_doc["messages"])   # a new message comes after them all
-        messages: list[dict[str, Any]] = []
-        asked = ""
-        for msg in scrubbed_doc["messages"]:
-            old = msg.get("info") if isinstance(msg, dict) else None
-            parts = msg.get("parts") if isinstance(old, dict) else None
-            text = _said_text([p for p in parts if isinstance(p, dict) and p.get("type") == "text"]
-                              if isinstance(parts, list) else None)
-            if not text.strip() or old.get("role") not in ("user", "assistant"):
+        scrubbed_doc["info"]["id"] = new_sid
+        scrubbed_doc["info"]["directory"] = resolved_dest
+        for msg in scrubbed_doc.get("messages", []):
+            if not isinstance(msg, dict):
                 continue
-            # `opencode import` wants all these fields, empty ones too: the person's own agent and model go on.
-            # OpenCode sorts by the id, which starts with the time; the id of a message it has already is left out.
-            n = len(messages)
-            mark = f"_{((now + n) << 12) % (1 << 48):012x}{new_sid[-14:]}"
-            info = {"id": "msg" + mark, "sessionID": new_sid, "role": old["role"], "time": {"created": now + n}, "agent": ""}
-            if old["role"] == "user":
-                asked = info["id"]
-                info["model"] = {"providerID": "", "modelID": ""}
-            else:
-                info.update(parentID=asked or info["id"], providerID="", modelID="", mode="", cost=0,
-                            path={"cwd": resolved_dest, "root": resolved_dest},
-                            tokens={"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}})
-            messages.append({"info": info, "parts": [
-                {"id": "prt" + mark, "sessionID": new_sid, "messageID": info["id"], "type": "text", "text": text}]})
-        if not messages:
-            raise _nothing_said()
-        title = scrubbed_doc["info"].get("title")
-        bundle = {"info": {"id": new_sid, "slug": new_sid, "version": "", "directory": resolved_dest,
-                           "title": title if isinstance(title, str) else snapshot.title,
-                           "time": {"created": now, "updated": now}}, "messages": messages}
+            minfo = msg.get("info")
+            if isinstance(minfo, dict) and "sessionID" in minfo:
+                minfo["sessionID"] = new_sid
+            for part in msg.get("parts") or ():
+                if isinstance(part, dict) and "sessionID" in part:
+                    part["sessionID"] = new_sid
 
-        _write_exclusive_utf8(target, json.dumps(bundle, indent=2) + "\n")
+        _write_exclusive_utf8(target, json.dumps(scrubbed_doc, ensure_ascii=False, indent=2) + "\n")
 
         if mode == "cell":
             assert cell_name is not None
@@ -1391,15 +1337,8 @@ class GrokAdapter(SessionHarnessAdapter):
             if rec.get("method") not in _GROK_METHODS or not isinstance(rec.get("params"), dict):
                 raise SnapshotFormatError("Grok snapshot contains an invalid update envelope.")
             srec, _ = _scrub_json_obj(rec)
-            old, when = srec["params"].get("update"), srec.get("timestamp")
-            if isinstance(old, dict) and old.get("sessionUpdate") in ("user_message_chunk", "agent_message_chunk"):
-                rewritten.append({
-                    "timestamp": when if type(when) is int else 0, "method": "session/update",
-                    "params": {"sessionId": new_sid, "update": {
-                        "sessionUpdate": old["sessionUpdate"],
-                        "content": {"type": "text", "text": _said_text(old.get("content"))}}}})
-        if not any(r["params"]["update"]["content"]["text"].strip() for r in rewritten):
-            raise _nothing_said()
+            srec["params"]["sessionId"] = new_sid
+            rewritten.append(srec)
 
         _write_exclusive_utf8(target, _serialize_jsonl(rewritten))
 
@@ -1729,7 +1668,7 @@ def detect_harness_from_bytes(data: bytes, filename: str = "") -> str | None:
         pass
 
     # JSONL formats: inspect first non-empty line
-    for raw in stripped.split("\n"):
+    for raw in stripped.splitlines():
         line = raw.strip()
         if not line:
             continue

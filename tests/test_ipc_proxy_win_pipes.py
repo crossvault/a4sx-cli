@@ -123,11 +123,15 @@ def k32(win, monkeypatch):
 
 def test_the_first_instance_refuses_a_squatted_name_and_rejects_remote_clients(k32):
     srv = ipc.WinPipeServer("\\\\.\\pipe\\LOCAL\\cc-msg-" + "1" * 32)
+    assert ipc._WP_LISTEN_BACKLOG >= 2
+    assert len(k32.calls) == ipc._WP_LISTEN_BACKLOG
     path, open_mode, pipe_mode, instances, _, _, _, sa = k32.calls[0]
-    assert path == srv.path and sa == "SA" and k32.sas == [f"D:P(A;;GA;;;{ME})(A;;GA;;;SY)"]
+    assert path == srv.path and sa == "SA" and k32.sas == [f"D:P(A;;GA;;;{ME})(A;;GA;;;SY)"] * ipc._WP_LISTEN_BACKLOG
     assert open_mode == 0x3 | 0x00080000          # PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
     assert pipe_mode == 0x8                        # PIPE_REJECT_REMOTE_CLIENTS, byte mode, blocking
     assert instances == 255
+    for c in k32.calls[1:]:                        # standby instances: identical ACL/mode, no FIRST flag
+        assert c[0] == srv.path and c[1] == 0x3 and c[2] == 0x8 and c[3] == 255 and c[7] == "SA"
     h = ipc._wp_create(srv.path, first=False)      # later instances of our own name: no FIRST flag
     assert h and k32.calls[-1][1] == 0x3
 
@@ -135,7 +139,8 @@ def test_the_first_instance_refuses_a_squatted_name_and_rejects_remote_clients(k
 def test_a_taken_name_is_retried_with_a_fresh_one(k32):
     k32.fail = [5, 231]                            # ACCESS_DENIED, PIPE_BUSY: someone made the name first
     srv = ipc.WinPipeServer()
-    assert len(k32.calls) == 3 and len({c[0] for c in k32.calls}) == 3 and srv.path == k32.calls[2][0]
+    assert len(k32.calls) == 2 + ipc._WP_LISTEN_BACKLOG
+    assert len({c[0] for c in k32.calls}) == 3 and srv.path == k32.calls[2][0]
     k32.fail = [5]
     with pytest.raises(FileExistsError):           # a given name is never silently replaced
         ipc.WinPipeServer("\\\\.\\pipe\\LOCAL\\cc-msg-" + "2" * 32)
@@ -164,24 +169,25 @@ def test_win_pipe_server_creates_next_instance_before_closing_failed_connect(mon
     monkeypatch.setattr(ipc, "_wp_connect", fake_connect)
     monkeypatch.setattr(ipc, "_wp_close", fake_close)
 
-    srv = ipc.WinPipeServer("\\\\.\\pipe\\LOCAL\\cc-msg-" + "3" * 32)
+    srv = ipc.WinPipeServer("\\\\.\\pipe\\LOCAL\\cc-msg-" + "3" * 32, backlog=2)
     conn = srv.accept()
-    assert conn.h == 2 and srv.pending == 3
-    idx_create2 = events.index(("create", 2, False))
+    assert conn.h == 2 and srv.pending == 3 and srv._spares == [4]
+    idx_create3 = events.index(("create", 3, False))
     idx_close1 = events.index(("close", 1))
-    assert idx_create2 < idx_close1, f"failed handle closed before next instance created: {events}"
+    assert idx_create3 < idx_close1, f"failed handle closed before next instance created: {events}"
 
 
 @pytest.mark.parametrize("connect_ok", [False, True])
 def test_win_pipe_server_next_create_failure_handling(monkeypatch, connect_ok):
     """#3400 / #4475: when creating the next instance fails after a failed connect, accept() clears srv.pending and
-    closes the failed handle so no handle leaks; after a successful connect, the held handle stays in srv.pending."""
+    closes the failed handle + standby spares so no handle leaks; after a successful connect, the held handle stays
+    in srv.pending."""
     closed, calls = [], [0]
 
     def fake_create(path, first=False):
         calls[0] += 1
-        if calls[0] == 1:
-            return 10
+        if calls[0] <= 2:
+            return 9 + calls[0]
         raise OSError("no instance")
 
     def fake_connect(h):
@@ -192,13 +198,73 @@ def test_win_pipe_server_next_create_failure_handling(monkeypatch, connect_ok):
     monkeypatch.setattr(ipc, "_wp_connect", fake_connect)
     monkeypatch.setattr(ipc, "_wp_close", lambda h, connected=True, flush=False: closed.append((h, connected)))
 
-    srv = ipc.WinPipeServer("\\\\.\\pipe\\LOCAL\\cc-msg-" + "4" * 32)
+    srv = ipc.WinPipeServer("\\\\.\\pipe\\LOCAL\\cc-msg-" + "4" * 32, backlog=2)
     with pytest.raises(OSError, match="no instance"):
         srv.accept()
     if connect_ok:
-        assert srv.pending == 10 and closed == []
+        assert srv.pending == 10 and srv._spares == [11] and closed == []
     else:
-        assert srv.pending is None and closed == [(10, False)]
+        assert srv.pending is None and srv._spares == [] and closed == [(10, False), (11, False)]
+
+
+def test_win_pipe_server_standby_pool_fifo_burst_and_close(monkeypatch):
+    """WinPipeServer pre-creates multiple waiting instances, replenishes before handing over each connected
+    handle in FIFO order across a 20-sender burst, and closes every listening handle cleanly on close()."""
+    next_h, open_handles, closed = [0], set(), []
+
+    def fake_create(path, first=False):
+        next_h[0] += 1
+        open_handles.add(next_h[0])
+        return next_h[0]
+
+    def fake_connect(h):
+        assert h in open_handles
+
+    def fake_close(h, connected=True, flush=False):
+        open_handles.discard(h)
+        closed.append((h, connected))
+
+    monkeypatch.setattr(ipc, "_wp_create", fake_create)
+    monkeypatch.setattr(ipc, "_wp_connect", fake_connect)
+    monkeypatch.setattr(ipc, "_wp_close", fake_close)
+
+    srv = ipc.WinPipeServer("\\\\.\\pipe\\LOCAL\\cc-msg-" + "5" * 32)
+    assert len(open_handles) == ipc._WP_LISTEN_BACKLOG
+    assert len(srv._spares) == ipc._WP_LISTEN_BACKLOG - 1
+
+    accepted = []
+    for i in range(1, 21):
+        conn = srv.accept()
+        accepted.append(conn.h)
+        # Replacement was already created before handover, so open listening count never drops below backlog.
+        assert 1 + len(srv._spares) == ipc._WP_LISTEN_BACKLOG
+        conn.close()
+    assert accepted == list(range(1, 21))
+
+    srv.close()
+    srv.close()  # idempotent
+    assert srv.pending is None and srv._spares == []
+    assert open_handles == set(), f"leaked handles: {open_handles}"
+
+
+def test_win_pipe_server_init_standby_failure_closes_all_created(monkeypatch):
+    """If creating standby listening instances fails during __init__, all already-created handles are closed."""
+    created, closed = [], []
+
+    def fake_create(path, first=False):
+        if len(created) == 3:
+            raise OSError("out of handles")
+        h = 100 + len(created)
+        created.append(h)
+        return h
+
+    monkeypatch.setattr(ipc, "_wp_create", fake_create)
+    monkeypatch.setattr(ipc, "_wp_close", lambda h, connected=True, flush=False: closed.append((h, connected)))
+
+    with pytest.raises(OSError, match="out of handles"):
+        ipc.WinPipeServer("\\\\.\\pipe\\LOCAL\\cc-msg-" + "6" * 32, backlog=5)
+    assert sorted(h for h, _ in closed) == [100, 101, 102]
+    assert all(not conn for _, conn in closed)
 
 
 # --- the mirror: its record, its .key, the token on the auth line ------------------------------------------------
@@ -347,7 +413,7 @@ def test_delivery_to_a_local_pipe_harness_goes_through_the_pipe_path(win):
     p = types.SimpleNamespace(harness=lambda: rec, _deliver_pipe=lambda *a, **kw: seen.append((a, kw)) or True)
     mirror = ipc.win_pipe_name()
     assert ipc.Proxy.deliver(p, "cell01", mirror, "prompting", "hi", "m1")
-    assert seen == [((rec["messagingSocketPath"], "cell01", mirror, "prompting", "hi", "m1", None), {"target": rec})]
+    assert len(seen) == 1 and seen[0][0] == (rec["messagingSocketPath"], "cell01", mirror, "prompting", "hi", "m1", None) and seen[0][1].get("target") == rec
     fr = ipc.native_frame(mirror, "cell01", "prompting", "hi")   # the reply target the harness then vets
     assert fr["from"] == "uds:" + mirror and CC_REPLY_PIPE.match(cc_pipe_name(fr["from"][4:]))
 

@@ -62,6 +62,8 @@ func mainWindows(name, sessions, sid string) {
 		once.Do(func() {
 			fsx.UnlinkIfIno(recPath, recIno)
 			fsx.UnlinkIfIno(keyPath, keyIno)
+			// Do not call srv.close() here: CloseHandle on s.pending blocks in the Windows kernel
+			// while the main goroutine is in synchronous ConnectNamedPipe; os.Exit(0) closes all handles.
 			os.Exit(0)
 		})
 	}
@@ -131,6 +133,7 @@ func NotePipe() (path string, drain func() error, err error) {
 		return "", nil, err
 	}
 	return srv.path, func() error {
+		defer srv.close()
 		for {
 			c, err := srv.accept()
 			if err != nil {

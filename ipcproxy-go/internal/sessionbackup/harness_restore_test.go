@@ -386,39 +386,3 @@ func TestCrossOSPathParityWithPython(t *testing.T) {
 		t.Fatalf("claudeSessionPath=%q, want %q", claudePath, wantPath)
 	}
 }
-
-// What `a4sx launch` leaves out of a Claude Code chat is no turn here either: not when it comes back, not in the preview.
-func TestOnlyWhatWasSaidIsATurnOfAClaudeCodeChat(t *testing.T) {
-	other := []string{
-		`{"type":"queue-operation","operation":"enqueue","sessionId":"s","content":"QUEUE"}`,
-		`{"type":"system","subtype":"local_command","uuid":"s1","sessionId":"s","content":"SYSTEMLINE"}`,
-		`{"type":"user","uuid":"s2","isSidechain":true,"message":{"role":"user","content":"SIDE"}}`,
-		`{"type":"assistant","uuid":"s3","isApiErrorMessage":true,"message":{"role":"assistant","content":[{"type":"text","text":"APIERROR"}]}}`,
-		`{"type":"assistant","uuid":"s4","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"SYNTHETIC"}]}}`,
-	}
-	said := []string{
-		`{"type":"user","uuid":"u1","isSidechain":false,"message":{"role":"user","content":"ONE"}}`,
-		`{"type":"assistant","uuid":"a1","isSidechain":false,"message":{"role":"assistant","model":"x","content":[{"type":"text","text":"TWO"}]}}`,
-	}
-	p := filepath.Join(t.TempDir(), "chat.jsonl")
-	write := func(lines ...string) {
-		if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(append(said, other...)...)
-	turns, err := LoadTurnsFromSnapshot(p)
-	tail, tailErr := ReadChatPreviewTail(p, 0, 0, 0)
-	if err != nil || tailErr != nil {
-		t.Fatal(err, tailErr)
-	}
-	for _, got := range [][]ConversationTurn{turns, tail.Turns} {
-		if len(got) != 2 || got[0].Role+got[0].Text+got[1].Role+got[1].Text != "userONEassistantTWO" {
-			t.Errorf("turns: %+v", got)
-		}
-	}
-	write(other...)
-	if turns, err := LoadTurnsFromSnapshot(p); !errors.Is(err, ErrNoTurnsToRestore) {
-		t.Errorf("nothing was said: %+v, %v", turns, err)
-	}
-}

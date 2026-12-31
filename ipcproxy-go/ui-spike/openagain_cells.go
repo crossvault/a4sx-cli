@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -210,6 +211,10 @@ func againTargets(cells []againCell, canOpen func(kind string) bool) []openagain
 // againLaunch is what to run for the target t of this cell, and where. By itself a4sx uses the start that the rules have
 // compared with the tick; when the person asks, the last one, what is known of it, or a plain one.
 func againLaunch(c againCell, t openagain.Target) (folder string, args []string, err error) {
+	return againLaunchForOS(c, t, runtime.GOOS, status.A4SX())
+}
+
+func againLaunchForOS(c againCell, t openagain.Target, goos, prefsDir string) (folder string, args []string, err error) {
 	r := c.Last
 	if t.Asked && !c.Claude { // these commands start nothing else
 		return "", nil, errAgainNoProgram
@@ -234,6 +239,14 @@ func againLaunch(c againCell, t openagain.Target) (folder string, args []string,
 	}
 	if !t.Asked && (c.Held != "" || (r != nil && !r.SameFolder())) {
 		return "", nil, errAgainGone
+	}
+	if isMacMeshCell(goos, c.MeshID) {
+		if !hasMacReducedIsolationConsentInDir(prefsDir, c.MeshID, c.Name) {
+			return "", nil, errMacReducedIsolationRequired
+		}
+		if !slices.Contains(args, macReducedIsolationFlag) {
+			args = insertFlagBeforeSeparator(args, macReducedIsolationFlag)
+		}
 	}
 	return folder, args, nil
 }

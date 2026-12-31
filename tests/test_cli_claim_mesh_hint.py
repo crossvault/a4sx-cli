@@ -25,7 +25,7 @@ def test_new_cell_with_mesh_sends_the_mesh_as_a_hint(launcher, tmp_path, seen_ht
     assert str(_launch(_launch_ns(tmp_path, cell=None, new_cell=True, mesh=MESH))) == "stop-at-ipc-preflight"
     bodies = _starts(seen_http)
     assert len(bodies) == 1 and bodies[0]["mesh_id"] == MESH
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 def test_without_mesh_no_hint_is_sent(launcher, tmp_path, seen_http):

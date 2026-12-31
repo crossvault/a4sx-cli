@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 )
 
 type stdioProc interface {
@@ -72,8 +73,11 @@ func stdioStartProc(exe string, args []string, cwd string, env []string, stderr 
 	if stderrW != nil {
 		_ = stderrW.Close()
 	}
+	var stderrDone chan struct{}
 	if stderrR != nil {
+		stderrDone = make(chan struct{})
 		go func() {
+			defer close(stderrDone)
 			_, _ = io.Copy(stderr, stderrR)
 			if c, ok := stderr.(io.Closer); ok {
 				_ = c.Close()
@@ -83,6 +87,16 @@ func stdioStartProc(exe string, args []string, cwd string, env []string, stderr 
 	}
 	waitFn := func() {
 		_, _ = cmd.Process.Wait()
+		if stderrDone != nil {
+			timer := time.NewTimer(1 * time.Second)
+			select {
+			case <-stderrDone:
+				timer.Stop()
+			case <-timer.C:
+				_ = stderrR.Close()
+				<-stderrDone
+			}
+		}
 	}
 	return cmd.Process.Pid, &stdioUnixProc{pid: cmd.Process.Pid}, stdin, stdout, waitFn, nil
 }

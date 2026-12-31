@@ -262,23 +262,19 @@ def _scrub_file_content(raw_text: str) -> tuple[str, int]:
         scrubbed_obj, n_json = sh._scrub_json_obj(whole)
         if n_json > 0:
             if "\n" in stripped:
-                return json.dumps(scrubbed_obj, indent=2) + "\n", count + n_json
-            return json.dumps(scrubbed_obj) + "\n", count + n_json
+                return json.dumps(scrubbed_obj, ensure_ascii=False, indent=2) + "\n", count + n_json
+            return json.dumps(scrubbed_obj, ensure_ascii=False) + "\n", count + n_json
         return clean, count
 
     # Try JSONL objects (Claude Code, Codex, Grok, Antigravity).
     parsed_lines: list[dict[str, Any]] = []
-    lines, rest = clean.rstrip().split("\n"), ""
-    for lineno, raw_line in enumerate(lines, 1):
+    for raw_line in clean.splitlines():
         line = raw_line.strip()
         if not line:
             continue
         try:
             obj = json.loads(line)
         except (ValueError, RecursionError):
-            if parsed_lines and lineno == len(lines):
-                rest = raw_line   # the chat is saved while its program is writing this line
-                break
             return clean, count
         if not isinstance(obj, dict):
             return clean, count
@@ -293,7 +289,7 @@ def _scrub_file_content(raw_text: str) -> tuple[str, int]:
         scrubbed_lines.append(sobj)
         n_jsonl += cnt
     if n_jsonl > 0:
-        return "".join(json.dumps(r) + "\n" for r in scrubbed_lines) + rest, count + n_jsonl
+        return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in scrubbed_lines), count + n_jsonl
     return clean, count
 
 
@@ -971,7 +967,7 @@ def _extract_source_session_id(prog_id: str, content: str, rel_path: str) -> str
                     return sid
         except (ValueError, RecursionError):
             pass
-    for raw_line in stripped.split("\n"):
+    for raw_line in stripped.splitlines():
         line = raw_line.strip()
         if not line:
             continue
@@ -1060,9 +1056,7 @@ def restore_backup(
         clean_content, _ = _scrub_file_content(str(f.get("content", "")))
         if primary_file is None:
             primary_file = (rel, clean_content)
-        # a name of a4sx's own, in no folder: no program takes the file for its settings. The number keeps two names apart
-        name = rel.split("/")[-1].encode("utf-8")[-200:].decode("utf-8", "ignore")
-        full = target_dir / f"restored-{len(file_plan) + 1}-{name}"
+        full = target_dir / Path(*rel.split("/"))
         _check_no_symlink_ancestors(full, stop_at=target_dir)
         file_plan.append((full, clean_content.encode("utf-8")))
 
@@ -1167,7 +1161,6 @@ def restore_backup(
                     if sh.USER_FACING_STRINGS["opencode_sqlite_refused"] in str(exc):
                         raise BackupError(str(exc)) from exc
                     harness_warnings.append(str(exc))
-                    limitation = ""   # it says how a chat comes back
                 except sh.SessionHarnessError as exc:
                     raise BackupError(str(exc)) from exc
 

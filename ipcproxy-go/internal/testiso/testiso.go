@@ -79,6 +79,9 @@ func init() {
 	}
 }
 
+// realHomeFn returns the real home directory from the OS user database (overridable in unit tests).
+var realHomeFn = func() string { return hostpath.Real().Home }
+
 // isHelper reports whether a test started this process below its root r: Setup made r, and HOME (which a test may have
 // set to a folder of its own, or removed) isn't the person's.
 func isHelper(r string) bool {
@@ -89,7 +92,11 @@ func isHelper(r string) bool {
 		return false
 	}
 	home, err := os.UserHomeDir()
-	return err != nil || !sameDir(home, hostpath.Real().Home)
+	if err != nil || underDir(r, home) {
+		return true
+	}
+	realHome := realHomeFn()
+	return realHome == "" || !sameDir(home, realHome)
 }
 
 func sameDir(a, b string) bool {
@@ -261,19 +268,27 @@ func Main(m *testing.M) int {
 	return watch.Verify(m.Run())
 }
 
-// Under reports whether path is inside the root.
-func Under(path string) bool {
-	if root == "" || path == "" {
+// underDir reports whether path is inside base.
+func underDir(base, path string) bool {
+	if base == "" || path == "" {
 		return false
 	}
-	p, _ := filepath.Abs(path)
-	relBase, relTarget := root, p
-	if runtime.GOOS == "windows" {
-		relBase = strings.ToLower(relBase)
-		relTarget = strings.ToLower(relTarget)
+	b, err1 := filepath.Abs(base)
+	p, err2 := filepath.Abs(path)
+	if err1 != nil || err2 != nil {
+		return false
 	}
-	rel, err := filepath.Rel(relBase, relTarget)
+	if runtime.GOOS == "windows" {
+		b = strings.ToLower(b)
+		p = strings.ToLower(p)
+	}
+	rel, err := filepath.Rel(b, p)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// Under reports whether path is inside the root.
+func Under(path string) bool {
+	return underDir(root, path)
 }
 
 // Check fails t unless this process is isolated: the guard each package's tests run (with its own resolved

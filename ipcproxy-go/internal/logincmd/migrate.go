@@ -31,8 +31,10 @@ func startup(s cli.Streams) error { return Startup(s) }
 func Startup(s cli.Streams) error {
 	migrateConfig(s)
 	nw, old := cli.CfgDirs()
-	cfgDirPrivate(nw)
-	cfgDirPrivate(old) // it keeps its copy of everything
+	pf.EnsureStandardFolderPermsWithOptions(cli.StateA4sx(), nw, old, s.Err, pf.FolderPermOptions{
+		FallbackNoteDirs: []string{nw, old},
+		JSONOutput:       cli.IsJSONInvocation(),
+	})
 	_, err := rewriteLegacyBase(cli.LibFile())
 	return err
 }

@@ -183,6 +183,7 @@ func (ep *agyEndpoint) start() error {
 	ep.lnAddr = ln.Addr()
 	ep.port = ln.Addr().(*net.TCPAddr).Port
 	ep.srv = &http.Server{Handler: ep, ReadHeaderTimeout: AttachReqTimeout, MaxHeaderBytes: AttachHeaderMax}
+	ep.markStarted()
 	go func() { _ = ep.srv.Serve(ln) }()
 	ep.armPersistedBrakeTimers()
 	if err := ep.writeState(); err != nil {

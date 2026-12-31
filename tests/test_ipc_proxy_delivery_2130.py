@@ -581,7 +581,7 @@ def test_the_launcher_passes_the_hint_only_to_a_proxy_that_takes_it(amdx):
 def test_the_ipc_proxy_sha_is_restamped(amdx):
     import hashlib
     assert amdx.IPC_PROXY_SHA == hashlib.sha256(PROXY.read_bytes()).hexdigest()
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 # ---- `a4sx mesh deliveries` ---------------------------------------------------------------------------------------------

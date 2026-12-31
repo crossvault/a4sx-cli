@@ -645,11 +645,11 @@ const busyCells = new Map(), cellIndex = new Map([["alpha", { instance_id: "ins_
 const render = () => {}, loadSnap = () => {}, loadRepairCards = () => {};
 const showToast = (r) => toasts.push(r.summary);
 const openConfirmModal = (opts) => confirms.push(opts);
-let stopRes = { ok: true, status: "ok", summary: "Stopped" };
+let restartRes = { ok: true, status: "ok", summary: "Restarted alpha.", data: { stopped: true, mesh_id: "msh_1" } };
 let startRes = { ok: true, status: "ok", summary: "alpha is back online." };
 const call = async (method, ...args) => {
   calls.push([method, ...args]);
-  if (method === "StopCellInMesh") return stopRes;
+  if (method === "RestartCell") return restartRes;
   if (method === "ReconnectCell") return startRes;
   throw new Error("unexpected RPC: " + method);
 };
@@ -680,34 +680,55 @@ let lastRepairActionStatus = null;
     console.log("unexpected confirm label:", c.confirmLabel); process.exit(1);
   }
 
-  // 3. Happy path after confirm: stops + reconnects and updates inline status + toast.
+  // 3. Happy path after confirm: calls RestartCell with resolved mesh + instanceID and updates inline status + toast.
   await c.onConfirm();
-  if (JSON.stringify(calls) !== JSON.stringify([["StopCellInMesh", "alpha", "msh_1"], ["ReconnectCell", "alpha", "msh_1", "ins_1"]])) {
+  if (JSON.stringify(calls) !== JSON.stringify([["RestartCell", "alpha", "msh_1", "ins_1"]])) {
     console.log("bad calls:", calls); process.exit(1);
   }
-  if (!statusNode || !statusNode.textContent.includes("alpha is back online.")) {
+  if (!statusNode || !statusNode.textContent.includes("Restarted alpha.")) {
     console.log("bad statusNode:", statusNode); process.exit(1);
   }
-  if (!toasts.length || !toasts[toasts.length - 1].includes("alpha is back online.")) {
+  if (!toasts.length || !toasts[toasts.length - 1].includes("Restarted alpha.")) {
     console.log("bad toasts:", toasts); process.exit(1);
   }
 
-  // 4. Stop failure surfaces plain-language error and never calls ReconnectCell.
+  // 3b. Action with act.cell but no act.mesh_id resolves mesh from snap.proxies (never "standalone").
+  const resolved = resolveRepairCellTarget({ id: "restart-cell", cell: "alpha" });
+  if (!resolved || resolved.meshID !== "msh_1") {
+    console.log("resolveRepairCellTarget did not resolve mesh_id:", resolved); process.exit(1);
+  }
+
+  // 3c. Two cells of one name, second chosen: second's mesh goes to RestartCell.
+  snap = { proxies: { "alpha:1": { cell: "alpha", mesh_id: "msh_1" }, "alpha:2": { cell: "alpha", mesh_id: "msh_2" } } };
+  selectedItem = { kind: "cell", id: "alpha", meshID: "msh_2" };
+  const twinResolved = resolveRepairCellTarget({ id: "restart-cell", kind: "rpc", target: "RestartCell" });
+  if (!twinResolved || twinResolved.meshID !== "msh_2") {
+    console.log("twin selectedItem resolved wrong mesh:", twinResolved); process.exit(1);
+  }
+  calls.length = 0; confirms.length = 0;
+  await runRepairAction({ id: "restart-cell", kind: "rpc", target: "RestartCell" });
+  await confirms[0].onConfirm();
+  if (calls.length !== 1 || calls[0][0] !== "RestartCell" || calls[0][2] !== "msh_2") {
+    console.log("twin RestartCell did not receive second mesh msh_2:", calls); process.exit(1);
+  }
+  snap = { proxies: { alpha: { cell: "alpha", mesh_id: "msh_1" } } };
+  selectedItem = null;
+
+  // 4. Preflight/stop failure (stopped: false) surfaces plain-language error and never offers Start fallback.
   calls.length = 0; toasts.length = 0; confirms.length = 0;
-  stopRes = { ok: false, status: "error", summary: "permission denied" };
+  restartRes = { ok: false, status: "error", summary: "permission denied", data: { stopped: false } };
   await runRepairAction({ id: "restart-cell", kind: "rpc", target: "AttachCell" });
   await confirms[0].onConfirm();
-  if (calls.length !== 1 || calls[0][0] !== "StopCellInMesh") {
-    console.log("should not reconnect after stop failure:", calls); process.exit(1);
+  if (calls.length !== 1 || calls[0][0] !== "RestartCell") {
+    console.log("unexpected calls on preflight/stop failure:", calls); process.exit(1);
   }
   if (!statusNode.textContent.includes("Couldn't restart") || !statusNode.textContent.includes("permission denied")) {
     console.log("missing stop error feedback:", statusNode.textContent); process.exit(1);
   }
 
-  // 5. Start failure after stopping shows clear message + inline "Start" button that calls ReconnectCell.
+  // 5. Start failure after stopping (stopped: true) shows clear message + inline "Start" button that calls ReconnectCell.
   calls.length = 0; toasts.length = 0; confirms.length = 0;
-  stopRes = { ok: true, status: "ok", summary: "Stopped" };
-  startRes = { ok: false, status: "error", summary: "port busy" };
+  restartRes = { ok: false, status: "error", summary: "Stopped alpha, but couldn't start it again: port busy", data: { stopped: true, mesh_id: "msh_1" } };
   await runRepairAction({ id: "restart-cell", kind: "rpc", target: "AttachCell" });
   await confirms[0].onConfirm();
   if (!statusNode.textContent.includes("Stopped") || !statusNode.textContent.includes("couldn't start it again") || !statusNode.textContent.includes("port busy")) {
@@ -762,21 +783,21 @@ func TestRepairRestartCellSafetyContract(t *testing.T) {
 	}
 	block := src[idx : idx+end]
 
-	// 1. Managed-only guard must run before openConfirmModal and StopCellInMesh.
+	// 1. Managed-only guard must run before openConfirmModal and RestartCell RPC.
 	guardIdx := strings.Index(block, "if (!canRestartManagedCell(target))")
 	confirmIdx := strings.Index(block, "openConfirmModal({")
-	stopIdx := strings.Index(block, `call("StopCellInMesh"`)
+	restartIdx := strings.Index(block, `call("RestartCell"`)
 	if guardIdx < 0 {
 		t.Fatal("RestartCell must check canRestartManagedCell(target)")
 	}
 	if confirmIdx < 0 {
 		t.Fatal("RestartCell must call openConfirmModal before stopping")
 	}
-	if stopIdx < 0 {
-		t.Fatal("RestartCell must call StopCellInMesh inside onConfirm")
+	if restartIdx < 0 {
+		t.Fatal("RestartCell must call RestartCell RPC inside onConfirm handler")
 	}
-	if !(guardIdx < confirmIdx && confirmIdx < stopIdx) {
-		t.Fatalf("order violation: guard=%d confirm=%d stop=%d (want guard < confirm < stop)", guardIdx, confirmIdx, stopIdx)
+	if !(guardIdx < confirmIdx) || !strings.Contains(block, "onConfirm: executeRestart") {
+		t.Fatalf("order violation: guard=%d confirm=%d (want guard < confirm and onConfirm: executeRestart)", guardIdx, confirmIdx)
 	}
 	if !strings.Contains(block, "didn't start it") {
 		t.Fatal("unmanaged refusal must explain in plain language that this app didn't start the cell")
@@ -799,8 +820,11 @@ func TestRepairRestartCellSafetyContract(t *testing.T) {
 	if !strings.Contains(block, "couldn't start it again") {
 		t.Fatal("RestartCell must say clearly when start fails after stopping")
 	}
-	if strings.Count(block, "noteRepair(msg, true, startFallback)") < 2 {
-		t.Fatal("RestartCell must pass startFallback on both !ok and thrown error after stop")
+	if !strings.Contains(block, "noteRepair(msg, true, startFallback)") {
+		t.Fatal("RestartCell must pass startFallback when stopped and start fails")
+	}
+	if strings.Count(block, "confirmMacReducedIsolation(") < 2 {
+		t.Fatal("RestartCell and its Start fallback must prompt for Mac reduced-isolation consent")
 	}
 	if !strings.Contains(src, "setRepairActionStatus(lastRepairActionStatus.text, lastRepairActionStatus.isError, lastRepairActionStatus.action)") {
 		t.Fatal("loadRepairCards must preserve the inline status action button")

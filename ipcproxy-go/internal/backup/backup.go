@@ -1061,16 +1061,13 @@ func Restore(opts RestoreOptions) (*RestoreResult, error) {
 		data []byte
 	}
 	var plan []pendingFile
-	for i, f := range snap.Files {
+	for _, f := range snap.Files {
 		rel, err := ValidateRelPath(f.RelPath)
 		if err != nil {
 			return nil, fmt.Errorf("unsafe path in backup: %w", err)
 		}
 		cleanContent, _ := ScrubText(f.Content)
-		// a name of a4sx's own, in no folder: no program takes the file for its settings. The number keeps two names apart
-		name := filepath.Base(rel)
-		name = strings.ToValidUTF8(name[max(0, len(name)-200):], "")
-		full := filepath.Join(destDir, fmt.Sprintf("restored-%d-%s", i+1, name))
+		full := filepath.Join(destDir, filepath.FromSlash(rel))
 		if err := checkNoSymlinkUnder(destDir, full); err != nil {
 			return nil, fmt.Errorf("unsafe restore target path: %w", err)
 		}

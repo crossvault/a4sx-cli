@@ -89,6 +89,9 @@ type UI struct {
 	notifier                *cellNotifyHook
 	reconnect               *reconnectWatcher
 	reconnectCellFn         func(status.CellTarget) status.ActionResult
+	stopCellInMeshFn        func(cellName, meshID string) status.ActionResult
+	restartWaitTimeout      time.Duration
+	restartPollInterval     time.Duration
 	saveAction              *uiSaveAction
 	savedCatalog            *sessionbackup.Catalog
 	savedNowFn              func() time.Time
@@ -115,6 +118,7 @@ type UI struct {
 	sidebarScanCacheItems   []sessionbackup.SidebarChat
 	launchCellFn            func(context.Context, SidebarCellExecRequest) error
 	openTerminalFn          func(dir, exe string, args []string) error
+	checkCellStartFn        func(ctx context.Context, plan sidebarCellExecPlan, req SidebarCellExecRequest) error
 	pollCellRunningFn       func(cellName string, after time.Time) bool
 	launchWaitTimeout       time.Duration
 	launchPollInterval      time.Duration
@@ -329,6 +333,9 @@ func (u *UI) StopCell(cellName string) status.ActionResult {
 
 // StopCellInMesh stops a local cell scoped by meshID (or "standalone") and refreshes the snapshot.
 func (u *UI) StopCellInMesh(cellName, meshID string) status.ActionResult {
+	if u.stopCellInMeshFn != nil {
+		return u.stopCellInMeshFn(cellName, meshID)
+	}
 	res := u.actionRunner().StopCellInMesh(context.Background(), cellName, meshID)
 	if res.OK || (res.Cell != "" && !res.Unavailable) {
 		u.refresh()

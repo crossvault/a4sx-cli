@@ -14,11 +14,9 @@ import (
 // SocketPath refuses a socket below a folder that a group can write to, and with a umask of 002 (Ubuntu's default) every
 // t.TempDir() is such a folder.
 func TestMain(m *testing.M) {
-	syscall.Umask(0o022)
-	for _, k := range []string{"CODEX_STDIO_HELPER_MODE", "GROK_STDIO_HELPER_MODE", "OPENCODE_STDIO_HELPER_MODE"} {
-		if os.Getenv(k) != "" { // a stand-in program below a test: testiso would start `go env`, which writes into the test's home folder
-			os.Exit(m.Run())
-		}
+	if runStdioHelperIfRequested() {
+		os.Exit(0)
 	}
+	syscall.Umask(0o022)
 	os.Exit(testiso.Main(m))
 }

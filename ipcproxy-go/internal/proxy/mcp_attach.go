@@ -221,8 +221,8 @@ func (ep *mcpAttachEndpoint) sendWithMsgID(to, text any, msgID string, pid int, 
 	if strings.Contains(textS, EnvTag) {
 		return 400, pyjson.Obj{{K: "error", V: "bad"}}
 	}
-	if !p.WantMirror(toS) {
-		if ans, ok := p.relayCapRefusal(toS, msgID); ok {
+	if ready, ans, hasCap := ep.waitForPeer(toS, msgID); !ready {
+		if hasCap {
 			return 200, ans
 		}
 		return 404, pyjson.Obj{{K: "error", V: "no_peer"}}
@@ -489,6 +489,7 @@ func (ep *mcpAttachEndpoint) start() error {
 	ep.lnAddr = ln.Addr()
 	ep.port = ln.Addr().(*net.TCPAddr).Port
 	ep.srv = &http.Server{Handler: ep, ReadHeaderTimeout: AttachReqTimeout, MaxHeaderBytes: AttachHeaderMax}
+	ep.markStarted()
 	go func() { _ = ep.srv.Serve(ln) }()
 	ep.armPersistedBrakeTimers()
 	if err := ep.writeState(); err != nil {

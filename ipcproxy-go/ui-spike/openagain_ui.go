@@ -85,8 +85,10 @@ type AgainView struct {
 	NeedsInstall  bool       `json:"needs_install"`
 	Rows          []AgainRow `json:"rows"`
 	Error         string     `json:"error"`
-	Detail        string     `json:"detail"`
-	DetailMessage string     `json:"detail_message,omitempty"`
+	Detail             string     `json:"detail"`
+	DetailMessage      string     `json:"detail_message,omitempty"`
+	MacConsentMeshID   string     `json:"mac_consent_mesh_id,omitempty"`
+	MacConsentCellName string     `json:"mac_consent_cell_name,omitempty"`
 }
 
 func newAgainUI(u *UI, sys openagain.System) *againUI {
@@ -202,6 +204,12 @@ func (u *UI) OpenAgainNow(cell string) AgainView {
 		v.Error = "not_opened"
 		v.Detail = openAgainSafeCode(err.Error())
 		v.DetailMessage = explainOpenAgainCode(err.Error())
+		if errors.Is(err, errMacReducedIsolationRequired) {
+			if cs := againCells([]string{cell}); len(cs) == 1 {
+				v.MacConsentMeshID = cs[0].MeshID
+				v.MacConsentCellName = cs[0].Name
+			}
+		}
 	}
 	return v
 }
@@ -247,6 +255,8 @@ func explainOpenAgainCode(raw string) string {
 		return status.TextOpenAgainNoDisplay
 	case "no_terminal":
 		return status.TextOpenAgainNoTerminal
+	case "mac_reduced_isolation_required":
+		return MacReducedIsolationConsentBody
 	case "refused":
 		switch strings.TrimSpace(rest) {
 		case "2", "3", "-10822", "-10827":
@@ -382,7 +392,7 @@ func openAgainSafeCode(raw string) string {
 	what = strings.TrimSpace(what)
 	rest = strings.TrimSpace(rest)
 	switch what {
-	case "gone", "no_folder", "no_display", "no_terminal", "not_here", "not_signed", "no_answer", "ended", "no_session", "no_target", "no_program", "not_safe", "older":
+	case "gone", "no_folder", "no_display", "no_terminal", "not_here", "not_signed", "no_answer", "ended", "no_session", "no_target", "no_program", "not_safe", "older", "mac_reduced_isolation_required":
 		return what
 	case "no display":
 		return "no_display"

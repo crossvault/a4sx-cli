@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/agyattach"
+	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/cli"
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/install"
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/launch"
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/pf"
@@ -28,37 +29,39 @@ const (
 	sidebarStateMaxBytes   = 64 * 1024
 
 	// Plain-language copy for S4 sidebar launch, switch, open, and delete actions.
-	SidebarFirstLaunchConsentTitle  = "Before starting your first cell"
-	SidebarFirstLaunchConsentBody   = "A cell can receive messages from your mesh and reply on its own inside this folder. Your original chat stays untouched; you can stop the cell at any time."
-	SidebarStopConfirmFmt           = "%s is currently running on %s. Only one copy of this cell can run at a time. Confirm to stop it before starting it in %s; your old chat stays untouched."
-	SidebarStopFailedFmt            = "Could not stop %s on %s before switching (%v). No second copy has started, and your old chat stays untouched."
-	SidebarMissingHistoryErr        = "No conversation history was found to carry over into this launch."
-	SidebarLaunchFailedFmt          = "Could not start cell %q: %v. Your old chat stays untouched."
-	SidebarOpenPlainFailedFmt       = "Could not open %s: %v. Your old chat stays untouched."
-	SidebarOpenPlainNoProgramFmt    = "%s isn't installed on this computer."
-	SidebarOpenPlainNoFolderErr     = "The folder for this chat wasn't found on this computer."
-	SidebarOpenPlainAlreadyErr      = "This chat is already opening. Wait a moment and press Refresh."
+	SidebarFirstLaunchConsentTitle     = "Before starting your first cell"
+	SidebarFirstLaunchConsentBody      = "A cell can receive messages from your mesh and reply on its own inside this folder. Your original chat stays untouched; you can stop the cell at any time."
+	SidebarStopConfirmFmt              = "%s is currently running on %s. Only one copy of this cell can run at a time. Confirm to stop it before starting it in %s; your old chat stays untouched."
+	SidebarStopFailedFmt               = "Could not stop %s on %s before switching (%v). No second copy has started, and your old chat stays untouched."
+	SidebarMissingHistoryErr           = "No conversation history was found to carry over into this launch."
+	SidebarLaunchFailedFmt             = "Could not start cell %q: %v. Your old chat stays untouched."
+	SidebarOpenPlainFailedFmt          = "Could not open %s: %v. Your old chat stays untouched."
+	SidebarOpenPlainNoProgramFmt       = "%s isn't installed on this computer."
+	SidebarOpenPlainNoFolderErr        = "The folder for this chat wasn't found on this computer."
+	SidebarOpenPlainAlreadyErr         = "This chat is already opening. Wait a moment and press Refresh."
 	SidebarDeleteCellWhatGoes          = "The cell entry is removed from your sidebar and stopped if it is running."
 	SidebarDeleteCellWhatStays         = "Your local chat history files, saved chats, and project folder stay untouched on this computer."
 	SidebarDeleteCellWhatStaysNoBackup = "Your local chat history files and project folder stay untouched on this computer."
 	SidebarDeleteChatWhatGoes          = "This chat is removed from your sidebar list."
 	SidebarDeleteChatWhatStays         = "Your original chat history in the program, saved chats, and project folder stay untouched on this computer."
 	SidebarDeleteChatWhatStaysNoBackup = "Your original chat history in the program and your project folder stay untouched on this computer."
-	SidebarDeleteConfirmFmt         = "Remove %q from your sidebar? %s %s"
-	SidebarDeleteMissingIDErr       = "Choose a chat before removing it from the sidebar."
-	SidebarDeleteCellNotFoundErr    = "Couldn't find this cell any more, so nothing was stopped or removed."
-	SidebarCellListUnreadErr        = "a4sx couldn't read which cells are running, so nothing was stopped or removed. Please try again in a moment."
-	SidebarDeleteRemovedFmt         = "Removed %q from the sidebar."
-	SidebarLauncherMissingFmt       = "%s cell launch requires the Python a4sx CLI (amdx.py)"
-	SidebarAgyWinLauncherMissingFmt = "%s cells on Windows need a4sx.exe, which wasn't found on this computer"
-	SidebarAnyLauncherMissingErr    = "neither a native a4sx binary nor the Python a4sx CLI (amdx.py) was found on this computer"
-	SidebarLaunchUnsupportedOSFmt   = "%s cells cannot be launched on %s yet"
-	SidebarLaunchNoOwnCLIErr        = "a4sx is missing from the app or was changed, so no cell can be started: install the app again"
-	SidebarLaunchAgyThereErr        = "a4sx can't start Antigravity cells from here. Open the chat in Antigravity instead."
-	SidebarLaunchTwinErr            = "Another cell on this computer has the same name, and a4sx can't tell the two apart. Nothing was stopped or started."
-	SidebarLaunchNoMeshFmt          = "%s needs a cell that is in a mesh, and this one isn't in one yet"
-	SidebarLaunchStartingMsg        = "Starting…"
-	SidebarLaunchNotStartedErr      = "The cell hasn't started yet. Look in its window for the reason."
+	SidebarDeleteConfirmFmt            = "Remove %q from your sidebar? %s %s"
+	SidebarDeleteMissingIDErr          = "Choose a chat before removing it from the sidebar."
+	SidebarDeleteCellNotFoundErr       = "Couldn't find this cell any more, so nothing was stopped or removed."
+	SidebarCellListUnreadErr           = "a4sx couldn't read which cells are running, so nothing was stopped or removed. Please try again in a moment."
+	SidebarDeleteRemovedFmt            = "Removed %q from the sidebar."
+	SidebarLauncherMissingFmt          = "%s cell launch requires the Python a4sx CLI (amdx.py)"
+	SidebarAgyWinLauncherMissingFmt    = "%s cells on Windows need a4sx.exe, which wasn't found on this computer"
+	SidebarAnyLauncherMissingErr       = "neither a native a4sx binary nor the Python a4sx CLI (amdx.py) was found on this computer"
+	SidebarLaunchUnsupportedOSFmt      = "%s cells cannot be launched on %s yet"
+	SidebarLaunchNoOwnCLIErr           = "a4sx is missing from the app or was changed, so no cell can be started: install the app again"
+	SidebarLaunchAgyThereErr           = "a4sx can't start Antigravity cells from here. Open the chat in Antigravity instead."
+	SidebarLaunchTwinErr               = "Another cell on this computer has the same name, and a4sx can't tell the two apart. Nothing was stopped or started."
+	SidebarLaunchNoMeshFmt             = "%s needs a cell that is in a mesh, and this one isn't in one yet"
+	SidebarLaunchStartingMsg           = "Starting…"
+	SidebarLaunchNoFolderKnownFmt      = "a4sx can't find the folder %s last ran in. Run this in a terminal, in the folder you want: %s"
+	SidebarLaunchNoFolderAllowFmt      = "a4sx can't find the folder %s last ran in. Choose \"Allow reduced isolation…\" for this cell, then try again: a4sx shows you the command to run."
+	SidebarLaunchNotStartedErr         = "The cell hasn't started yet. Look in its window for the reason."
 
 	defaultSidebarLaunchTimeout      = 30 * time.Second
 	defaultSidebarLaunchPollInterval = 200 * time.Millisecond
@@ -73,15 +76,17 @@ var errSidebarLaunchNotStarted = errors.New(SidebarLaunchNotStartedErr)
 
 // SidebarCellExecRequest is passed to UI.launchCellFn (or the default `a4sx launch --cell` runner).
 type SidebarCellExecRequest struct {
-	CellName      string   `json:"cell_name"`
-	MeshID        string   `json:"mesh_id,omitempty"`
-	InstanceID    string   `json:"instance_id,omitempty"`
-	Program       string   `json:"program"`
-	HarnessKey    string   `json:"harness_key"`
-	SessionID     string   `json:"session_id"`
-	RestoredPath  string   `json:"restored_path"`
-	WorkDir       string   `json:"work_dir"`
-	LaunchCommand []string `json:"launch_command"`
+	CellName                  string   `json:"cell_name"`
+	MeshID                    string   `json:"mesh_id,omitempty"`
+	InstanceID                string   `json:"instance_id,omitempty"`
+	Program                   string   `json:"program"`
+	HarnessKey                string   `json:"harness_key"`
+	SessionID                 string   `json:"session_id"`
+	RestoredPath              string   `json:"restored_path"`
+	WorkDir                   string   `json:"work_dir"`
+	LaunchCommand             []string `json:"launch_command"`
+	LocalLogin                bool     `json:"local_login,omitempty"`
+	AcceptMacReducedIsolation bool     `json:"accept_mac_reduced_isolation,omitempty"`
 }
 
 // SidebarPlainExecRequest is passed to UI.openPlainFn (or the default plain program opener).
@@ -96,29 +101,32 @@ type SidebarPlainExecRequest struct {
 
 // SidebarLaunchResult is returned by UI.LaunchChatAsCell and UI.OpenChatPlain.
 type SidebarLaunchResult struct {
-	OK                      bool     `json:"ok"`
-	Mode                    string   `json:"mode,omitempty"`
-	Program                 string   `json:"program,omitempty"`
-	HarnessKey              string   `json:"harness_key,omitempty"`
-	CellName                string   `json:"cell_name,omitempty"`
-	SessionID               string   `json:"session_id,omitempty"`
-	RestoredPath            string   `json:"restored_path,omitempty"`
-	CellSlotDir             string   `json:"cell_slot_dir,omitempty"`
-	TurnsRestored           int      `json:"turns_restored,omitempty"`
-	LaunchCommand           []string `json:"launch_command,omitempty"`
-	LimitationNote          string   `json:"limitation_note,omitempty"`
-	CrossProgram            bool     `json:"cross_program,omitempty"`
-	OldCellStopped          bool     `json:"old_cell_stopped,omitempty"`
-	OldChatPreserved        bool     `json:"old_chat_preserved"`
-	NeedsFirstLaunchConsent bool     `json:"needs_first_launch_consent,omitempty"`
-	FirstLaunchConsentTitle string   `json:"first_launch_consent_title,omitempty"`
-	FirstLaunchConsentBody  string   `json:"first_launch_consent_body,omitempty"`
-	NeedsStopConfirm        bool     `json:"needs_stop_confirm,omitempty"`
-	RunningCellName         string   `json:"running_cell_name,omitempty"`
-	RunningHost             string   `json:"running_host,omitempty"`
-	Summary                 string   `json:"summary,omitempty"`
-	Detail                  string   `json:"detail,omitempty"`
-	Error                   string   `json:"error,omitempty"`
+	OK                              bool     `json:"ok"`
+	Mode                            string   `json:"mode,omitempty"`
+	Program                         string   `json:"program,omitempty"`
+	HarnessKey                      string   `json:"harness_key,omitempty"`
+	CellName                        string   `json:"cell_name,omitempty"`
+	SessionID                       string   `json:"session_id,omitempty"`
+	RestoredPath                    string   `json:"restored_path,omitempty"`
+	CellSlotDir                     string   `json:"cell_slot_dir,omitempty"`
+	TurnsRestored                   int      `json:"turns_restored,omitempty"`
+	LaunchCommand                   []string `json:"launch_command,omitempty"`
+	LimitationNote                  string   `json:"limitation_note,omitempty"`
+	CrossProgram                    bool     `json:"cross_program,omitempty"`
+	OldCellStopped                  bool     `json:"old_cell_stopped,omitempty"`
+	OldChatPreserved                bool     `json:"old_chat_preserved"`
+	NeedsFirstLaunchConsent         bool     `json:"needs_first_launch_consent,omitempty"`
+	FirstLaunchConsentTitle         string   `json:"first_launch_consent_title,omitempty"`
+	FirstLaunchConsentBody          string   `json:"first_launch_consent_body,omitempty"`
+	NeedsMacReducedIsolationConsent bool     `json:"needs_mac_reduced_isolation_consent,omitempty"`
+	MacReducedIsolationConsentTitle string   `json:"mac_reduced_isolation_consent_title,omitempty"`
+	MacReducedIsolationConsentBody  string   `json:"mac_reduced_isolation_consent_body,omitempty"`
+	NeedsStopConfirm                bool     `json:"needs_stop_confirm,omitempty"`
+	RunningCellName                 string   `json:"running_cell_name,omitempty"`
+	RunningHost                     string   `json:"running_host,omitempty"`
+	Summary                         string   `json:"summary,omitempty"`
+	Detail                          string   `json:"detail,omitempty"`
+	Error                           string   `json:"error,omitempty"`
 }
 
 // SidebarDeleteResult is returned by UI.DeleteSidebarChat.
@@ -421,9 +429,10 @@ func (u *UI) LaunchChatAsCell(req SidebarLaunchRequest) SidebarLaunchResult {
 
 	// 4.4. Know which cell to start again BEFORE stopping it: another one may have the same name in another mesh.
 	snap := u.currentSnapshot()
+	localCells := extractLocalCells(snap.Cells)
 	launchMeshID := strings.TrimSpace(req.MeshID)
 	if req.IsCell {
-		mesh, ok := sidebarCellMesh(extractLocalCells(snap.Cells), cellName, req.MeshID, req.InstanceID)
+		mesh, ok := sidebarCellMesh(localCells, cellName, req.MeshID, req.InstanceID)
 		if !ok {
 			return SidebarLaunchResult{
 				OK:               false,
@@ -440,6 +449,73 @@ func (u *UI) LaunchChatAsCell(req SidebarLaunchRequest) SidebarLaunchResult {
 		launchMeshID = mesh
 	}
 
+	// 4.45. On macOS, mesh cells require explicit per-cell consent before passing --mesh-reduced-isolation.
+	// Persist consent only after preflight, stop, restore, and launch all succeed.
+	needMacConsent := isMacMeshCell(u.currentGOOS(), launchMeshID) && !u.HasMacReducedIsolationConsent(launchMeshID, cellName)
+	if needMacConsent {
+		if !req.AcceptMacReducedIsolation {
+			return SidebarLaunchResult{
+				OK:                              false,
+				Mode:                            string(sessionbackup.RestoreModeCell),
+				Program:                         targetProgram,
+				CellName:                        cellName,
+				RunningCellName:                 cellName,
+				RunningHost:                     liveHost,
+				CrossProgram:                    crossProgram,
+				OldChatPreserved:                true,
+				NeedsMacReducedIsolationConsent: true,
+				MacReducedIsolationConsentTitle: MacReducedIsolationConsentTitle,
+				MacReducedIsolationConsentBody:  MacReducedIsolationConsentBody,
+				Error:                           MacReducedIsolationConsentBody,
+			}
+		}
+		if _, err := macReducedIsolationCellKey(launchMeshID, cellName); err != nil {
+			return SidebarLaunchResult{
+				OK:               false,
+				Mode:             string(sessionbackup.RestoreModeCell),
+				Program:          targetProgram,
+				CellName:         cellName,
+				CrossProgram:     crossProgram,
+				OldChatPreserved: true,
+				Error:            err.Error(),
+			}
+		}
+	}
+
+	// 4.47. Never start without an existing folder on disk (refuse empty or missing folder BEFORE stopping).
+	folderInst := ""
+	if req.IsCell { // another cell's record says nothing about a chat that isn't a cell yet
+		folderInst = sidebarCellInstanceID(localCells, cellName, launchMeshID, req.InstanceID)
+	}
+	folderHarness := targetProgram
+	if targetCap, capErr := sessionbackup.ProgramCapabilityFor(targetProgram); capErr == nil {
+		folderHarness = targetCap.HarnessKey
+	}
+	workDir, noFolder := u.cellStartFolder(folderHarness, workDir, cellName, launchMeshID, folderInst)
+	if noFolder != "" {
+		return SidebarLaunchResult{
+			OK:               false,
+			Mode:             string(sessionbackup.RestoreModeCell),
+			Program:          targetProgram,
+			CellName:         cellName,
+			RunningCellName:  cellName,
+			RunningHost:      liveHost,
+			CrossProgram:     crossProgram,
+			OldChatPreserved: true,
+			Error:            noFolder,
+		}
+	}
+
+	// 4.48. Read the cell's --local-login record BEFORE stopping it (only when targeting Claude Code).
+	launchLocalLogin := false
+	if req.IsCell {
+		if targetCap, capErr := sessionbackup.ProgramCapabilityFor(targetProgram); capErr == nil &&
+			normalizeSidebarHarnessKey(targetCap.HarnessKey) == "claude" {
+			recordInstID := sidebarCellInstanceID(localCells, cellName, launchMeshID, req.InstanceID)
+			launchLocalLogin = cellLastStartLocalLogin(cellName, launchMeshID, recordInstID)
+		}
+	}
+
 	// 4.5. Verify a working launcher exists for the target program BEFORE stopping any running cell.
 	if u.launchCellFn == nil {
 		targetCap, capErr := sessionbackup.ProgramCapabilityFor(targetProgram)
@@ -454,12 +530,16 @@ func (u *UI) LaunchChatAsCell(req SidebarLaunchRequest) SidebarLaunchResult {
 				Error:            fmt.Sprintf(SidebarLaunchFailedFmt, cellName, capErr),
 			}
 		}
-		if _, planErr := u.planSidebarCellLaunch(SidebarCellExecRequest{
-			CellName:   cellName,
-			MeshID:     launchMeshID,
-			Program:    targetProgram,
-			HarnessKey: targetCap.HarnessKey,
-		}); planErr != nil {
+		planReq := SidebarCellExecRequest{
+			CellName:                  cellName,
+			MeshID:                    launchMeshID,
+			Program:                   targetProgram,
+			HarnessKey:                targetCap.HarnessKey,
+			LocalLogin:                launchLocalLogin,
+			AcceptMacReducedIsolation: req.AcceptMacReducedIsolation,
+		}
+		plan, planErr := u.planSidebarCellLaunch(planReq)
+		if planErr != nil {
 			return SidebarLaunchResult{
 				OK:               false,
 				Mode:             string(sessionbackup.RestoreModeCell),
@@ -469,6 +549,24 @@ func (u *UI) LaunchChatAsCell(req SidebarLaunchRequest) SidebarLaunchResult {
 				CrossProgram:     crossProgram,
 				OldChatPreserved: true,
 				Error:            fmt.Sprintf(SidebarLaunchFailedFmt, cellName, planErr),
+			}
+		}
+		if checkErr := u.checkSidebarCellStart(ctx, plan, planReq); checkErr != nil {
+			msg := strings.TrimPrefix(strings.TrimSpace(checkErr.Error()), "a4sx: ")
+			if !strings.Contains(msg, "didn't start:") {
+				msg = fmt.Sprintf(SidebarLaunchFailedFmt, cellName, checkErr)
+			}
+			return SidebarLaunchResult{
+				OK:               false,
+				Mode:             string(sessionbackup.RestoreModeCell),
+				Program:          targetProgram,
+				HarnessKey:       targetCap.HarnessKey,
+				CellName:         cellName,
+				RunningCellName:  cellName,
+				RunningHost:      liveHost,
+				CrossProgram:     crossProgram,
+				OldChatPreserved: true,
+				Error:            msg,
 			}
 		}
 	}
@@ -585,15 +683,17 @@ func (u *UI) LaunchChatAsCell(req SidebarLaunchRequest) SidebarLaunchResult {
 		launchInstID = ""
 	}
 	execReq := SidebarCellExecRequest{
-		CellName:      cellName,
-		MeshID:        launchMeshID,
-		InstanceID:    launchInstID,
-		Program:       res.Program,
-		HarnessKey:    res.HarnessKey,
-		SessionID:     res.SessionID,
-		RestoredPath:  res.RestoredPath,
-		WorkDir:       workDir,
-		LaunchCommand: res.LaunchCommand,
+		CellName:                  cellName,
+		MeshID:                    launchMeshID,
+		InstanceID:                launchInstID,
+		Program:                   res.Program,
+		HarnessKey:                res.HarnessKey,
+		SessionID:                 res.SessionID,
+		RestoredPath:              res.RestoredPath,
+		WorkDir:                   workDir,
+		LaunchCommand:             res.LaunchCommand,
+		LocalLogin:                launchLocalLogin && normalizeSidebarHarnessKey(res.HarnessKey) == "claude",
+		AcceptMacReducedIsolation: req.AcceptMacReducedIsolation,
 	}
 	if err := u.execSidebarLaunchCell(ctx, execReq); err != nil {
 		errMsg := fmt.Sprintf(SidebarLaunchFailedFmt, cellName, err)
@@ -617,6 +717,10 @@ func (u *UI) LaunchChatAsCell(req SidebarLaunchRequest) SidebarLaunchResult {
 			OldChatPreserved: true,
 			Error:            errMsg,
 		}
+	}
+
+	if needMacConsent {
+		_ = u.AcceptMacReducedIsolationConsent(launchMeshID, cellName)
 	}
 
 	if u.feed != nil || u.onUpdate != nil {
@@ -1099,6 +1203,34 @@ func matchSidebarCellForDelete(cells []map[string]any, item SidebarChatItem) (st
 	}
 	mesh, _ := matched[0]["mesh_id"].(string)
 	return firstNonEmpty(strings.TrimSpace(mesh), wantMesh), true, true
+}
+
+// sidebarCellInstanceID returns an unambiguous local instance_id for cellName in mesh
+// when the caller did not supply one.
+func sidebarCellInstanceID(localCells []map[string]any, cellName, mesh, instanceID string) string {
+	instID := strings.TrimSpace(instanceID)
+	if instID != "" {
+		return instID
+	}
+	name := strings.TrimSpace(cellName)
+	for _, c := range localCells {
+		if stringField(c, "name") != name {
+			continue
+		}
+		where := stringField(c, "mesh_id")
+		if alone, _ := c["standalone"].(bool); alone && where == "" {
+			where = launch.StandaloneMeshDir
+		}
+		if mesh == "" || where == "" || where == mesh {
+			if cand := stringField(c, "instance_id"); cand != "" {
+				if instID != "" && instID != cand {
+					return ""
+				}
+				instID = cand
+			}
+		}
+	}
+	return instID
 }
 
 // sidebarCellMesh is what `--mesh` has to say so that a4sx starts exactly this cell: its mesh id, `standalone` for a cell
@@ -1688,6 +1820,12 @@ func (u *UI) planSidebarCellLaunch(req SidebarCellExecRequest) (sidebarCellExecP
 	if mesh != "" {
 		start = launch.OpenArgs(cellName, mesh)
 	}
+	if req.LocalLogin && hk == "claude" {
+		start = append(start, "--local-login")
+	}
+	if isMacMeshCell(u.currentGOOS(), mesh) && (req.AcceptMacReducedIsolation || u.HasMacReducedIsolationConsent(mesh, cellName)) {
+		start = append(start, macReducedIsolationFlag)
+	}
 	// Exact fixed argv for native a4sx (Claude Code) and cli/amdx.py (all 5 harnesses).
 	// Non-Claude harnesses in cli/amdx.py refuse extra arguments after -- (passthrough),
 	// and Antigravity cells require --harness agy (AGY_HARNESS in cli/amdx.py).
@@ -1730,19 +1868,118 @@ func (u *UI) planSidebarCellLaunch(req SidebarCellExecRequest) (sidebarCellExecP
 	return sidebarCellExecPlan{CLI: cli, Args: args, HarnessKey: hk, Kind: kind}, nil
 }
 
+// checkSidebarCellStart verifies before stopping any running cell that the launcher
+// is runnable and that `a4sx launch` will accept the start options on the current OS.
+func (u *UI) checkSidebarCellStart(ctx context.Context, plan sidebarCellExecPlan, req SidebarCellExecRequest) error {
+	if u != nil && u.checkCellStartFn != nil {
+		return u.checkCellStartFn(ctx, plan, req)
+	}
+	if err := plan.CLI.VerifyBeforeRun(); err != nil {
+		return err
+	}
+	if plan.HarnessKey == "claude" && len(plan.Args) > 0 && plan.Args[0] == "launch" {
+		return launch.CheckStartAccepted(u.currentGOOS(), plan.Args[1:], req.CellName, req.MeshID)
+	}
+	return nil
+}
+
+// recordedCellFolder is the folder this cell last ran in, as recorded on this computer, also when it's gone since;
+// "" when none is recorded. launch.LastFolder says "" for both.
+func recordedCellFolder(cellName, meshID, instanceID string) string {
+	name, mesh, inst := strings.TrimSpace(cellName), strings.TrimSpace(meshID), strings.TrimSpace(instanceID)
+	if inst == "" || !cli.MeshCellNameRE.MatchString(name) {
+		return ""
+	}
+	if mesh == launch.StandaloneMeshDir {
+		mesh = ""
+	}
+	c := againCell{ID: inst, Name: name, MeshID: mesh}
+	c.lastStart()
+	for _, r := range []*launch.StartRecord{c.Last, c.Partly} {
+		if r != nil && strings.TrimSpace(r.Folder) != "" {
+			return r.Folder
+		}
+	}
+	raw, err := cli.ReadRegularNoFollow(filepath.Join(launch.AgentStateDir(name), launch.CellLastSessionFile), 1<<20)
+	type entry struct {
+		Cwd string `json:"cwd"`
+	}
+	var top map[string]json.RawMessage
+	if err != nil || json.Unmarshal([]byte(raw), &top) != nil {
+		return ""
+	}
+	var cells map[string]json.RawMessage
+	_ = json.Unmarshal(top["cells"], &cells)
+	for _, m := range []map[string]json.RawMessage{cells, top} { // the second shape: what Go wrote alone up to 1.0.3
+		var e entry
+		if json.Unmarshal(m[inst], &e) == nil && e.Cwd != "" {
+			return e.Cwd
+		}
+	}
+	return ""
+}
+
+// cellStartFolder is the folder a start from the app runs in, or why there is none: the one the app knows, else the one
+// the cell last ran in. It never takes another one instead. The chat page's row of a cell often has no folder.
+func (u *UI) cellStartFolder(harness, folder, cellName, meshID, instanceID string) (dir, why string) {
+	dir = strings.TrimSpace(folder)
+	if dir == "" {
+		dir = recordedCellFolder(cellName, meshID, instanceID)
+	}
+	if dir == "" {
+		if startsWithoutFolder(harness, u.currentGOOS()) {
+			return "", ""
+		}
+		return "", u.noFolderKnown(harness, cellName, meshID, instanceID)
+	}
+	if !filepath.IsAbs(dir) || !launch.FolderThere(dir) {
+		return "", missingFolder(dir)
+	}
+	return dir, ""
+}
+
+// startsWithoutFolder: on Windows an Antigravity cell is connected by a short command that belongs to no folder.
+func startsWithoutFolder(harness, goos string) bool {
+	return goos == "windows" && normalizeSidebarHarnessKey(harness) == "antigravity"
+}
+
+// missingFolder says that the folder is gone, and which one.
+func missingFolder(dir string) string {
+	if dir = strings.TrimSpace(status.PlainText(cli.Tilde(strings.TrimSpace(dir)))); dir == "" {
+		return status.TextOpenAgainNoFolder
+	}
+	return status.TextOpenAgainNoFolder + " (" + dir + ")"
+}
+
+// noFolderKnown is for a cell without a recorded folder: the person starts it in a terminal, in the folder they want.
+func (u *UI) noFolderKnown(harness, cellName, meshID, instanceID string) string {
+	name, mesh, inst := strings.TrimSpace(cellName), strings.TrimSpace(meshID), strings.TrimSpace(instanceID)
+	if inst == "" || !cli.MeshCellNameRE.MatchString(name) || normalizeSidebarHarnessKey(harness) != "claude" { // the command starts Claude Code
+		return status.TextOpenAgainNoFolder
+	}
+	if mesh == launch.StandaloneMeshDir {
+		mesh = ""
+	}
+	goos, prefs := u.currentGOOS(), u.statePrefsDir()
+	if isMacMeshCell(goos, mesh) && !hasMacReducedIsolationConsentInDir(prefs, mesh, name) {
+		return fmt.Sprintf(SidebarLaunchNoFolderAllowFmt, name)
+	}
+	return fmt.Sprintf(SidebarLaunchNoFolderKnownFmt, name, launchCommandForOS(againCell{ID: inst, Name: name, MeshID: mesh}, true, goos, prefs))
+}
+
 func (u *UI) execSidebarLaunchCell(ctx context.Context, req SidebarCellExecRequest) error {
+	harness := sidebarFirstNonEmpty(req.HarnessKey, req.Program)
+	workDir, why := u.cellStartFolder(harness, req.WorkDir, req.CellName, req.MeshID, req.InstanceID)
+	if why != "" {
+		return errors.New(why)
+	}
+	req.WorkDir = workDir
 	if u.launchCellFn != nil {
 		return u.launchCellFn(ctx, req)
 	}
 	plan, err := u.planSidebarCellLaunch(req)
 	if err != nil {
 		return err
-	}
-	workDir := ""
-	if cand := strings.TrimSpace(req.WorkDir); cand != "" && filepath.IsAbs(cand) {
-		if fi, statErr := os.Stat(cand); statErr == nil && fi.IsDir() {
-			workDir = cand
-		}
 	}
 	if plan.HarnessKey == "antigravity" && plan.Kind == "native" {
 		// `a4sx agy-plugin attach --json` is a short one-shot command, not a long-lived cell process.
@@ -1751,11 +1988,6 @@ func (u *UI) execSidebarLaunchCell(ctx context.Context, req SidebarCellExecReque
 	}
 	if plan.Kind == "native" && plan.HarnessKey != "claude" {
 		return fmt.Errorf(SidebarLaunchUnsupportedOSFmt, sidebarHarnessDisplayName(plan.HarnessKey), osDisplayName(u.currentGOOS()))
-	}
-	if workDir == "" {
-		if home, herr := os.UserHomeDir(); herr == nil && filepath.IsAbs(home) {
-			workDir = home
-		}
 	}
 	if err := plan.CLI.VerifyBeforeRun(); err != nil {
 		return err

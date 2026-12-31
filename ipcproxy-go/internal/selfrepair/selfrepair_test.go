@@ -87,7 +87,7 @@ func TestK2SelfRepair20FaultsMatrix(t *testing.T) {
 		{13, "corrupt_manifest", false, false, FaultEvalOptions{}},
 		{14, "clock_skew", false, false, FaultEvalOptions{}},
 		{15, "space_non_ascii_username", true, true, FaultEvalOptions{}},
-		{16, "folder_permissions_broken", true, true, FaultEvalOptions{StateDir: stateDir, ConfigDir: cfgDir}},
+		{16, "folder_permissions_broken", true, runtime.GOOS == "windows", FaultEvalOptions{StateDir: stateDir, ConfigDir: cfgDir}},
 		{17, "autostart_or_watchdog_off", false, false, FaultEvalOptions{}},
 		{18, "crash_loop", true, true, FaultEvalOptions{
 			StateDir:   stateDir,
@@ -121,8 +121,11 @@ func TestK2SelfRepair20FaultsMatrix(t *testing.T) {
 			}
 			if tc.wantHealed {
 				healedCount++
-				if out.Notice != "" {
-					t.Fatalf("fault #%d (%s): healed fault must stay silent (empty Notice), got %q", tc.id, tc.code, out.Notice)
+				if tc.wantSilent && out.Notice != "" {
+					t.Fatalf("fault #%d (%s): silent healed fault must have empty Notice, got %q", tc.id, tc.code, out.Notice)
+				}
+				if !tc.wantSilent {
+					assertSingleClearSentence(t, tc.id, out.Notice)
 				}
 			} else {
 				unhealableCount++
@@ -509,5 +512,50 @@ func TestReadNoFollowBoundedBounds(t *testing.T) {
 	got, err := readNoFollowBounded(good, 64)
 	if err != nil || string(got) != "12345\n" {
 		t.Fatalf("readNoFollowBounded(good) = (%q, %v), want (\"12345\\n\", nil)", got, err)
+	}
+}
+
+func TestHealQuietNeverTightensAgentHostOrCellStateDirs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits only")
+	}
+	t.Setenv(EnvSelfRepair, "")
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state", "a4sx")
+	cfgDir := filepath.Join(root, "config", "a4sx")
+	ahDir := filepath.Join(stateDir, "agent-host")
+	cellDir := filepath.Join(stateDir, "cells", "ins_01")
+	for _, d := range []string{stateDir, cfgDir, ahDir, cellDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staleLock := filepath.Join(stateDir, "dead.run.lock")
+	if err := os.WriteFile(staleLock, []byte("999999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rep := CleanStaleArtifacts(Options{
+		StateDir:  stateDir,
+		ConfigDir: cfgDir,
+		PIDAlive:  func(int) bool { return false },
+	})
+	if len(rep.DirsTightened) != 0 {
+		t.Fatalf("CleanStaleArtifacts must not silently tighten dirs, got %v", rep.DirsTightened)
+	}
+	if _, err := os.Stat(staleLock); !os.IsNotExist(err) {
+		t.Fatalf("expected stale dead-PID lock to be removed")
+	}
+	for _, d := range []string{stateDir, cfgDir, ahDir, cellDir} {
+		fi, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o755 {
+			t.Fatalf("%s mode became %04o during HealQuiet/CleanStaleArtifacts, want 0755", d, fi.Mode().Perm())
+		}
 	}
 }

@@ -202,7 +202,7 @@ def _norm(text: str, pids=()) -> str:
     text = re.sub(r"--seq \d+", "--seq <NS>", text)
     text = re.sub(r'"age_s": \d+', '"age_s": <AGE>', text)
     text = re.sub(r"diagnosis is \d+ s old", "diagnosis is <AGE> s old", text)
-    text = re.sub(r'"(by|at)": \d{9,}', r'"\1": <T>', text)
+    text = re.sub(r'"(by|at|updated_at)": \d{9,}', r'"\1": <T>', text)
     return text
 
 
@@ -859,7 +859,7 @@ def test_stop_via_agent_host(env, py_cli, go_cli):
     pid, _start = env.spawn_fake_proxy_sleeper()
     lsn = socket.socket()
     lsn.bind(("127.0.0.1", 0))
-    lsn.listen(16)
+    lsn.listen(64)
     port = lsn.getsockname()[1]
     try:
         # a host from before 0.59.12: no stop request
@@ -894,8 +894,27 @@ def test_stop_via_agent_host(env, py_cli, go_cli):
         _same(env, py_cli, go_cli, ["mesh", "cell", "stop", "reviewer"], setup=lambda: (pid,))
         os.unlink(d)
         os.rename(real, d)
-        os.chmod(d, 0o755)
-        _same(env, py_cli, go_cli, ["mesh", "cell", "stop", "reviewer"], setup=lambda: (pid,))
+        # 0o755 / 0o777 (with reachable 0o755 parent): both Python and Go close to 0o700, keep non-TTY stderr silent, record structured pending finding (shown: false, no raw notice), and succeed
+        for mode, want_finding in ((0o755, "readable"), (0o777, "writable")):
+            def _setup_mode(m=mode):
+                _host_status(env, pid, port, token_fp="0123456789abcdef", stop_request=2)
+                (d / "stop-cell.json").unlink(missing_ok=True)
+                os.chmod(env.state_a4sx, 0o755)
+                os.chmod(d, m)
+                t_host = threading.Thread(target=host, daemon=True)
+                t_host.start()
+                return (pid,)
+
+            def _check_pending(want=want_finding):
+                notices = json.loads((env.state_a4sx / "folder-perm-notices.json").read_text(encoding="utf-8"))
+                key = str(d) if str(d) in notices else str(env.state_a4sx)
+                rec = notices[key]
+                assert rec["closed"] is True and rec["shown"] is False, rec
+                assert rec["finding"] == want and "notice" not in rec, rec
+
+            p_res = _same(env, py_cli, go_cli, ["mesh", "cell", "stop", "reviewer"], setup=_setup_mode, after=_check_pending)
+            assert p_res[0] == 0 and "agent host" in p_res[1], (oct(mode), p_res)
+            assert p_res[2] == "", (oct(mode), p_res[2])
         os.chmod(d, 0o700)
         # the cell's name in the old "open" list
         _host_status(env, pid, port, open_iids=None, open=["reviewer (review-ring)"])

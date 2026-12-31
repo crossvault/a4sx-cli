@@ -745,7 +745,7 @@ def test_uninstall_is_a_command_in_the_cli_group_blocked_in_a_mesh_session_with_
     assert "uninstall" in dict(amdx.COMMAND_GROUPS)["This CLI"]
     assert "uninstall" in amdx.MESH_SESSION_BLOCKED
     assert amdx.DOCS_TOPICS["uninstall"][0] == "cli" and amdx.DOCS_ALIASES["remove"] == "uninstall"
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 def test_the_extension_folder_is_named_by_its_real_id_only():

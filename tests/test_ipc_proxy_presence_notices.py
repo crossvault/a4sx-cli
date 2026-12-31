@@ -283,7 +283,7 @@ def amdx():
 
 def test_version_and_restamped_sha(amdx):
     import hashlib
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
     assert amdx.IPC_PROXY_SHA == hashlib.sha256((ROOT / "cli" / "ipc_proxy.py").read_bytes()).hexdigest()
 
 

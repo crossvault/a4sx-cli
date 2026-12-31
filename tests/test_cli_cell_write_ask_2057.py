@@ -17,7 +17,7 @@ from tests.test_cli_auto_allow_ipc_messages import _cfg_set, _layer, _write_cfg
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 def _settings(env, **kw) -> dict:

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,14 +172,33 @@ func TestResetCorruptCellsJSON(t *testing.T) {
 func TestFixFolderPermissions(t *testing.T) {
 	stateDir := t.TempDir()
 	cfgDir := t.TempDir()
+	if err := os.Chmod(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(stateDir, "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(stateDir, "agents"), 0o777); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(cfgDir, "amdx.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if res := FixFolderPermissions(stateDir, cfgDir); !res.OK {
+	res := FixFolderPermissions(stateDir, cfgDir)
+	if !res.OK {
 		t.Fatalf("FixFolderPermissions failed: %+v", res)
+	}
+	if runtime.GOOS != "windows" {
+		if !strings.Contains(res.Summary, "could change files in it until now") {
+			t.Fatalf("expected app FixFolderPermissions to surface worst-severity writable notice, got %q", res.Summary)
+		}
+		raw, err := os.ReadFile(filepath.Join(stateDir, "folder-perm-notices.json"))
+		if err != nil {
+			t.Fatalf("expected notice state file after FixFolderPermissions: %v", err)
+		}
+		if !strings.Contains(string(raw), `"shown": true`) {
+			t.Fatalf("expected shown:true in notice state file, got %s", string(raw))
+		}
 	}
 	// Relative path must be refused.
 	if res := FixFolderPermissions("relative/path", ""); res.OK || res.Error != "invalid_dir" {
@@ -194,6 +215,92 @@ func TestFixFolderPermissions(t *testing.T) {
 		if res := FixFolderPermissions(stateDir, ""); res.OK {
 			t.Fatalf("symlink should be refused: %+v", res)
 		}
+	}
+}
+
+func TestFixFolderPermissionsMarksOnlyDisplayedNoticeShown(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX-only")
+	}
+	stateDir := t.TempDir()
+	cfgDir := t.TempDir()
+	if err := os.Chmod(stateDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res := FixFolderPermissions(stateDir, cfgDir)
+	if !res.OK {
+		t.Fatalf("FixFolderPermissions failed: %+v", res)
+	}
+	if !strings.Contains(res.Summary, stateDir) || !strings.Contains(res.Summary, "could change files in it until now") {
+		t.Fatalf("expected summary for writable stateDir, got %q", res.Summary)
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "folder-perm-notices.json"))
+	if err != nil {
+		t.Fatalf("read notice file: %v", err)
+	}
+	var records map[string]struct {
+		Finding string `json:"finding"`
+		Shown   bool   `json:"shown"`
+	}
+	if err := json.Unmarshal(raw, &records); err != nil {
+		t.Fatalf("unmarshal notice file: %v", err)
+	}
+	stRec, ok := records[stateDir]
+	if !ok || !stRec.Shown {
+		t.Fatalf("displayed stateDir must be marked shown:true, got %+v (all=%+v)", stRec, records)
+	}
+	cfgRec, ok := records[cfgDir]
+	if !ok || cfgRec.Shown {
+		t.Fatalf("undisplayed cfgDir must remain shown:false, got %+v (all=%+v)", cfgRec, records)
+	}
+}
+
+func TestFixFolderPermissionsNamesBothWritableSubdirs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX folder-perm notice test")
+	}
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	cfgDir := filepath.Join(root, "cfg")
+	keysDir := filepath.Join(stateDir, "keys")
+	agentsDir := filepath.Join(stateDir, "agents")
+	for _, d := range []string{stateDir, cfgDir, keysDir, agentsDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(keysDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(agentsDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	res := FixFolderPermissions(stateDir, cfgDir)
+	if !res.OK {
+		t.Fatalf("FixFolderPermissions failed: %+v", res)
+	}
+	if !strings.Contains(res.Summary, keysDir) || !strings.Contains(res.Summary, agentsDir) {
+		t.Fatalf("FixFolderPermissions summary must name both keys and agents, got %q", res.Summary)
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "folder-perm-notices.json"))
+	if err != nil {
+		t.Fatalf("read notice file: %v", err)
+	}
+	var records map[string]struct {
+		Finding string `json:"finding"`
+		Shown   bool   `json:"shown"`
+	}
+	if err := json.Unmarshal(raw, &records); err != nil {
+		t.Fatalf("unmarshal notice file: %v", err)
+	}
+	if !records[keysDir].Shown || !records[agentsDir].Shown {
+		t.Fatalf("both keys and agents must be marked shown:true, got %+v", records)
 	}
 }
 

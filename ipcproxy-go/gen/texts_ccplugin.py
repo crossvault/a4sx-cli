@@ -47,6 +47,7 @@ TEXTS = [
     ("TextGrokSent", "not confirmed yet: a4sx has your message for \u00ab{to}\u00bb. Don't send it again; an answer, if any, comes as a message to you.", "amdx:GROK_MESH_TEXT_SENT"),
     ("TextGrokCantConfirm", "sent to \u00ab{to}\u00bb. Its a4sx is too old to confirm messages; an answer, if any, comes as a message to you.", "amdx:GROK_MESH_TEXT_CANT_CONFIRM"),
     ("TextGrokNoPeer", "not sent: \u00ab{to}\u00bb isn't a cell this cell can message now (list_peers shows which can).", "amdx:GROK_MESH_TEXT_NO_PEER"),
+    ("TextGrokUnreachable", "not sent: \u00ab{to}\u00bb can't be reached right now (its cell process isn't running) and has to be started again.", "amdx:GROK_MESH_TEXT_UNREACHABLE"),
     ("TextGrokBad", "not sent: {why}.", "amdx:GROK_MESH_TEXT_BAD"),
     ("TextGrokFailed", "not sent: this cell's a4sx didn't take the message ({why}); try again in a moment.", "amdx:GROK_MESH_TEXT_FAILED"),
     ("TextGrokMaybe", "maybe sent: this cell's a4sx couldn't confirm that it took the message ({why}). It may have gone out. Don't send the same message again; if no answer comes, ask the other cell whether your last message arrived.", "amdx:GROK_MESH_TEXT_MAYBE"),

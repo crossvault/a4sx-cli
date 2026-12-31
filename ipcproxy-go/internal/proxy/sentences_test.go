@@ -28,6 +28,7 @@ var sentenceAllow = map[string]string{
 	"pipe name in use":                               "error value: mirror errPipeTaken (a pipe name taken: another name), compared, never printed",
 	"no free pipe name":                              "error value: newPipeServer after 8 names, the mirror exits 1 on it, never printed",
 	"held by another process":                        "error value: pf.ErrLocked, compared with errors.Is, never printed",
+	"all pipe instances are busy":                    "error value: ccpipe.ErrPipeBusy, compared with errors.Is, never printed",
 	"access check not ported to this OS":             "error value: pf.ErrAccessUnverified, callers refuse on it, never printed",
 	"%s is not private (mode %04o after chmod 0700)": "error value of pf.EnsurePrivateDir (securedir_unix.go) when filesystem ignores chmod 0700 (e.g. WSL DrvFs without metadata); never printed directly by ipc-proxy",
 	"Wrote a draft to {file}: {n} permits and {d} blocks from this computer's allows and denies. Nothing was sent. Review it, then save it with `{prog} mesh policy {mesh} --file {file}`.": "mesh policy --import-flows summary template (internal/meshcmd/mesh_policy.go, PR #4402) matching cli/amdx.py",
@@ -903,6 +904,27 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 	"This saved copy has no conversation turns to bring back yet.":                                                                                                   "pending text-approval sweep: pre-existing string in ui-spike/restore_dialog.go on develop (not yet in gen_texts.py)",
 	"Could not bring back this saved copy: %v": "pending text-approval sweep: pre-existing string in ui-spike/restore_dialog.go on develop (not yet in gen_texts.py)",
 	"Brought back %q as a cell in %s":          "pending text-approval sweep: pre-existing string in ui-spike/restore_dialog.go on develop (not yet in gen_texts.py)",
+	// ui-spike/mac_reduced_isolation_consent.go (3 entries; / internal validation error)
+	"Start this cell with reduced isolation?": "approved text (ui-spike/mac_reduced_isolation_consent.go)",
+	"a4sx can't sandbox an agent on macOS yet. The agent in this cell runs as you, so it could read this cell's mesh key and your files. a4sx remembers your yes for this cell. You can take it back in the cell's menu.": "approved text (ui-spike/mac_reduced_isolation_consent.go)",
+	"mesh id is required": "error value: internal mesh id validation error (ui-spike/mac_reduced_isolation_consent.go)",
+	// the app's side panel and Diagnostics (8 entries)
+	"Can't restart %s because this app doesn't know how to start it again.": "the app's words when a cell is started or restarted (ui-spike/reconnect_watch.go)",
+
+	"Couldn't stop the cell.": "the app's words when a cell is started or restarted (ui-spike/reconnect_watch.go)",
+
+	"it didn't finish shutting down in time.": "the app's words when a cell is started or restarted (ui-spike/reconnect_watch.go)",
+
+	"Stopped %s, but %s Press Start to bring it back.": "the app's words when a cell is started or restarted (ui-spike/reconnect_watch.go)",
+
+	"Couldn't start it again.": "the app's words when a cell is started or restarted (ui-spike/reconnect_watch.go)",
+
+	"Stopped %s, but couldn't start it again: %s": "the app's words when a cell is started or restarted (ui-spike/reconnect_watch.go)",
+
+	"a4sx can't find the folder %s last ran in. Run this in a terminal, in the folder you want: %s": "the app's words when a cell is started or restarted (ui-spike/sidebar_launch.go)",
+
+	"a4sx can't find the folder %s last ran in. Choose \"Allow reduced isolation…\" for this cell, then try again: a4sx shows you the command to run.": "the app's words when a cell is started or restarted (ui-spike/sidebar_launch.go)",
+
 	// ui-spike/sidebar_programs.go (1 entry; sidebar S3 cross-program carry-over note)
 	"Starts a new chat with your earlier messages": "sidebar S3 carry-over note for cross-program launch menu",
 	// ui-spike/save_action.go (7 entries; pending text-approval sweep)

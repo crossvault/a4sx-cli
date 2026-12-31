@@ -107,7 +107,7 @@ func supervisePlatform(cfg SuperviseConfig, notices *LaunchNotices) (int, error)
 	defer harnessJob.close()
 
 	harness := exec.Command(cfg.HarnessArgv[0], cfg.HarnessArgv[1:]...)
-	harness.Env, harness.Stdin, harness.Stdout, harness.Stderr = cfg.HarnessEnv, cfg.Stdin, cfg.Streams.Out, cfg.Streams.Err
+	harness.Env, harness.Stdin, harness.Stdout, harness.Stderr = ensureWinDefaultEnv(cfg.HarnessEnv, true), cfg.Stdin, cfg.Streams.Out, cfg.Streams.Err
 	term := saveTermModes(termWinAPI, cfg.Stdin, cfg.Streams.Out) // #2343
 	err := startHarness(cfg, harness, func() { harnessJob.assignPID(harness.Process.Pid) }, func() {
 		harnessJob.finish(true) // with what claude.cmd has started

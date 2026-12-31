@@ -700,7 +700,7 @@ def test_proc_facts_reads_this_process_on_linux():
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 # ---- the review (0.754.0): a rename keeps the cell's identity and Claude state ----------------------------------------

@@ -88,6 +88,8 @@ const TextGrokCantConfirm = "sent to «{to}». Its a4sx is too old to confirm me
 
 const TextGrokNoPeer = "not sent: «{to}» isn't a cell this cell can message now (list_peers shows which can)."
 
+const TextGrokUnreachable = "not sent: «{to}» can't be reached right now (its cell process isn't running) and has to be started again."
+
 const TextGrokBad = "not sent: {why}."
 
 const TextGrokFailed = "not sent: this cell's a4sx didn't take the message ({why}); try again in a moment."

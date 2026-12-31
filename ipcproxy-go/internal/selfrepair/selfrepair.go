@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +19,6 @@ import (
 
 const (
 	maxWalkDepth       = 4
-	maxWalkEntries     = 2000
 	maxPIDFileBytes    = 4096
 	defaultTempMaxAge  = 10 * time.Minute
 	socketProbeTimeout = 150 * time.Millisecond
@@ -216,56 +214,6 @@ func isSocketAlive(path string) bool {
 	return true
 }
 
-func hasLoosePermsUnix(root string) bool {
-	if runtime.GOOS == "windows" {
-		return false
-	}
-	loose := false
-	visited := 0
-	var walk func(dir string, depth int)
-	walk = func(dir string, depth int) {
-		if loose || depth > maxWalkDepth || visited >= maxWalkEntries {
-			return
-		}
-		fi, err := os.Lstat(dir)
-		if err != nil || fi.Mode()&os.ModeSymlink != 0 {
-			return
-		}
-		visited++
-		if fi.Mode().Perm()&0o077 != 0 {
-			loose = true
-			return
-		}
-		if !fi.IsDir() {
-			return
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return
-		}
-		for _, e := range entries {
-			if loose || visited >= maxWalkEntries {
-				return
-			}
-			p := filepath.Join(dir, e.Name())
-			efi, err := os.Lstat(p)
-			if err != nil || efi.Mode()&os.ModeSymlink != 0 {
-				continue
-			}
-			visited++
-			if efi.Mode().Perm()&0o077 != 0 {
-				loose = true
-				return
-			}
-			if efi.IsDir() {
-				walk(p, depth+1)
-			}
-		}
-	}
-	walk(root, 0)
-	return loose
-}
-
 // CleanStaleArtifacts performs a silent self-repair sweep over stateDir and configDir:
 //   - Removes only clearly stale dead-PID lock files, dead PID files, dead Unix sockets,
 //     and aged temp files (never user files, keys, sign-in records, live locks, or 0-byte flock anchors).
@@ -288,10 +236,6 @@ func CleanStaleArtifacts(opts Options) Report {
 	if pidAlive == nil {
 		pidAlive = defaultPIDAlive
 	}
-	tightenFn := opts.TightenTree
-	if tightenFn == nil {
-		tightenFn = pf.TightenPrivateTree
-	}
 	tempMaxAge := opts.StaleTempAge
 	if tempMaxAge <= 0 {
 		tempMaxAge = defaultTempMaxAge
@@ -299,7 +243,6 @@ func CleanStaleArtifacts(opts Options) Report {
 	now := nowFn()
 
 	stateDir := strings.TrimSpace(opts.StateDir)
-	configDir := strings.TrimSpace(opts.ConfigDir)
 
 	if opts.EnsureRuntimeDir && stateDir != "" && filepath.IsAbs(stateDir) {
 		if fi, err := os.Lstat(stateDir); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && !pf.IsReparsePoint(stateDir) {
@@ -313,28 +256,11 @@ func CleanStaleArtifacts(opts Options) Report {
 		}
 	}
 
-	// Clean stale runtime artifacts inside stateDir only (never delete anything in configDir).
+	// Clean stale runtime artifacts inside stateDir only (never delete anything in configDir,
+	// and never silently chmod state/config folders here; standard folder closing and one-time
+	// user notices are handled visibly on CLI startup via pf.EnsureStandardFolderPerms).
 	if stateDir != "" && filepath.IsAbs(stateDir) {
 		cleanDirStale(stateDir, 0, &rep, now, tempMaxAge, pidAlive)
-	}
-
-	// Tighten loose private-dir permissions on owned stateDir and configDir.
-	for _, d := range []string{stateDir, configDir} {
-		if d == "" || !filepath.IsAbs(d) {
-			continue
-		}
-		fi, err := os.Lstat(d)
-		if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 || pf.IsReparsePoint(d) {
-			continue
-		}
-		if hasLoosePermsUnix(d) {
-			if err := tightenFn(d); err == nil {
-				rep.DirsTightened = append(rep.DirsTightened, d)
-				rep.QuietLog = append(rep.QuietLog, "tightened_dir:"+filepath.Base(d))
-			} else {
-				rep.QuietLog = append(rep.QuietLog, "tighten_refused:"+filepath.Base(d))
-			}
-		}
 	}
 
 	return rep
@@ -611,13 +537,12 @@ func EvaluateFault(faultID int, opts FaultEvalOptions) Outcome {
 		// Spaces / non-ASCII user folder path: handled automatically via safe quoting.
 		return Outcome{FaultID: 15, Code: "space_non_ascii_username", Healed: true, Silent: true, Action: "quoted_path_automatically"}
 	case 16:
-		// Loose private-dir permissions: silently tighten owned trees via pf.TightenPrivateTree.
-		tightenFn := opts.TightenTree
-		if tightenFn == nil {
-			tightenFn = pf.TightenPrivateTree
-		}
+		// Loose private-dir permissions: close standard folders via fd-based O_NOFOLLOW fchmod,
+		// emit a notice when others could read/write, and report failure if closing failed.
+		stateDir := strings.TrimSpace(opts.StateDir)
+		configDir := strings.TrimSpace(opts.ConfigDir)
 		dirs := []string{}
-		for _, d := range []string{strings.TrimSpace(opts.StateDir), strings.TrimSpace(opts.ConfigDir)} {
+		for _, d := range []string{stateDir, configDir} {
 			if d != "" && filepath.IsAbs(d) {
 				fi, err := os.Lstat(d)
 				if err != nil {
@@ -632,10 +557,84 @@ func EvaluateFault(faultID int, opts FaultEvalOptions) Outcome {
 		if len(dirs) == 0 {
 			return unhealable(16, "folder_permissions_broken", NoticeFolderPermsFail)
 		}
-		for _, d := range dirs {
-			if err := tightenFn(d); err != nil {
-				return unhealable(16, "folder_permissions_broken", NoticeFolderPermsFail)
+		if opts.TightenTree != nil {
+			for _, d := range dirs {
+				if err := opts.TightenTree(d); err != nil {
+					return unhealable(16, "folder_permissions_broken", NoticeFolderPermsFail)
+				}
 			}
+			return Outcome{FaultID: 16, Code: "folder_permissions_broken", Healed: true, Silent: true, Action: "tightened_permissions"}
+		}
+		results := pf.EnsureStandardFolderPermsWithOptions(stateDir, configDir, "", nil, pf.FolderPermOptions{
+			FallbackNoteDirs: []string{configDir},
+			AppSurface:       false,
+		})
+		var writablePaths []string
+		var readablePaths []string
+		seenWritable := map[string]bool{}
+		seenReadable := map[string]bool{}
+		var singleWritableNotice string
+		var singleReadableNotice string
+		addPaths := func(dst *[]string, seen map[string]bool, r pf.FolderPermResult) {
+			ps := r.NoticePaths
+			if len(ps) == 0 && r.Path != "" {
+				ps = []string{r.Path}
+			}
+			for _, p := range ps {
+				if p != "" && !seen[p] {
+					seen[p] = true
+					*dst = append(*dst, p)
+				}
+			}
+		}
+		for _, res := range results {
+			if res.Err != nil {
+				notice := res.RawNotice
+				if notice == "" {
+					notice = NoticeFolderPermsFail
+				} else if res.Path != "" {
+					pf.MarkFolderPermFindingShown(res.Path, res.Finding, stateDir, []string{configDir})
+				}
+				return unhealable(16, "folder_permissions_broken", notice)
+			}
+			candidate := res.Notice
+			if candidate == "" && !res.Suppressed {
+				candidate = res.RawNotice
+			}
+			if candidate != "" {
+				switch res.Finding {
+				case pf.FindingWritable:
+					addPaths(&writablePaths, seenWritable, res)
+					if singleWritableNotice == "" {
+						singleWritableNotice = candidate
+					}
+				case pf.FindingReadable:
+					addPaths(&readablePaths, seenReadable, res)
+					if singleReadableNotice == "" {
+						singleReadableNotice = candidate
+					}
+				}
+			}
+		}
+		if len(writablePaths) > 0 {
+			notice := singleWritableNotice
+			if len(writablePaths) > 1 || notice == "" {
+				notice = pf.FormatWritableNoticeMulti(writablePaths, 0o700)
+			}
+			for _, p := range writablePaths {
+				pf.MarkFolderPermNoticeShown(p, stateDir, []string{configDir})
+			}
+			return Outcome{FaultID: 16, Code: "folder_permissions_broken", Healed: true, Silent: false, Action: "tightened_permissions", Notice: notice}
+		}
+		if len(readablePaths) > 0 {
+			notice := singleReadableNotice
+			if len(readablePaths) > 1 || notice == "" {
+				notice = pf.FormatReadableNoticeMulti(readablePaths, 0o700)
+			}
+			for _, p := range readablePaths {
+				pf.MarkFolderPermNoticeShown(p, stateDir, []string{configDir})
+			}
+			return Outcome{FaultID: 16, Code: "folder_permissions_broken", Healed: true, Silent: false, Action: "tightened_permissions", Notice: notice}
 		}
 		return Outcome{FaultID: 16, Code: "folder_permissions_broken", Healed: true, Silent: true, Action: "tightened_permissions"}
 	case 17:

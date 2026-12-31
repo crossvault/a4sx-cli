@@ -70,6 +70,17 @@ func HasJSONFlag(args []string) bool {
 	return false
 }
 
+// IsJSONInvocation reports whether the active CLI invocation has --json set.
+func IsJSONInvocation() bool {
+	legacyEnvMu.Lock()
+	args := legacyEnvArgv
+	legacyEnvMu.Unlock()
+	if args == nil && len(os.Args) > 1 {
+		args = os.Args[1:]
+	}
+	return HasJSONFlag(args)
+}
+
 func warnLegacyEnv(oldKey, newKey string) {
 	if hintsDisabled() {
 		return

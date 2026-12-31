@@ -51,6 +51,11 @@ for (const next of [opened, failed]) {
   for (const t of timers.splice(0)) t.f();
   want($("#toast").hidden && staying().length === 1, "after the time only the staying message is left");
 }
+// A sentence of the app's own that names a folder is shown as it is, without its code.
+for (const code of ["no_folder", "no_program"]) {
+  reset(); showToast({ ok: false, summary: "The chat's folder no longer exists on this computer. (/Users/x/exit status)", error: code }, false);
+  want($("#toast-msg").textContent.endsWith("(/Users/x/exit status)") && !$("#toast-sub").textContent, code + ": " + $("#toast-msg").textContent + " | " + $("#toast-sub").textContent);
+}
 reset(); showToast(cell(1), false); showToast(cell(2), false);
 want(staying().join() === "cell 1×,cell 2×", "two staying messages: " + staying());
 want(timers.length === 0, "a staying message has a timer");

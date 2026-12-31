@@ -88,12 +88,15 @@ func newPipeFixture(t *testing.T) *pipeFixture {
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(root, "claude-of-the-proxy"))
 	t.Setenv(AttachPipeEnv, "")
 	oldOn, oldSend, oldMan, oldCache := attachPipeOn, attachPipeSend, attachManagedSettings, attachPipeCacheS
+	oldDelays, oldSleep := pipeRetryDelays, pipeRetrySleep
 	attachPipeOn = func() bool { return true }
 	attachPipeSend = pf_.fp.send
 	attachManagedSettings = func() []string { return []string{filepath.Join(pf_.managed, "managed-settings.json")} }
 	attachPipeCacheS = 0
+	pipeRetrySleep = func(time.Duration) {}
 	t.Cleanup(func() {
 		attachPipeOn, attachPipeSend, attachManagedSettings, attachPipeCacheS = oldOn, oldSend, oldMan, oldCache
+		pipeRetryDelays, pipeRetrySleep = oldDelays, oldSleep
 	})
 	return pf_
 }
@@ -699,5 +702,302 @@ func TestAttachPipeNoRegStillReadsTheManagedLayers(t *testing.T) {
 	f.settings(t, "hold", "user")
 	if v := f.p.attachVerdictFor(map[string]any{"pid": 1, "procStart": "1", "sessionId": "no-reg"}); v != "hold" {
 		t.Fatalf("verdict %q", v)
+	}
+}
+
+// Stale Windows named-pipe lookup repair: receiver restarts with a new pipe name while the sender
+// still holds a cached pipe lookup -> open fails with os.ErrNotExist before delivery -> drop cache, re-lookup
+// live pipe, retry once; never retry after *ccpipe.Handed; clean failure when fresh pipe is still missing.
+func (f *pipeFixture) writeLivePipeRecord(t *testing.T, newPipe string) {
+	t.Helper()
+	pid := os.Getpid()
+	recPath := filepath.Join(f.sess, strconv.Itoa(pid)+".json")
+	writeJSON(t, recPath, map[string]any{
+		"pid": pid, "sessionId": "s1", "cwd": f.work, "procStart": f.start,
+		"kind": "interactive", "entrypoint": "claude-desktop",
+		"messagingSocketPath": newPipe, "peerProtocol": 1,
+	})
+	keyPath := filepath.Join(f.sess, strconv.Itoa(pid)+"."+ccpipe.KeyHash(newPipe)+".key")
+	writeJSON(t, keyPath, map[string]any{"peerToken": pipeTestToken, "procStart": f.start})
+}
+
+func TestAttachPipeStaleLookupRetriesFreshPipeOnce(t *testing.T) {
+	f := newPipeFixture(t)
+	attachPipeCacheS = 60.0 // warm cache so the stale pipe name is remembered
+	f.bound(t, boundOpts{perm: "default"})
+	oldPipe := f.pipe
+	newPipe := `\\.\pipe\LOCAL\cc-msg-fedcba9876543210fedcba9876543210`
+
+	// Warm the cache with a first delivery to oldPipe.
+	if !f.p.Deliver("alice (a cell)", "", "prompting", relayed("alice", "first"), "m-stale-1", deliverOpts{}) {
+		t.Fatal("initial delivery to oldPipe failed")
+	}
+	if len(f.fp.written()) != 2 {
+		t.Fatalf("initial delivery wrote %d lines, want 2", len(f.fp.written()))
+	}
+
+	// Receiver restarts on disk with a fresh pipe name + key (sender's cache still holds oldPipe!).
+	f.writeLivePipeRecord(t, newPipe)
+
+	var attempts []string
+	var delivered []map[string]any
+	attachPipeSend = func(path string, pid int, token func() string, needToken bool, line []byte) error {
+		attempts = append(attempts, path)
+		if path == oldPipe {
+			return &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+		}
+		if path != newPipe {
+			return &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+		}
+		tok := token()
+		if tok == "" && needToken {
+			return ccpipe.ErrNoKey
+		}
+		m, _ := pyjson.LoadsObject(line)
+		delivered = append(delivered, m)
+		return nil
+	}
+
+	if !f.p.Deliver("alice (a cell)", "", "prompting", relayed("alice", "after-restart"), "m-stale-2", deliverOpts{}) {
+		t.Fatalf("expected stale pipe lookup to refresh and deliver once, attempts=%v", attempts)
+	}
+	if len(attempts) != 2 || attempts[0] != oldPipe || attempts[1] != newPipe {
+		t.Fatalf("attempts = %v, want [%s %s]", attempts, oldPipe, newPipe)
+	}
+	if len(delivered) != 1 {
+		t.Fatalf("delivered %d frames, want 1", len(delivered))
+	}
+}
+
+func TestAttachPipeStaleLookupNeverRetriesAfterHanded(t *testing.T) {
+	f := newPipeFixture(t)
+	attachPipeCacheS = 60.0
+	f.bound(t, boundOpts{perm: "default"})
+	oldPipe := f.pipe
+	newPipe := `\\.\pipe\LOCAL\cc-msg-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
+	if f.p.Harness() == nil {
+		t.Fatal("warm cache failed")
+	}
+	f.writeLivePipeRecord(t, newPipe)
+
+	var attempts []string
+	attachPipeSend = func(path string, pid int, token func() string, needToken bool, line []byte) error {
+		attempts = append(attempts, path)
+		return &ccpipe.Handed{Err: os.ErrNotExist} // even if wrapped error is ErrNotExist, write already started
+	}
+	info := &deliverInfo{}
+	if f.p.Deliver("alice (a cell)", "", "prompting", relayed("alice", "once-only"), "m-handed-1", deliverOpts{info: info}) {
+		t.Fatal("expected Handed failure to return false")
+	}
+	if !info.Uncertain {
+		t.Fatal("expected info.Uncertain=true")
+	}
+	if len(attempts) != 1 || attempts[0] != oldPipe {
+		t.Fatalf("must never retry after Handed, attempts=%v", attempts)
+	}
+}
+
+func TestAttachPipeStaleLookupFailsCleanlyWhenStillMissing(t *testing.T) {
+	f := newPipeFixture(t)
+	attachPipeCacheS = 60.0
+	f.bound(t, boundOpts{perm: "default"})
+	oldPipe := f.pipe
+	if f.p.Harness() == nil {
+		t.Fatal("warm cache failed")
+	}
+
+	var attempts []string
+	attachPipeSend = func(path string, pid int, token func() string, needToken bool, line []byte) error {
+		attempts = append(attempts, path)
+		return &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+	}
+	var slept time.Duration
+	pipeRetrySleep = func(d time.Duration) { slept += d }
+	// Same missing pipe: bounded retry over the retry budget, then clean drop without hanging.
+	if f.p.Deliver("alice (a cell)", "", "prompting", relayed("alice", "missing"), "m-miss-1", deliverOpts{}) {
+		t.Fatal("expected failure when pipe is still missing")
+	}
+	wantAttempts := 1 + len(pipeRetryDelays)
+	if len(attempts) != wantAttempts || attempts[0] != oldPipe {
+		t.Fatalf("attempts = %d (%v), want %d bounded attempts", len(attempts), attempts, wantAttempts)
+	}
+	if slept < 3*time.Second || slept > 4*time.Second {
+		t.Fatalf("total bounded sleep = %v, want in [3s, 4s]", slept)
+	}
+	if !pipeLogHas(t, f.p, "drop", "reason", "harness_unreachable:FileNotFoundError", "msg_id", "m-miss-1") {
+		t.Fatal("expected clean drop harness_unreachable:FileNotFoundError")
+	}
+}
+
+// Bounded transient retry for same pipe name: missing for 0.5s -> delivered once;
+// missing for 3.0s -> delivered once; gone for good -> clean bounded drop; ERROR_PIPE_BUSY -> recovers once.
+func TestAttachPipeTransientSamePipeMissingHalfSecondDeliversOnce(t *testing.T) {
+	testAttachPipeTransientSamePipe(t, 500*time.Millisecond, os.ErrNotExist)
+}
+
+func TestAttachPipeTransientSamePipeMissingThreeSecondsDeliversOnce(t *testing.T) {
+	testAttachPipeTransientSamePipe(t, 3000*time.Millisecond, os.ErrNotExist)
+}
+
+func TestAttachPipeTransientSamePipeBusyRecoversOnce(t *testing.T) {
+	testAttachPipeTransientSamePipe(t, 500*time.Millisecond, ccpipe.ErrPipeBusy)
+}
+
+func testAttachPipeTransientSamePipe(t *testing.T, missingFor time.Duration, transientErr error) {
+	t.Helper()
+	f := newPipeFixture(t)
+	attachPipeCacheS = 60.0
+	f.bound(t, boundOpts{perm: "default"})
+	samePipe := f.pipe
+	if f.p.Harness() == nil {
+		t.Fatal("warm cache failed")
+	}
+
+	var elapsed time.Duration
+	pipeRetrySleep = func(d time.Duration) { elapsed += d }
+
+	var attempts int
+	var delivered []map[string]any
+	attachPipeSend = func(path string, pid int, token func() string, needToken bool, line []byte) error {
+		attempts++
+		if path != samePipe {
+			t.Fatalf("unexpected pipe %q, want %q", path, samePipe)
+		}
+		if elapsed < missingFor {
+			return &os.PathError{Op: "open", Path: path, Err: transientErr}
+		}
+		m, _ := pyjson.LoadsObject(line)
+		delivered = append(delivered, m)
+		return nil
+	}
+
+	if !f.p.Deliver("alice (a cell)", "", "prompting", relayed("alice", "recovered"), "m-trans-ok", deliverOpts{}) {
+		t.Fatalf("expected delivery after %v transient absence, elapsed=%v attempts=%d", missingFor, elapsed, attempts)
+	}
+	if elapsed < missingFor || elapsed > 4*time.Second {
+		t.Fatalf("elapsed = %v, want in [%v, 4s]", elapsed, missingFor)
+	}
+	if len(delivered) != 1 {
+		t.Fatalf("delivered %d frames, want 1", len(delivered))
+	}
+}
+
+func TestAttachPipeTransientSamePipeGoneForGoodFailsCleanlyBounded(t *testing.T) {
+	f := newPipeFixture(t)
+	attachPipeCacheS = 60.0
+	f.bound(t, boundOpts{perm: "default"})
+	if f.p.Harness() == nil {
+		t.Fatal("warm cache failed")
+	}
+
+	var elapsed time.Duration
+	pipeRetrySleep = func(d time.Duration) { elapsed += d }
+	var attempts int
+	attachPipeSend = func(path string, pid int, token func() string, needToken bool, line []byte) error {
+		attempts++
+		return &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+	}
+
+	if f.p.Deliver("alice (a cell)", "", "prompting", relayed("alice", "gone"), "m-gone-1", deliverOpts{}) {
+		t.Fatal("expected failure when pipe is gone for good")
+	}
+	if attempts != 1+len(pipeRetryDelays) {
+		t.Fatalf("attempts = %d, want %d", attempts, 1+len(pipeRetryDelays))
+	}
+	if elapsed < 3*time.Second || elapsed > 4*time.Second {
+		t.Fatalf("elapsed = %v, want bounded in [3s, 4s]", elapsed)
+	}
+	if !pipeLogHas(t, f.p, "drop", "reason", "harness_unreachable:FileNotFoundError", "msg_id", "m-gone-1") {
+		t.Fatal("expected clean drop harness_unreachable:FileNotFoundError")
+	}
+}
+
+
+// client-111-v4 Fix #1: first pipe open fails, then host setting becomes refuse, watcher is present ->
+// nothing arrives at the watcher and sender receives refused_by_host.
+func TestAttachPipeRetryVerdictBecomesRefuseNacksNeverWatcher(t *testing.T) {
+	f := newPipeFixture(t)
+	attachPipeCacheS = 60.0
+	f.bound(t, boundOpts{perm: "default"})
+	conn, br := f.openWatch(t)
+	if f.p.Harness() == nil {
+		t.Fatal("warm cache failed")
+	}
+
+	switched := false
+	attachPipeSend = func(path string, pid int, token func() string, needToken bool, line []byte) error {
+		if !switched {
+			switched = true
+			f.settings(t, "refuse", "project")
+		}
+		return &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+	}
+	pipeRetrySleep = func(d time.Duration) {}
+
+	info := &deliverInfo{}
+	if f.p.Deliver("alice (a cell)", "", "prompting", relayed("alice", "hi-refuse"), "m-refuse-retry", deliverOpts{info: info}) {
+		t.Fatal("expected delivery failure when setting switched to refuse during retry")
+	}
+	if info.Nack != "refused_by_host" {
+		t.Fatalf("nack = %q, want refused_by_host", info.Nack)
+	}
+	if !pipeLogHas(t, f.p, "attach_host_setting", "reason", "refused_by_host", "msg_id", "m-refuse-retry") {
+		t.Fatal("expected attach_host_setting refused_by_host event")
+	}
+	if !noPeerLine(t, conn, br) {
+		t.Fatal("watcher must not receive peer message when setting became refuse during retry")
+	}
+}
+
+// client-111-v4 Fix #2: 3 messages in a row to a missing pipe finish in < 5.0s using real default retry delays
+// (1st runs bounded ~3.35s retry; 2nd and 3rd skip retry immediately via 30s cooldown).
+func TestAttachPipeMissingPipe30sCooldownSkipsRetry(t *testing.T) {
+	f := newPipeFixture(t)
+	attachPipeCacheS = 60.0
+	// Restore real default retry delays and sleep so wall-clock < 5.0s genuinely proves cooldown skip.
+	pipeRetryDelays = ccpipe.PipeOpenRetryDelays
+	pipeRetrySleep = time.Sleep
+	f.bound(t, boundOpts{perm: "default"})
+	if f.p.Harness() == nil {
+		t.Fatal("warm cache failed")
+	}
+
+	var attempts int
+	missing := true
+	attachPipeSend = func(path string, pid int, token func() string, needToken bool, line []byte) error {
+		attempts++
+		if missing {
+			return &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+		}
+		return nil
+	}
+
+	start := time.Now()
+	for i := 0; i < 3; i++ {
+		mid := "m-cool-" + strconv.Itoa(i)
+		if f.p.Deliver("alice (a cell)", "", "prompting", relayed("alice", "msg"), mid, deliverOpts{}) {
+			t.Fatalf("msg %d unexpectedly succeeded", i)
+		}
+		if !pipeLogHas(t, f.p, "drop", "reason", "harness_unreachable:FileNotFoundError", "msg_id", mid) {
+			t.Fatalf("msg %d missing drop event", i)
+		}
+	}
+	elapsed := time.Since(start)
+	if elapsed >= 5*time.Second {
+		t.Fatalf("3 missing-pipe messages took %v, want < 5.0s", elapsed)
+	}
+	// 1st message: 1 + len(pipeRetryDelays) attempts; 2nd & 3rd: 1 attempt each (no retry).
+	wantAttempts := (1 + len(pipeRetryDelays)) + 2
+	if attempts != wantAttempts {
+		t.Fatalf("attempts = %d, want %d", attempts, wantAttempts)
+	}
+
+	// Pipe recovers: open succeeds immediately and clears cooldown.
+	missing = false
+	if !f.p.Deliver("alice (a cell)", "", "prompting", relayed("alice", "recovered"), "m-cool-ok", deliverOpts{}) {
+		t.Fatal("expected delivery once pipe recovered")
+	}
+	if f.p.pipeInCooldown(map[string]any{"pid": os.Getpid()}, f.pipe) {
+		t.Fatal("cooldown should be cleared after successful open")
 	}
 }

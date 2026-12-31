@@ -417,6 +417,7 @@ func TestFlowsStateNoticeBackoffScheduleAndResets(t *testing.T) {
 		clk := newFakeClock()
 		t0 := clk.Now()
 		f := newPipeFixture(t)
+		pipeRetryDelays = nil // testing CheckFlows backoff schedule, not per-delivery pipe retry
 		f.bound(t, boundOpts{perm: "default"})
 		f.fp.fail = "open"
 		var attempts []int

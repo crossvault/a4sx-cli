@@ -273,7 +273,7 @@ func inAgentHost(c cli.Cell) cli.Obj {
 }
 
 // ahWritePrivate is amdx's _agent_host_private_write: <state>/a4sx/agent-host/NAME, private, replaced whole.
-func ahWritePrivate(name string, data []byte) error {
+func ahWritePrivate(name string, data []byte, errOut io.Writer) error {
 	d := filepath.Dir(ahPath(name))
 	if cli.Win() {
 		if err := pf.MkdirAllPrivate(d); err != nil {
@@ -291,7 +291,7 @@ func ahWritePrivate(name string, data []byte) error {
 		}
 		return cli.WritePrivate(ahPath(name), data)
 	}
-	return ahWriteInDir(d, name, data)
+	return ahWriteInDir(d, name, data, errOut)
 }
 
 // ahpNow is amdx's _ahp_now: UTC with milliseconds.

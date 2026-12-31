@@ -21,6 +21,10 @@ func TestOpenCodeStdioHelperProcess(t *testing.T) {
 	if mode == "" {
 		return
 	}
+	runOpenCodeStdioHelper(mode)
+}
+
+func runOpenCodeStdioHelper(mode string) {
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	write := func(obj map[string]any) {

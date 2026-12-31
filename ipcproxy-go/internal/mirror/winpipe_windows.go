@@ -24,6 +24,7 @@ const (
 	firstPipeInstance   = 0x00080000 // FILE_FLAG_FIRST_PIPE_INSTANCE: fails if the name already exists
 	pipeRejectRemote    = 0x8        // PIPE_REJECT_REMOTE_CLIENTS (byte type, byte read mode, wait: 0)
 	pipeInstances       = 255        // PIPE_UNLIMITED_INSTANCES; ConnMax bounds what is served at once
+	pipeListenBacklog   = 32         // pre-created listening instances kept ready so concurrent senders never see PIPE_BUSY / NOT_FOUND
 	pipeBuf             = 65536
 	flushDeadline       = 5 * time.Second // WP_FLUSH_DEADLINE_S
 	errPipeBusy         = windows.Errno(231)
@@ -87,11 +88,14 @@ func createInstance(path string, first bool) (windows.Handle, error) {
 	return h, nil
 }
 
-// pipeServer is WinPipeServer: a fresh random name, made as its first instance (another name if one is taken);
-// the next instance is created before a client is handed out, so the name always has a listening instance of ours.
+// pipeServer is WinPipeServer: a fresh random name, made as its first instance (another name if one is taken),
+// backed by a FIFO pool of pre-created listening instances (pending + spares). Each replacement instance is
+// opened before the connected handle is handed over (or before a failed handle is closed), so concurrent
+// senders never hit a zero-free-instance window.
 type pipeServer struct {
 	path    string
 	pending windows.Handle
+	spares  []windows.Handle
 }
 
 func newPipeServer(path string) (*pipeServer, error) {
@@ -110,13 +114,53 @@ func newPipeServer(path string) (*pipeServer, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &pipeServer{path: p, pending: h}, nil
+		spares := make([]windows.Handle, 0, pipeListenBacklog-1)
+		for len(spares) < pipeListenBacklog-1 {
+			sh, serr := newInstance(p)
+			if serr != nil {
+				_ = windows.CloseHandle(h)
+				for _, eh := range spares {
+					_ = windows.CloseHandle(eh)
+				}
+				return nil, serr
+			}
+			spares = append(spares, sh)
+		}
+		return &pipeServer{path: p, pending: h, spares: spares}, nil
 	}
 	return nil, errors.New("no free pipe name")
 }
 
 // newInstance makes the next instance of the server's pipe (tests watch the order of instances and closes).
 var newInstance = func(path string) (windows.Handle, error) { return createInstance(path, false) }
+
+// advance rotates the FIFO listening queue: the oldest standby becomes pending and the newly created
+// instance nh goes to the back of spares, so clients that connected to earlier standby instances are
+// accepted in order without starvation.
+func (s *pipeServer) advance(nh windows.Handle) {
+	if len(s.spares) == 0 {
+		s.pending = nh
+		return
+	}
+	s.pending = s.spares[0]
+	copy(s.spares, s.spares[1:])
+	s.spares[len(s.spares)-1] = nh
+}
+
+// close releases all listening pipe handles (pending and standby spares). Safe to call multiple times.
+func (s *pipeServer) close() {
+	if s.pending != 0 && s.pending != windows.InvalidHandle {
+		_ = windows.CloseHandle(s.pending)
+		s.pending = windows.InvalidHandle
+	}
+	for i, h := range s.spares {
+		if h != 0 && h != windows.InvalidHandle {
+			_ = windows.CloseHandle(h)
+			s.spares[i] = windows.InvalidHandle
+		}
+	}
+	s.spares = nil
+}
 
 // accept is WinPipeServer.accept: the next connected client.
 func (s *pipeServer) accept() (*pipeConn, error) {
@@ -131,7 +175,7 @@ func (s *pipeServer) accept() (*pipeConn, error) {
 				return nil, cerr // h stays pending (see below)
 			}
 			_ = windows.CloseHandle(h)
-			s.pending = nh
+			s.advance(nh)
 			continue
 		}
 		nh, cerr := newInstance(s.path)
@@ -141,7 +185,7 @@ func (s *pipeServer) accept() (*pipeConn, error) {
 			// goes free while the record still points at it
 			return nil, cerr
 		}
-		s.pending = nh
+		s.advance(nh)
 		return &pipeConn{h: h}, nil
 	}
 }

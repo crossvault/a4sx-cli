@@ -48,7 +48,7 @@ def frozen(tmp_path, monkeypatch):
 
 
 def test_the_cli_version():
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 # ---- the one seam -------------------------------------------------------------------------------------------------

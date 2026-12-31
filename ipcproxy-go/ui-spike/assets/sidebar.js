@@ -1265,6 +1265,26 @@ import { Call } from "/wails/runtime.js";
     });
   }
 
+  const MAC_REDUCED_ISOLATION_TITLE = "Start this cell with reduced isolation?";
+  const MAC_REDUCED_ISOLATION_BODY = "a4sx can't sandbox an agent on macOS yet. The agent in this cell runs as you, so it could read this cell's mesh key and your files. a4sx remembers your yes for this cell. You can take it back in the cell's menu.";
+
+  function confirmMacReducedIsolationConsent(chat, targetProgram, consentAccepted, stopExistingConfirmed, title, body) {
+    openDialog({
+      title: title || MAC_REDUCED_ISOLATION_TITLE,
+      bodyNodes: [
+        el("div", {
+          text: body || MAC_REDUCED_ISOLATION_BODY,
+        }),
+      ],
+      confirmLabel: "Start",
+      cancelLabel: "Cancel",
+      onConfirm: async () => {
+        await executeLaunchAsCell(chat, targetProgram, consentAccepted, stopExistingConfirmed, true);
+        return true;
+      },
+    });
+  }
+
   function confirmStopCell(chat) {
     const name = chat.cell_name || chat.title || "this cell";
     const rawMesh = chat.mesh_name
@@ -1314,13 +1334,14 @@ import { Call } from "/wails/runtime.js";
     });
   }
 
-  async function executeLaunchAsCell(chat, targetProgram, consentAccepted, stopExistingConfirmed) {
+  async function executeLaunchAsCell(chat, targetProgram, consentAccepted, stopExistingConfirmed, acceptMacReducedIsolation) {
     const res = await callUI("SidebarLaunchAsCell", {
       chat_id: chat.id,
       target_program: targetProgram,
       mesh_id: chat.mesh_id || "",
       instance_id: chat.instance_id || "",
       consent_accepted: !!consentAccepted,
+      accept_mac_reduced_isolation: !!acceptMacReducedIsolation,
       stop_existing_confirmed: !!stopExistingConfirmed,
     });
     if (!res) {
@@ -1351,6 +1372,17 @@ import { Call } from "/wails/runtime.js";
       confirmFirstLaunchConsent(chat, targetProgram, stopExistingConfirmed);
       return;
     }
+    if (res.needs_mac_reduced_isolation_consent) {
+      confirmMacReducedIsolationConsent(
+        chat,
+        targetProgram,
+        consentAccepted,
+        stopExistingConfirmed,
+        res.mac_reduced_isolation_consent_title,
+        res.mac_reduced_isolation_consent_body
+      );
+      return;
+    }
     if (res.needs_stop_confirm) {
       confirmStopAndRelaunch(chat, targetProgram, consentAccepted);
       return;
@@ -1362,6 +1394,9 @@ import { Call } from "/wails/runtime.js";
     }
     if (state.activeChatId === chat.id) state.detailNotice = "Running in " + (res.target_program || targetProgram);
     showToast("Launched as a cell in " + (res.target_program || targetProgram));
+    if (acceptMacReducedIsolation) {
+      window.dispatchEvent(new CustomEvent("a4sx-mac-consent-changed"));
+    }
     await refreshSidebar();
   }
 
@@ -2368,6 +2403,24 @@ import { Call } from "/wails/runtime.js";
             onOpenSubmenu: (btn, focus) => openProgramsSubmenu(chat, btn, true, focus),
           })
         );
+        if (chat.mac_reduced_isolation_consented && chat.mesh_id && chat.cell_name) {
+          menu.appendChild(
+            buildMenuItem({
+              label: "Don't allow reduced isolation",
+              icon: "stop",
+              onActivate: async () => {
+                try {
+                  await callUI("RevokeMacReducedIsolationConsent", chat.mesh_id, chat.cell_name);
+                  showToast("Reduced isolation is no longer allowed for " + (chat.cell_name || chat.title || "this cell") + ". If the cell is running, it keeps it until you stop it.");
+                  window.dispatchEvent(new CustomEvent("a4sx-mac-consent-changed"));
+                  await refreshSidebar();
+                } catch (err) {
+                  showToast(actionErrorText(err, "Could not turn off reduced isolation."), "bad");
+                }
+              },
+            })
+          );
+        }
       } else {
         // Exact non-cell order matching Sidebar.html:
         // Launch as cell › (first, highlighted), Open in <Program>

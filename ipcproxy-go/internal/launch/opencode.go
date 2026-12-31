@@ -499,6 +499,7 @@ func runOpenCodeCell(opts *Options, cell *cli.Cell, s cli.Streams, deps Deps, ba
 		serverURL = fmt.Sprintf("http://127.0.0.1:%d", port)
 		ocEnv := setOrReplaceEnv(baseEnv, "OPENCODE_SERVER_USERNAME", user)
 		ocEnv = setOrReplaceEnv(ocEnv, "OPENCODE_SERVER_PASSWORD", pass)
+		ocEnv = ensureWinDefaultEnv(ocEnv, cli.Win())
 		ocArgs := []string{"serve", "--hostname", "127.0.0.1", "--port", fmt.Sprintf("%d", port)}
 		ocCmd := exec.Command(ocBin, ocArgs...)
 		if deps.Cwd != "" {

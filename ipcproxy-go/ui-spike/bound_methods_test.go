@@ -20,6 +20,7 @@ type boundMethodSpec struct {
 
 var boundMethodsTable = map[string]boundMethodSpec{
 	"AcceptCellLaunchConsent":                 {Switch: "on", File: "sidebar_launch.go"},
+	"AcceptMacReducedIsolationConsent":        {Switch: "on", File: "mac_reduced_isolation_consent.go"},
 	"Accounts":                                {Switch: "on", File: "service.go"},
 	"AddCellWizardEnabled":                    {Switch: "on", File: "add_cell_wizard.go"},
 	"AddCellWizardHandler":                    {Switch: "on", File: "add_cell_wizard.go"},
@@ -100,6 +101,7 @@ var boundMethodsTable = map[string]boundMethodSpec{
 	"GetRestoreDialog":                        {Switch: "SavedBackupUIEnabled=false", File: "restore_dialog.go"},
 	"GetSidebarTree":                          {Switch: "on", File: "sidebar_service.go"},
 	"HasCellLaunchConsent":                    {Switch: "on", File: "sidebar_launch.go"},
+	"HasMacReducedIsolationConsent":           {Switch: "on", File: "mac_reduced_isolation_consent.go"},
 	"HostSetup":                               {Switch: "on", File: "service.go"},
 	"HostStatus":                              {Switch: "on", File: "service.go"},
 	"ImportMeshPolicyFlows":                   {Switch: "ImportFlowsUIEnabled=false", File: "w1e_service.go"},
@@ -109,6 +111,7 @@ var boundMethodsTable = map[string]boundMethodSpec{
 	"InstallPlugin":                           {Switch: "on", File: "w1e_service.go"},
 	"JoinMeshByInvite":                        {Switch: "on", File: "service.go"},
 	"JoinMeshByWorkspace":                     {Switch: "on", File: "w1d_service.go"},
+	"ListMacReducedIsolationConsents":         {Switch: "on", File: "mac_reduced_isolation_consent.go"},
 	"LaunchChatAsCell":                        {Switch: "on", File: "sidebar_launch.go"},
 	"ListLaunchProgramsForChat":               {Switch: "on", File: "sidebar_programs.go"},
 	"ListMeshInvites":                         {Switch: "on", File: "service.go"},
@@ -153,7 +156,9 @@ var boundMethodsTable = map[string]boundMethodSpec{
 	"PreviewMeshInvite":                       {Switch: "on", File: "service.go"},
 	"PreviewSaveRedaction":                    {Switch: "SavedBackupUIEnabled=false", File: "save_action.go"},
 	"ReconnectCell":                           {Switch: "on", File: "reconnect_watch.go"},
+	"RestartCell":                             {Switch: "on", File: "reconnect_watch.go"},
 	"RecoverPendingProgramUpdates":            {Switch: "A4SX_APP_PROGRAMS_UPDATE (unset/off)", File: "programs_update_rpc.go"},
+	"RevokeMacReducedIsolationConsent":        {Switch: "on", File: "mac_reduced_isolation_consent.go"},
 	"Refresh":                                 {Switch: "on", File: "service.go"},
 	"RefreshAccounts":                         {Switch: "on", File: "service.go"},
 	"RefreshHostSetup":                        {Switch: "on", File: "service.go"},

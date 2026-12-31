@@ -368,7 +368,77 @@ func (p *Proxy) Deliver(fromLabel, mirrorSock, mode, text, msgID string, o deliv
 	text = harness.EnvTagNeutralRaw(text)
 	inbox, _ := h["messagingSocketPath"].(string)
 	if attachWin && ccpipe.IsPipePath(inbox) { // #3647: Windows Claude's inbox is a named pipe, not an AF_UNIX socket
-		return p.deliverPipeWith(h, inbox, fromLabel, mirrorSock, mode, text, msgID, o.nativeID, o.ctl, o.info, false)
+		pinfo := o.info
+		if pinfo == nil {
+			pinfo = &deliverInfo{}
+		}
+		ok, retryable, lastErr := p.deliverPipeOnce(h, inbox, fromLabel, mirrorSock, mode, text, msgID, o.nativeID, o.ctl, pinfo, false, true)
+		if ok {
+			p.pipeClearDead(h, inbox)
+			return ok
+		}
+		if pinfo.Uncertain {
+			return ok
+		}
+		if retryable {
+			if p.pipeInCooldown(h, inbox) {
+				if lastErr != nil {
+					p.Event("drop", "reason", "harness_unreachable:"+pf.PyErrName(lastErr), "msg_id", msgID)
+				}
+				return false
+			}
+			curH := h
+			lastPipe := inbox
+			immediateUsed := false
+			logged := false
+			for _, delay := range pipeRetryDelays {
+				p.forgetPipeRecord(curH)
+				h2 := p.Harness()
+				var inbox2 string
+				if h2 != nil {
+					inbox2, _ = h2["messagingSocketPath"].(string)
+				}
+				if !ccpipe.IsPipePath(inbox2) || inbox2 == lastPipe || immediateUsed {
+					pipeRetrySleep(delay)
+					p.forgetPipeRecord(curH)
+					h2 = p.Harness()
+					if h2 != nil {
+						inbox2, _ = h2["messagingSocketPath"].(string)
+					} else {
+						inbox2 = ""
+					}
+				} else {
+					immediateUsed = true
+				}
+				if h2 == nil || !ccpipe.IsPipePath(inbox2) {
+					continue
+				}
+				curH = h2
+				lastPipe = inbox2
+				ok, retryable, lastErr = p.deliverPipeOnce(h2, inbox2, fromLabel, mirrorSock, mode, text, msgID, o.nativeID, o.ctl, pinfo, false, true)
+				if ok {
+					p.pipeClearDead(h2, inbox2)
+					return ok
+				}
+				if pinfo.Uncertain {
+					return ok
+				}
+				if !retryable {
+					logged = true
+					break
+				}
+			}
+			if !logged {
+				p.pipeMarkDead(curH, lastPipe)
+				if pipeDeadKeyOf(curH, lastPipe) != pipeDeadKeyOf(h, inbox) {
+					p.pipeMarkDead(h, inbox)
+				}
+				if lastErr != nil {
+					p.Event("drop", "reason", "harness_unreachable:"+pf.PyErrName(lastErr), "msg_id", msgID)
+				}
+			}
+		}
+		return false
 	}
 	frame := func() (pyjson.Obj, error) {
 		if o.ctl != nil {

@@ -37,7 +37,7 @@ def tty(monkeypatch):
 
 
 def test_version():
-    assert amdx.__version__ == "1.1.0"
+    assert amdx.__version__ == "1.1.1"
 
 
 def test_create_with_the_flag_sends_it_and_says_what_the_mesh_got(reg, capsys):

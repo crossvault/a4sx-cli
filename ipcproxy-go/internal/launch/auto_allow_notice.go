@@ -102,8 +102,8 @@ func resolveAutoAllow(opts *Options, cell *cli.Cell, cfg map[string]any, isMesh 
 }
 
 // inboundHeld reports whether the person, the repository or the organization wants to be asked about messages of other
-// sessions, or whether that can't be told. The default yields to it; only a flag, the cell's own setting or the host's
-// doesn't.
+// sessions, or whether that can't be told (cli/amdx.py _mesh_inbound_scan). The default yields to it, because our settings
+// would outrank the person's; only a flag, the cell's own setting or the host's doesn't.
 func inboundHeld(cwd, overlay string) bool {
 	managed, err := managedSettings()
 	_, known := rootLocalSettings(cwd)
@@ -111,7 +111,7 @@ func inboundHeld(cwd, overlay string) bool {
 		slices.ContainsFunc(append(ownSettings(cwd), managed...), holdsInbound)
 }
 
-// holdsInbound reads one settings file; one that is there and can't be read counts.
+// holdsInbound: a file that is there and can't be read, or says something other than "accept", counts.
 func holdsInbound(path string) bool {
 	const most = 1 << 20
 	fi, err := os.Stat(path)

@@ -3,6 +3,7 @@
 package harness
 
 import (
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -17,3 +18,5 @@ func TestStdioCoreWindowsCreateNoWindow(t *testing.T) {
 		t.Fatalf("grokSysProcAttr()=%+v missing HideWindow or CREATE_NO_WINDOW", attr)
 	}
 }
+
+func stdioHelperSetsidAttr() *syscall.SysProcAttr { return nil }

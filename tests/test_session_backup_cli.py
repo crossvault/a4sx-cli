@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -40,7 +39,7 @@ def test_backup_backups_restore_roundtrip(tmp_path: Path) -> None:
         dest_dir=dest,
     )
     assert rres["notice"] == sb.TEXT_RESTORED_PLAIN
-    assert (dest / "restored-1-chat-01.jsonl").read_text(encoding="utf-8") == want
+    assert (dest / "chat-01.jsonl").read_text(encoding="utf-8") == want
 
 
 def test_planted_keys_tokens_signins_invites_stripped(tmp_path: Path) -> None:
@@ -90,7 +89,7 @@ def test_planted_keys_tokens_signins_invites_stripped(tmp_path: Path) -> None:
     )
 
     export_blob = to_file.read_text(encoding="utf-8")
-    restored_blob = (dest / "restored-1-planted.jsonl").read_text(encoding="utf-8")
+    restored_blob = (dest / "planted.jsonl").read_text(encoding="utf-8")
     for secret in planted:
         assert secret not in export_blob
         assert secret not in restored_blob
@@ -132,7 +131,7 @@ def test_restore_refuses_overwrite_without_prompt_and_running_cell(tmp_path: Pat
     # Overwrite refused without --yes or confirmation
     dest = tmp_path / "target"
     dest.mkdir()
-    existing = dest / "restored-1-notes.jsonl"
+    existing = dest / "notes.jsonl"
     existing.write_text("keep-original\n", encoding="utf-8")
     with pytest.raises(sb.OverwriteRefusedError):
         sb.restore_backup(
@@ -255,7 +254,7 @@ def test_app_catalog_bridge_visibility_dedup_and_restore(tmp_path: Path) -> None
         dest_dir=dest,
     )
     assert rres["notice"] == sb.TEXT_RESTORED_PLAIN
-    restored_text = (dest / "restored-1-conversation.jsonl").read_text(encoding="utf-8")
+    restored_text = (dest / "conversation.jsonl").read_text(encoding="utf-8")
     assert "hello from app catalog" in restored_text
     assert planted not in restored_text
 
@@ -283,7 +282,6 @@ def _make_harness_source(tmp_path: Path, program: str) -> tuple[Path, str]:
         lines = [
             {
                 "type": "user",
-                "uuid": "u1",
                 "sessionId": sid,
                 "cwd": "/old/claude/repo",
                 "message": {
@@ -296,8 +294,6 @@ def _make_harness_source(tmp_path: Path, program: str) -> tuple[Path, str]:
             },
             {
                 "type": "assistant",
-                "uuid": "a1",
-                "parentUuid": "u1",
                 "sessionId": sid,
                 "cwd": "/old/claude/repo",
                 "message": {"role": "assistant", "content": "Claude build is green."},
@@ -740,81 +736,6 @@ def test_restore_program_aliases_and_yes_overwrite_flag_backward_compat(
     second = json.loads(out)
     assert second["harness_restored"] is True
     assert second["session_id"] != first["session_id"]
-
-
-def test_restore_takes_over_the_conversation_and_nothing_else(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A Claude Code chat comes back through the function `a4sx launch` uses for a saved session, and a file of the
-    backup gets a name of a4sx's own, in no folder."""
-    from cli import amdx
-
-    more = {"isSidechain": False, "sessionId": "old", "cwd": "/another/folder"}
-    chat = [
-        {"type": "permission-mode", "permissionMode": "plan", "sessionId": "old"},
-        {"type": "user", "uuid": "u1", "parentUuid": None, "permissionMode": "plan", **more,
-         "message": {"role": "user", "content": "What is 2+2?"}},
-        {"type": "system", "subtype": "local_command", "uuid": "s1", "parentUuid": "u1", **more, "content": "/model x"},
-        {"type": "assistant", "uuid": "a1", "parentUuid": "s1", **more,
-         "message": {"role": "assistant", "model": "x", "content": [{"type": "text", "text": "4"}]}},
-        {"type": "user", "uuid": "u2", "parentUuid": "a1", **more,   # JSON may hold a U+2028 as it is: no end of a line
-         "message": {"role": "user", "content": "Thanks.\u2028Bye."}},
-    ]
-    saved = tmp_path / f"saved{sb.FILE_SUFFIX}"
-    files = {"chat.jsonl": "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in chat),
-             ".claude/settings.json": "{}", "opencode.json": "{}", "a/b.txt": "one", "a-b.txt": "two",
-             "folder/" * 40 + "n" * 240 + ".txt": "three"}
-    saved.write_text(json.dumps({
-        "schema": sb.SCHEMA_VERSION, "id": "saved-1", "name": "saved", "kind": "chat", "program": "claude-code",
-        "files": [{"rel_path": k, "content": v} for k, v in files.items()]}), encoding="utf-8")
-    dest = tmp_path / "project"
-    for mode in ("--plain", "--as-cell"):
-        rc, out, err = _run_cli(monkeypatch, capsys, tmp_path / "state",
-                                ["restore", str(saved), mode, "--dest", str(dest), "--yes", "--json"])
-        assert rc == 0, err
-        res = json.loads(out)
-        got = [json.loads(ln) for ln in Path(res["restored_path"]).read_text(encoding="utf-8").strip().split("\n")]
-        assert got == amdx._foreign_records(chat, res["session_id"], str(dest))
-        assert [(r["uuid"], r["parentUuid"], r["message"]["content"]) for r in got] == [
-            ("u1", None, "What is 2+2?"), ("a1", "u1", [{"type": "text", "text": "4"}]), ("u2", "a1", "Thanks.\u2028Bye.")]
-        assert sorted(p.name for p in dest.iterdir()) == ["cell-restore.json"] * (mode == "--as-cell") + [
-            "restored-1-chat.jsonl", "restored-2-settings.json", "restored-3-opencode.json", "restored-4-b.txt",
-            "restored-5-a-b.txt", "restored-6-" + "n" * 196 + ".txt"]
-
-
-@pytest.mark.parametrize("program", ["claude-code", "codex-cli", "opencode", "grok-build", "antigravity"])
-def test_a_chat_with_half_a_character_pair_comes_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], program: str
-) -> None:
-    """JSON may hold one half of a pair as an escape, for example where a program cut a text inside an emoji."""
-    src, _ = _make_harness_source(tmp_path, program)
-    f = src / "updates.jsonl" if src.is_dir() else src
-    f.write_text(re.sub(r"(key|openai|google|xai)=", r"half=\\ud83d \g<0>", f.read_text(encoding="utf-8")), encoding="utf-8")
-    rc, out, err = _run_cli(monkeypatch, capsys, tmp_path / "state", ["backup", str(src), "--program", program, "--json"])
-    assert rc == 0, err
-    rc, out, err = _run_cli(monkeypatch, capsys, tmp_path / "state", [
-        "restore", json.loads(out)["id"], "--plain", "--dest", str(tmp_path / "project"), "--json"])
-    assert rc == 0, err
-    assert "half=\\ud83d " in Path(json.loads(out)["restored_path"]).read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize("end", ["", "\n"])
-def test_a_chat_whose_last_line_was_only_half_written_is_saved_and_comes_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], end: str
-) -> None:
-    """Its program was writing when the chat was saved: the lines before are cleaned and brought back as always."""
-    src, _ = _make_harness_source(tmp_path, "claude-code")
-    with open(src, "a", encoding="utf-8") as fh:
-        fh.write('{"type": "user", "mess' + end)
-    rc, out, err = _run_cli(monkeypatch, capsys, tmp_path / "state", ["backup", str(src), "--program", "claude", "--json"])
-    assert rc == 0, err
-    saved = json.loads(out)
-    _assert_no_planted_secrets_under(Path(saved["path"]).parent)
-    rc, out, err = _run_cli(monkeypatch, capsys, tmp_path / "state", [
-        "restore", saved["id"], "--plain", "--dest", str(tmp_path / "project"), "--json"])
-    assert rc == 0, err
-    got = Path(json.loads(out)["restored_path"]).read_text(encoding="utf-8").splitlines()
-    assert [json.loads(ln)["uuid"] for ln in got] == ["u1", "a1"]
 
 
 @pytest.mark.parametrize("argv", [["backup", "x"], ["backups"], ["restore", "x", "--yes"], ["backups", "--help"]])

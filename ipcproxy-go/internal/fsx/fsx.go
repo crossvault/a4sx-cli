@@ -5,8 +5,14 @@ package fsx
 import (
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/crossvault/a4sx-cli/ipcproxy-go/internal/pf"
+)
+
+var (
+	unlinkRetryDelays = []time.Duration{50 * time.Millisecond, 100 * time.Millisecond, 150 * time.Millisecond, 200 * time.Millisecond}
+	unlinkRetrySleep  = time.Sleep
 )
 
 // AtomicJSON writes text to "<path>.<pid>.tmp", fsyncs it and renames it over path; returns the new inode.
@@ -42,12 +48,30 @@ func AtomicJSON(path, text string) (uint64, error) {
 }
 
 // UnlinkIfIno removes path only if it is still the file we created (same inode).
+// On Windows sharing violations (WinError 32 / file held open), retries briefly over a bounded window.
 func UnlinkIfIno(path string, ino uint64) {
 	if path == "" || ino == 0 {
 		return
 	}
-	if fi, err := os.Stat(path); err == nil && pf.InoAt(path, fi) == ino {
-		_ = os.Remove(path)
+	for i := 0; i <= len(unlinkRetryDelays); i++ {
+		if i > 0 {
+			unlinkRetrySleep(unlinkRetryDelays[i-1])
+		}
+		fi, err := os.Stat(path)
+		if err != nil {
+			return
+		}
+		if pf.InoAt(path, fi) != ino {
+			return
+		}
+		err = os.Remove(path)
+		if err == nil || os.IsNotExist(err) {
+			return
+		}
+		if i < len(unlinkRetryDelays) && isRetryableUnlinkErr(err) {
+			continue
+		}
+		return
 	}
 }
 

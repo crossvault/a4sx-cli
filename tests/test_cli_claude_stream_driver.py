@@ -1202,6 +1202,7 @@ def test_the_mirror_key_hash_is_the_proxys():
 def test_the_mesh_tool_sends_on_windows_through_the_mirror_pipe_with_its_token(tmp_path, monkeypatch):
     cfg, run = _win_mirror(tmp_path)
     monkeypatch.setattr(amdx, "pf_win", lambda: True)
+    monkeypatch.setattr(amdx, "pf_win_pid_alive", lambda pid: pid == 4242)
     opened = []
     monkeypatch.setattr(amdx, "_gmm_pipe_open", lambda pipe, pid: opened.append((pipe, pid)) or opened.append(
         FakePipeFile()) or opened[-1])
@@ -1218,6 +1219,7 @@ def test_the_mesh_tool_sends_on_windows_through_the_mirror_pipe_with_its_token(t
 def test_the_mesh_tool_on_windows_refuses_without_the_mirrors_token(tmp_path, monkeypatch):
     cfg, run = _win_mirror(tmp_path, token=None)
     monkeypatch.setattr(amdx, "pf_win", lambda: True)
+    monkeypatch.setattr(amdx, "pf_win_pid_alive", lambda pid: pid == 4242)
     monkeypatch.setattr(amdx, "_gmm_pipe_open", lambda pipe, pid: pytest.fail("never opened"))
     out = amdx._grok_mesh_send(cfg, run, "win1", "build", "hello", "own")
     assert out == amdx.GROK_MESH_TEXT_FAILED.format(why="PermissionError")
@@ -1238,6 +1240,7 @@ def test_the_mirror_pipe_must_be_served_by_its_record_pid_as_this_user(tmp_path,
 def test_on_windows_a_mirror_record_needs_a_mirror_pipe_name(tmp_path, monkeypatch):
     cfg, run = _win_mirror(tmp_path)
     monkeypatch.setattr(amdx, "pf_win", lambda: True)
+    monkeypatch.setattr(amdx, "pf_win_pid_alive", lambda pid: pid == 4242)
     assert amdx._grok_mesh_peers(cfg, run) == {"build": PIPE}
     rec = pathlib.Path(cfg) / "sessions" / "4242.json"
     rec.write_text(json.dumps({"pid": 4242, "name": "build", "messagingSocketPath": "\\\\.\\pipe\\evil",
@@ -1710,6 +1713,7 @@ def test_the_maybe_text_is_the_approved_one():
 def test_windows_a_late_accepting_mirror_pipe_gives_maybe(tmp_path, monkeypatch):
     cfg, run = _win_mirror(tmp_path)
     monkeypatch.setattr(amdx, "pf_win", lambda: True)
+    monkeypatch.setattr(amdx, "pf_win_pid_alive", lambda pid: pid == 4242)
     monkeypatch.setattr(amdx, "GMM_PIPE_WRITE_S", 0.2)
     f = _Blocking(late=0.6)
     monkeypatch.setattr(amdx, "_gmm_pipe_open", lambda pipe, pid: f)
@@ -1723,6 +1727,7 @@ def test_windows_a_late_accepting_mirror_pipe_gives_maybe(tmp_path, monkeypatch)
 def test_windows_nothing_written_gives_failed(tmp_path, monkeypatch, fail):
     cfg, run = _win_mirror(tmp_path, token=None if fail == "token" else "d" * 32)
     monkeypatch.setattr(amdx, "pf_win", lambda: True)
+    monkeypatch.setattr(amdx, "pf_win_pid_alive", lambda pid: pid == 4242)
 
     def refuse(pipe, pid):
         raise OSError("the mirror pipe is served by another process")
@@ -1835,6 +1840,7 @@ def test_proxy_a_writer_exception_through_the_pipe_client_is_uncertain(monkeypat
 def test_mcp_windows_any_writer_exception_is_maybe(tmp_path, monkeypatch):
     cfg, run = _win_mirror(tmp_path)
     monkeypatch.setattr(amdx, "pf_win", lambda: True)
+    monkeypatch.setattr(amdx, "pf_win_pid_alive", lambda pid: pid == 4242)
 
     class F:
         closed = False

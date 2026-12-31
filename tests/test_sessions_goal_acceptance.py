@@ -123,15 +123,12 @@ def _make_harness_transcript(
         lines = [
             {
                 "type": "user",
-                "uuid": "u1",
                 "sessionId": sid,
                 "cwd": "/old/claude/workspace",
                 "message": {"role": "user", "content": f"{user_marker}: verify release.{secret_payload}"},
             },
             {
                 "type": "assistant",
-                "uuid": "a1",
-                "parentUuid": "u1",
                 "sessionId": sid,
                 "cwd": "/old/claude/workspace",
                 "message": {"role": "assistant", "content": f"{assistant_marker}: release checks green."},
@@ -524,7 +521,7 @@ def test_goal_invariant_3_overwrite_refused_without_yes_and_running_cell_refused
     first = json.loads(out)
 
     # Second restore into same dest without --yes is refused and leaves existing files untouched.
-    existing_copy = dest / f"restored-1-{src.name}"
+    existing_copy = dest / src.name
     assert existing_copy.is_file()
     existing_copy.write_text("DO_NOT_OVERWRITE_SENTINEL\n", encoding="utf-8")
     rc, out, err = _run_cli(
@@ -678,7 +675,6 @@ def test_goal_invariant_4_app_catalog_and_cli_backups_bidirectional_no_duplicate
         json.dumps(
             {
                 "type": "user",
-                "uuid": "u1",
                 "sessionId": "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa",
                 "cwd": "/app/workspace",
                 "message": {

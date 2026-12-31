@@ -58,6 +58,7 @@ func TestSidebarOpenCodeStdioWindowsPlanAndResume(t *testing.T) {
 		t.Fatalf("expected planSidebarCellLaunch(opencode, windows) with native a4sx to refuse on windows, got err=%v", err)
 	}
 	if err := ui.execSidebarLaunchCell(context.Background(), SidebarCellExecRequest{
+		WorkDir:    t.TempDir(),
 		CellName:   "oc-cell-1",
 		HarnessKey: "opencode",
 	}); err == nil || !strings.Contains(err.Error(), "on Windows yet") {

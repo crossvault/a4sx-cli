@@ -58,6 +58,7 @@ func TestSidebarGrokStdioWindowsPlanAndResume(t *testing.T) {
 		t.Fatalf("expected planSidebarCellLaunch(grok, windows) with native a4sx to refuse on windows, got err=%v", err)
 	}
 	if err := ui.execSidebarLaunchCell(context.Background(), SidebarCellExecRequest{
+		WorkDir:    t.TempDir(),
 		CellName:   "grok-cell-1",
 		HarnessKey: "grok",
 	}); err == nil || !strings.Contains(err.Error(), "on Windows yet") {

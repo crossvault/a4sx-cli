@@ -341,6 +341,7 @@ func TestConnectAgainOnlyWhereItsTrue(t *testing.T) {
 // "Start selected" leaves out what ConnectAgain wouldn't start, and says why.
 func TestStartSelectedKeepsToTheRuleOfConnectAgain(t *testing.T) {
 	u := newUI(status.Amdx{}, nil, false)
+	u.goosFn = func() string { return "windows" }
 	u.cellsBack = func() []CellBack {
 		return []CellBack{
 			{Name: "closed", Kind: backChat, State: chatClosed, home: againMesh},

@@ -2,6 +2,8 @@ package launch
 
 import (
 	"bufio"
+	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -16,6 +18,7 @@ import (
 )
 
 const openCodeLaunchEnv = "A4SX_TEST_OPENCODE_LAUNCH_BIN"
+const openCodeLaunchGuardEnv = "TEST_OPENCODE_KILLED_HELPER"
 
 func openCodeReady(t *testing.T, r io.Reader) (ocPID, proxyPID int) {
 	t.Helper()
@@ -46,9 +49,14 @@ func TestOpenCodeEndsWithAKilledLaunch(t *testing.T) {
 		os.Exit(RunWithDeps([]string{"--cell", "ockill", "--harness", "opencode"}, cli.Streams{Out: os.Stdout, Err: os.Stderr},
 			Deps{ProxyBin: bin, Env: []string{"OPENCODE_BIN=" + bin}}))
 	}
+	if os.Getenv(openCodeLaunchGuardEnv) != "" {
+		msg := fmt.Sprintf("refusing to re-exec %s: %s was cleared (testiso did not recognise this helper process)", t.Name(), openCodeLaunchEnv)
+		fmt.Fprintln(os.Stdout, msg)
+		t.Fatal(msg)
+	}
 	home, _ := setupOpenCodeTestHome(t, "ockill", "ins_ockill1", "msh_kill1", "staging.a4sx.example")
 	c := exec.Command(os.Args[0], "-test.run=^TestOpenCodeEndsWithAKilledLaunch$")
-	c.Env = append(os.Environ(), openCodeLaunchEnv+"="+buildFakeOpenCodeBin(t), openCodeLaunchEnv+"_HOME="+home)
+	c.Env = append(os.Environ(), openCodeLaunchGuardEnv+"=1", openCodeLaunchEnv+"="+buildFakeOpenCodeBin(t), openCodeLaunchEnv+"_HOME="+home)
 	out, err := c.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -99,4 +107,27 @@ func TestOpenCodeStartWaitsForTheA4sxOfAKilledLaunch(t *testing.T) {
 	}
 	close(stop)
 	<-done
+}
+
+// If a helper process of TestOpenCodeEndsWithAKilledLaunch ever has its A4SX_TEST_OPENCODE_LAUNCH_BIN
+// cleared (for instance because testiso did not recognise it as a helper), it must fail immediately
+// with a clear sentence and never re-exec itself.
+func TestOpenCodeEndsWithAKilledLaunchNeverReexecsWhenHelperEnvCleared(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestOpenCodeEndsWithAKilledLaunch$")
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, openCodeLaunchEnv+"=") || strings.HasPrefix(kv, openCodeLaunchEnv+"_HOME=") {
+			continue
+		}
+		c.Env = append(c.Env, kv)
+	}
+	c.Env = append(c.Env, openCodeLaunchGuardEnv+"=1")
+	out, err := c.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("helper timed out (possible re-exec loop): %v\n%s", ctx.Err(), out)
+	}
+	if err == nil || !strings.Contains(string(out), "refusing to re-exec") {
+		t.Fatalf("expected immediate refusal when helper env is cleared, got err=%v\n%s", err, out)
+	}
 }

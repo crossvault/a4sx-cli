@@ -156,6 +156,7 @@ func TestTheDefaultYieldsToAHold(t *testing.T) {
 		{"the organization holds", org, hold, Options{Passthrough: bypass}, cell, nil, false},
 		{"the organization holds in a part", orgPart, hold, Options{Passthrough: bypass}, cell, nil, false},
 		{"the organization holds from its account", root, hold, Options{Passthrough: bypass}, cell, nil, false},
+		{"refused", user, `{"crossSessionInbound": "refuse"}`, Options{Passthrough: bypass}, cell, nil, false},
 		{"a word nobody knows", user, `{"crossSessionInbound": 1}`, Options{Passthrough: bypass}, cell, nil, false},
 		{"damaged", user, `{"crossSessionInbound": "acc`, Options{Passthrough: bypass}, cell, nil, false},
 		{"empty", user, "", Options{Passthrough: bypass}, cell, nil, false},

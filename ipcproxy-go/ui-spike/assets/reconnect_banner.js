@@ -13,6 +13,75 @@ import { Call, Events } from "/wails/runtime.js";
   let timer = null;
   let observer = null;
   let inFlight = false;
+  const lastFeedbackByCell = new Map();
+
+  function cellFeedbackKey(t) {
+    if (!t) return "";
+    const inst = String(t.instance_id || "").trim();
+    if (inst) return "ins:" + inst;
+    return String(t.mesh_id || "").trim() + "/" + String(t.cell_name || "").trim();
+  }
+
+  // Codes whose sentence already says everything.
+  const OWN_CODES = new Set(["no_folder", "no_program"]);
+
+  function reconnectErrorText(res, fallbackErr) {
+    if (res && res.error === "mac_reduced_isolation_required") {
+      return "Reduced isolation on macOS hasn't been allowed for this cell yet.";
+    }
+    const summary = res && typeof res.summary === "string" ? res.summary.trim() : "";
+    const detail = res && typeof res.error === "string" ? res.error.trim() : "";
+    if (summary && OWN_CODES.has(detail)) return summary;
+    if (summary && detail && detail !== summary) return summary + " " + detail;
+    if (summary) return summary;
+    if (detail) return detail;
+    if (fallbackErr) return String((fallbackErr && fallbackErr.message) || fallbackErr);
+    return "Couldn't connect the cell again.";
+  }
+
+  function showReconnectFeedback(target, msg, code) {
+    const key = cellFeedbackKey(target);
+    if (key && msg) lastFeedbackByCell.set(key, msg);
+    if (typeof window !== "undefined" && typeof window.A4SXShowToast === "function" && msg) {
+      window.A4SXShowToast({ ok: false, status: "error", summary: msg, error: OWN_CODES.has(code) ? code : "" }, false);
+    }
+  }
+
+  async function runReconnectOne(target, opts) {
+    const allowConsentPrompt = !!(opts && opts.allowConsentPrompt);
+    const onAfter = opts && typeof opts.onAfter === "function" ? opts.onAfter : null;
+    const cellName = (target && target.cell_name) || "";
+    const meshID = (target && target.mesh_id) || "";
+    const instID = (target && target.instance_id) || "";
+    const key = cellFeedbackKey(target);
+    let res = null;
+    let thrown = null;
+    try {
+      res = await callUI("ReconnectCell", cellName, meshID, instID);
+    } catch (err) {
+      thrown = err;
+    }
+    if (res && res.ok) {
+      if (key) lastFeedbackByCell.delete(key);
+      if (onAfter) await onAfter();
+      return res;
+    }
+    if (allowConsentPrompt && res && !res.ok && res.error === "mac_reduced_isolation_required") {
+      const data = res.data && typeof res.data === "object" ? res.data : {};
+      const consentMesh = String(data.mac_consent_mesh_id || data.mesh_id || meshID || "").trim();
+      const consentCell = String(data.mac_consent_cell_name || res.cell || cellName || "").trim();
+      if (consentMesh && consentCell && typeof window !== "undefined" && typeof window.A4SXConfirmMacReducedIsolation === "function") {
+        window.A4SXConfirmMacReducedIsolation(consentMesh, consentCell, async () => {
+          await runReconnectOne(target, { allowConsentPrompt: false, onAfter });
+        });
+        if (onAfter) await onAfter();
+        return res;
+      }
+    }
+    showReconnectFeedback(target, reconnectErrorText(res, thrown), res && res.error);
+    if (onAfter) await onAfter();
+    return res;
+  }
 
   function callUI(method, ...args) {
     return Call.ByName(SVC + method, ...args);
@@ -112,14 +181,11 @@ import { Call, Events } from "/wails/runtime.js";
         text: n.action_label || "Connect again",
         onClick: async () => {
           btn.disabled = true;
+          const single = n.targets.length === 1;
           for (const t of n.targets) {
-            try {
-              await callUI("ReconnectCell", t.cell_name || "", t.mesh_id || "", t.instance_id || "");
-            } catch (_) {
-              // Next poll reflects live state.
-            }
+            await runReconnectOne(t, { allowConsentPrompt: single, onAfter: single ? refresh : null });
           }
-          await refresh();
+          if (!single) await refresh();
         },
       });
       actions.appendChild(btn);
@@ -243,7 +309,10 @@ import { Call, Events } from "/wails/runtime.js";
       card = makeEl("div", { class: "rc-detail-card" });
       metaEl.insertAdjacentElement("afterend", card);
     }
-    const cardKey = JSON.stringify([!!view.enabled, cell]);
+    const fbKey = cellFeedbackKey(cell);
+    if (cell.state === "online" && fbKey) lastFeedbackByCell.delete(fbKey);
+    const feedback = fbKey ? (lastFeedbackByCell.get(fbKey) || "") : "";
+    const cardKey = JSON.stringify([!!view.enabled, cell, feedback]);
     if (card.rcKey === cardKey) return;
     card.rcKey = cardKey;
     card.textContent = "";
@@ -263,6 +332,9 @@ import { Call, Events } from "/wails/runtime.js";
     if (cell.reason) {
       card.appendChild(makeEl("div", { class: "rc-detail-note", text: cell.reason }));
     }
+    if (feedback) {
+      card.appendChild(makeEl("div", { class: "rc-detail-note rc-detail-error", role: "alert", text: feedback }));
+    }
     const controls = makeEl("div", { class: "rc-detail-actions" });
     if (cell.can_reconnect) {
       const btn = makeEl("button", {
@@ -271,11 +343,13 @@ import { Call, Events } from "/wails/runtime.js";
         text: "Connect again",
         onClick: async () => {
           btn.disabled = true;
-          try {
-            await callUI("ReconnectCell", cell.cell_name || "", cell.mesh_id || "", cell.instance_id || "");
-          } catch (_) {}
-          card.rcKey = ""; // draw the card anew, or the button would stay greyed out
-          await refresh();
+          await runReconnectOne(cell, {
+            allowConsentPrompt: true,
+            onAfter: async () => {
+              card.rcKey = ""; // draw the card anew, or the button would stay greyed out
+              await refresh();
+            },
+          });
         },
       });
       controls.appendChild(btn);

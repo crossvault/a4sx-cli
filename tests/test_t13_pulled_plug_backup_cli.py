@@ -191,14 +191,14 @@ def test_restore_backup_mid_write_enospc_rolls_back_partial_state(
             dest_dir=dest_fresh,
             yes=True,
         )
-    assert not (dest_fresh / "restored-1-first.jsonl").exists(), "half-restored first.jsonl should have been rolled back"
-    assert not (dest_fresh / "restored-2-second.jsonl").exists()
+    assert not (dest_fresh / "first.jsonl").exists(), "half-restored first.jsonl should have been rolled back"
+    assert not (dest_fresh / "second.jsonl").exists()
     assert not (dest_fresh / "cell-restore.json").exists()
 
     # Case B: Overwrite restore (yes=True) hits ENOSPC on cell-restore.json -> prior first.jsonl MUST be restored!
     dest_existing = tmp_path / "existing-restore"
     dest_existing.mkdir()
-    prior_first = dest_existing / "restored-1-first.jsonl"
+    prior_first = dest_existing / "first.jsonl"
     prior_first.write_text("PRIOR_GOOD_CONTENT\n", encoding="utf-8")
 
     def fail_on_manifest(path: Path, data: bytes) -> None:
@@ -217,5 +217,5 @@ def test_restore_backup_mid_write_enospc_rolls_back_partial_state(
             yes=True,
         )
     assert prior_first.read_text(encoding="utf-8") == "PRIOR_GOOD_CONTENT\n"
-    assert not (dest_existing / "restored-2-second.jsonl").exists()
+    assert not (dest_existing / "second.jsonl").exists()
     assert not (dest_existing / "cell-restore.json").exists()

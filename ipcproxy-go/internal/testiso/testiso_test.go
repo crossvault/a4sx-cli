@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -183,25 +182,19 @@ func TestATestMainOfAnotherOSDoesNotCount(t *testing.T) {
 
 // A root left over in the shell doesn't switch the isolation off: neither any folder, nor a real root with the person's HOME.
 func TestALeftOverRootIsNotTaken(t *testing.T) {
-	for name, env := range map[string][]string{
+	cases := map[string][]string{
 		"a folder without the marker": {"A4SX_TEST_ISO_ROOT=" + t.TempDir()},
-		"the person's own HOME":       {"HOME=" + hostpathHome(t), "USERPROFILE=" + hostpathHome(t)},
-	} {
+	}
+	if realHome := testiso.RealHome(); realHome != "" {
+		cases["the person's own HOME"] = []string{"HOME=" + realHome, "USERPROFILE=" + realHome}
+	}
+	for name, env := range cases {
 		cmd := exec.Command(os.Args[0], "-test.run=^$")
 		cmd.Env = append(append(os.Environ(), bareEnv+"=home"), env...)
 		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "this test would reach the real") {
 			t.Errorf("%s: taken as a root: %v\n%s", name, err, out)
 		}
 	}
-}
-
-func hostpathHome(t *testing.T) string {
-	t.Helper()
-	u, err := user.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return u.HomeDir
 }
 
 // Only testiso may replace the places or ask for the real ones, and no program code imports testiso.

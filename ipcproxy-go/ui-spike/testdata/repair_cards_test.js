@@ -22,4 +22,21 @@ assert(body.includes('case "BuildSupportBundle":'), "runRepairAction must handle
 assert(body.includes("Checked local status again."), "Check again must report honest toast");
 assert(body.includes('act.kind === "copy"'), "runRepairAction must support copy actions");
 
-console.log("repair_cards_test.js: OK");
+// A look at the cards that finds the same ones leaves their buttons alone; a changed one, or a chosen cell, draws them anew.
+const loadEnd = appJS.indexOf('if ($("#settings-open-help-me"))', end);
+assert(loadEnd > end, "end of loadRepairCards not found in app.js");
+(async () => {
+  const src = appJS.slice(end, loadEnd).replace(/\nif \(\$\("#settings-refresh-repair"\)\)[^\n]*/g, "");
+  let drawn = 0, cards = [{ fault_id: "crash_loop", title: "t", message: "m", actions: [{ id: "restart-cell", target: "RestartCell", label: "Restart cell" }] }], chosen = null;
+  const panel = { dataset: {}, hidden: true, kids: [], replaceChildren(...k) { this.kids = k; drawn++; }, querySelector(s) { return s === "[data-fault-id]" ? this.kids.find((k) => k.dataset && k.dataset.faultId) || null : null; } };
+  const load = new Function("$", "info", "call", "domEl", "resolveRepairCellTarget", "lastRepairActionStatus", "setRepairActionStatus", "openConfirmModal", "runRepairAction", src + "; return loadRepairCards;")(
+    () => panel, { self_repair_enabled: true }, async () => cards, (tag, props) => ({ tag, ...props }), () => chosen, null, () => {}, () => {}, () => {});
+  await load(); await load(); await load();
+  assert.strictEqual(drawn, 1, "the same cards were drawn again");
+  chosen = { cell: "a" }; await load();
+  assert.strictEqual(drawn, 2, "a chosen cell must enable the button");
+  cards = []; await load();
+  cards = [{ fault_id: "crash_loop", title: "t", message: "m", actions: [{ id: "restart-cell", target: "RestartCell", label: "Restart cell" }] }]; await load();
+  assert.strictEqual(drawn, 4, "cards that come back must be drawn");
+  console.log("repair_cards_test.js: OK");
+})().catch((err) => { console.error(err); process.exit(1); });

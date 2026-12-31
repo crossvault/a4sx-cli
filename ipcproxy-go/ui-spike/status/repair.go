@@ -662,6 +662,79 @@ func FixFolderPermissions(stateDir, configDir string) ActionResult {
 		return done(ActionStatusError, "No folders were provided to check.", "missing_dir")
 	}
 
+	// First inspect/close standard folders via the unified fd-based close-and-notify path with
+	// AppSurface: false so findings are persisted as shown: false; we then mark ONLY the
+	// specific folder whose sentence is actually displayed in res.Summary as shown: true.
+	stTrim := strings.TrimSpace(stateDir)
+	cfgTrim := strings.TrimSpace(configDir)
+	permResults := pf.EnsureStandardFolderPermsWithOptions(
+		stTrim,
+		cfgTrim,
+		"",
+		nil,
+		pf.FolderPermOptions{
+			FallbackNoteDirs: []string{cfgTrim},
+			AppSurface:       false,
+		},
+	)
+	var writablePaths []string
+	var readablePaths []string
+	seenWritable := map[string]bool{}
+	seenReadable := map[string]bool{}
+	var singleWritableNotice string
+	var singleReadableNotice string
+	addPaths := func(dst *[]string, seen map[string]bool, pr pf.FolderPermResult) {
+		ps := pr.NoticePaths
+		if len(ps) == 0 && pr.Path != "" {
+			ps = []string{pr.Path}
+		}
+		for _, p := range ps {
+			if p != "" && !seen[p] {
+				seen[p] = true
+				*dst = append(*dst, p)
+			}
+		}
+	}
+	for _, pr := range permResults {
+		if pr.Err != nil && !pr.Suppressed {
+			summary := pr.Notice
+			if summary == "" {
+				summary = pr.RawNotice
+			}
+			if summary == "" {
+				summary = "Couldn't safely tighten folder permissions."
+			} else if pr.Path != "" {
+				pf.MarkFolderPermFindingShown(pr.Path, pr.Finding, stTrim, []string{cfgTrim})
+			}
+			errCode := classifyPermissionRepairErr(pr.Err)
+			switch pr.Finding {
+			case pf.FindingFailedSymlink:
+				errCode = "symlink_found"
+			case pf.FindingFailedOwner:
+				errCode = "wrong_owner"
+			}
+			return done(ActionStatusError, summary, errCode)
+		}
+		candidate := pr.Notice
+		if candidate == "" && !pr.Suppressed {
+			candidate = pr.RawNotice
+		}
+		if candidate != "" {
+			switch pr.Finding {
+			case pf.FindingWritable:
+				addPaths(&writablePaths, seenWritable, pr)
+				if singleWritableNotice == "" {
+					singleWritableNotice = candidate
+				}
+			case pf.FindingReadable:
+				addPaths(&readablePaths, seenReadable, pr)
+				if singleReadableNotice == "" {
+					singleReadableNotice = candidate
+				}
+			}
+		}
+	}
+
 	tightened := 0
 	for _, d := range dirs {
 		if _, err := os.Lstat(d); os.IsNotExist(err) {
@@ -678,7 +751,28 @@ func FixFolderPermissions(stateDir, configDir string) ActionResult {
 
 	res.OK = true
 	res.Status = ActionStatusOK
-	res.Summary = "Folder permissions are now private to your account."
+	switch {
+	case len(writablePaths) > 0:
+		if len(writablePaths) == 1 && singleWritableNotice != "" {
+			res.Summary = singleWritableNotice
+		} else {
+			res.Summary = pf.FormatWritableNoticeMulti(writablePaths, 0o700)
+		}
+		for _, p := range writablePaths {
+			pf.MarkFolderPermNoticeShown(p, stTrim, []string{cfgTrim})
+		}
+	case len(readablePaths) > 0:
+		if len(readablePaths) == 1 && singleReadableNotice != "" {
+			res.Summary = singleReadableNotice
+		} else {
+			res.Summary = pf.FormatReadableNoticeMulti(readablePaths, 0o700)
+		}
+		for _, p := range readablePaths {
+			pf.MarkFolderPermNoticeShown(p, stTrim, []string{cfgTrim})
+		}
+	default:
+		res.Summary = "Folder permissions are now private to your account."
+	}
 	res.TookMS = time.Since(t0).Milliseconds()
 	return res
 }

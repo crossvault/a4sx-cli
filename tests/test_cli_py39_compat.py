@@ -51,4 +51,4 @@ def test_amdx_runs_on_py39(tmp_path):
     r = _run(tmp_path, AMDX, "--help")
     assert r.returncode == 0, r.stderr
     r = _run(tmp_path, AMDX, "--version")
-    assert r.returncode == 0 and "1.1.0" in r.stdout, r.stderr
+    assert r.returncode == 0 and "1.1.1" in r.stdout, r.stderr

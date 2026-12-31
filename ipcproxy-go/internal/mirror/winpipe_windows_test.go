@@ -76,7 +76,7 @@ func TestPipeOneFrameReplyThenCleanEOF(t *testing.T) {
 	if err := <-served; err != nil {
 		t.Fatalf("server: %v", err)
 	}
-	_ = windows.CloseHandle(srv.pending) // the next instance accept made (agy round 3)
+	srv.close()
 	if string(got) != reply {
 		t.Fatalf("read %d of %d reply bytes, then %v", len(got), len(reply), rerr)
 	}
@@ -144,7 +144,7 @@ func TestAFailedConnectMakesTheNextInstanceFirst(t *testing.T) {
 	if c != nil {
 		_ = windows.CloseHandle(c.h)
 	}
-	_ = windows.CloseHandle(srv.pending)
+	srv.close()
 	if len(openAtNext) < 2 || !openAtNext[0] {
 		t.Fatalf("the failed instance was closed before the next one was made: %v", openAtNext)
 	}
@@ -176,7 +176,7 @@ func TestAFailedNextInstanceKeepsTheNameHeld(t *testing.T) {
 		if srv.pending != held || windows.GetNamedPipeInfo(held, &flags, &out, &in, &max) != nil {
 			t.Fatalf("connected=%v: the instance was closed (pending %v, held %v)", connected, srv.pending, held)
 		}
-		_ = windows.CloseHandle(held)
+		srv.close()
 		if client != 0 {
 			_ = windows.CloseHandle(client)
 		}
@@ -190,7 +190,7 @@ func TestNotePipeNeverUsesATakenName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer windows.CloseHandle(stranger.pending)
+	defer stranger.close()
 	old := pipeName
 	defer func() { pipeName = old }()
 	asked := 0

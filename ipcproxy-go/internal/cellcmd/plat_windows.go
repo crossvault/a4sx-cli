@@ -4,6 +4,7 @@ package cellcmd
 
 import (
 	"errors"
+	"io"
 	"os"
 
 	"golang.org/x/sys/windows"
@@ -70,4 +71,4 @@ func oneLink(f *os.File) bool {
 
 // ahWriteInDir: Windows writes the agent host's files through cli.WritePrivate after the folder's ACL check
 // (ahWritePrivate); this POSIX path is never taken there.
-func ahWriteInDir(string, string, []byte) error { return errors.ErrUnsupported }
+func ahWriteInDir(string, string, []byte, io.Writer) error { return errors.ErrUnsupported }

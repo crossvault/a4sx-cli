@@ -35,6 +35,7 @@ func (p *Proxy) Run() {
 	p.Event("start", "aid", nilIfEmpty(p.Aid), "launch", p.launch, "island", island, "local", p.localMode)
 	go p.syncer()
 	if p.usesMirrors() {
+		sweepDeadSessions(p.sessions)
 		p.bindNoteSock()
 	}
 	go p.listen(ln)

@@ -515,3 +515,160 @@ def test_a_settings_file_with_a_bom_is_read_as_written(win, value, why):
         assert ok is False and info["nack"] == why
     else:
         assert ok is True and len(written(win)) == 2   # a user-layer accept, BOM or not
+
+
+# ---- Windows named-pipe stale lookup repair -------------------------------------------------------------
+def test_stale_pipe_cache_retries_fresh_pipe_once(win, tmp_path, monkeypatch):
+    start(win)
+    monkeypatch.setattr(ipc, "ATTACH_PIPE_CACHE_S", 60.0)
+    old_pipe = win.pipe
+    new_pipe = tmp_path / "inbox-pipe-restarted"
+    new_pipe.write_bytes(b"")
+    monkeypatch.setattr(ipc, "pf_is_pipe_path", lambda p: isinstance(p, str) and p in (str(old_pipe), str(new_pipe)))
+    bound(win, perm="default")
+    # Warm the cache with an initial delivery to old_pipe.
+    assert win.p.deliver("alice (a cell)", None, "prompting", relayed("first"), "m-stale-1") is True
+    assert len(written(win)) == 2
+    # Receiver restarts: old_pipe disappears (FileNotFoundError), new_pipe + record + key appear.
+    old_pipe.unlink()
+    win.pipe = new_pipe
+    bound(win, perm="default")
+    assert win.p.deliver("alice (a cell)", None, "prompting", relayed("after-restart"), "m-stale-2") is True
+    lines = [json.loads(x) for x in new_pipe.read_bytes().splitlines() if x.strip()]
+    assert len(lines) == 2 and "after-restart" in lines[1]["message"]["content"]
+
+
+def test_stale_pipe_never_retries_after_uncertain_write(win, tmp_path, monkeypatch):
+    start(win)
+    monkeypatch.setattr(ipc, "ATTACH_PIPE_CACHE_S", 60.0)
+    old_pipe = win.pipe
+    new_pipe = tmp_path / "inbox-pipe-restarted-2"
+    new_pipe.write_bytes(b"")
+    monkeypatch.setattr(ipc, "pf_is_pipe_path", lambda p: isinstance(p, str) and p in (str(old_pipe), str(new_pipe)))
+    bound(win, perm="default")
+    assert win.p.harness() is not None  # warm cache
+    win.pipe = new_pipe
+    bound(win, perm="default")
+    calls = []
+
+    def fail_uncertain(path, *a, info=None, **kw):
+        calls.append(path)
+        if info is not None:
+            info["uncertain"] = True
+        return False
+
+    monkeypatch.setattr(win.p, "_deliver_pipe", fail_uncertain)
+    info = {}
+    assert win.p.deliver("alice (a cell)", None, "prompting", relayed("once"), "m-unc-1", info=info) is False
+    assert info.get("uncertain") is True
+    assert calls == [str(old_pipe)]
+
+
+def test_stale_pipe_fails_cleanly_when_fresh_still_missing(win, monkeypatch):
+    start(win)
+    monkeypatch.setattr(ipc, "ATTACH_PIPE_CACHE_S", 60.0)
+    monkeypatch.setattr(ipc, "_pipe_retry_sleep", lambda d: None)
+    bound(win, perm="default")
+    assert win.p.harness() is not None  # warm cache
+    win.pipe.unlink()
+    assert win.p.deliver("alice (a cell)", None, "prompting", relayed("missing"), "m-miss-1") is False
+    assert ("drop", {"reason": "harness_unreachable:FileNotFoundError", "msg_id": "m-miss-1"}) in win.ev
+
+
+# ---- Windows named-pipe bounded transient retry ----------------------------------------------------------
+@pytest.mark.parametrize('missing_s', [0.5, 3.0])
+def test_transient_same_pipe_missing_recovers_once(win, monkeypatch, missing_s):
+    start(win)
+    monkeypatch.setattr(ipc, 'ATTACH_PIPE_CACHE_S', 60.0)
+    bound(win, perm='default')
+    assert win.p.harness() is not None  # warm cache
+    win.pipe.unlink()
+    elapsed = [0.0]
+
+    def fake_sleep(d):
+        elapsed[0] += d
+        if elapsed[0] >= missing_s and not win.pipe.exists():
+            win.pipe.write_bytes(b'')
+
+    monkeypatch.setattr(ipc, '_pipe_retry_sleep', fake_sleep, raising=False)
+    ok = win.p.deliver('alice (a cell)', None, 'prompting', relayed(f'after-{missing_s}s'), f'm-trans-{missing_s}')
+    assert ok is True
+    assert missing_s <= elapsed[0] <= 4.0
+    lines = written(win)
+    assert len(lines) == 2 and f'after-{missing_s}s' in lines[1]['message']['content']
+
+
+def test_transient_same_pipe_gone_for_good_fails_cleanly_bounded(win, monkeypatch):
+    start(win)
+    monkeypatch.setattr(ipc, 'ATTACH_PIPE_CACHE_S', 60.0)
+    bound(win, perm='default')
+    assert win.p.harness() is not None  # warm cache
+    win.pipe.unlink()
+    sleeps = []
+    monkeypatch.setattr(ipc, '_pipe_retry_sleep', lambda d: sleeps.append(d), raising=False)
+    ok = win.p.deliver('alice (a cell)', None, 'prompting', relayed('gone'), 'm-gone-1')
+    assert ok is False
+    assert 3.0 <= sum(sleeps) <= 4.0
+    assert ('drop', {'reason': 'harness_unreachable:FileNotFoundError', 'msg_id': 'm-gone-1'}) in win.ev
+
+
+# ---- client-111-v4 Fix #1: retry verdict refuse never falls through to watcher -------------------------------------
+def test_retry_verdict_becomes_refuse_nacks_never_watcher(win, monkeypatch):
+    ep = start(win)
+    monkeypatch.setattr(ipc, "ATTACH_PIPE_CACHE_S", 60.0)
+    monkeypatch.setattr(ipc, "_pipe_retry_sleep", lambda d: None)
+    bound(win, perm="default")
+    _code, s, buf = open_watch(ep)
+    assert wait(lambda: ep.newest() is not None)
+    assert win.p.harness() is not None  # warm cache with open pipe
+
+    # First pipe open fails (missing pipe), then host setting switches to refuse before retry re-reads record.
+    win.pipe.unlink()
+    orig_deliver_pipe = win.p._deliver_pipe
+    switched = [False]
+
+    def fail_then_refuse(*a, **kw):
+        if not switched[0]:
+            switched[0] = True
+            settings(win, "refuse", "project")
+        return orig_deliver_pipe(*a, **kw)
+
+    monkeypatch.setattr(win.p, "_deliver_pipe", fail_then_refuse)
+    info = {}
+    ok = win.p.deliver("alice (a cell)", None, "prompting", relayed("hi-during-refuse"), "m-refuse-retry", info=info)
+    assert ok is False
+    assert info.get("nack") == "refused_by_host"
+    assert ("attach_host_setting", {"reason": "refused_by_host", "msg_id": "m-refuse-retry"}) in win.ev
+    s.settimeout(0.3)
+    try:
+        got = buf + s.recv(65536)
+    except OSError:
+        got = buf
+    assert b"a4sx.peer_message" not in got
+    assert b"hi-during-refuse" not in got
+    s.close()
+
+
+# ---- client-111-v4 Fix #2: 30s missing-pipe retry cooldown ---------------------------------------------------------
+def test_missing_pipe_30s_cooldown_skips_retry_for_subsequent_messages(win, monkeypatch):
+    import time
+    start(win)
+    monkeypatch.setattr(ipc, "ATTACH_PIPE_CACHE_S", 60.0)
+    bound(win, perm="default")
+    assert win.p.harness() is not None  # warm cache
+    win.pipe.unlink()
+
+    # Use real PIPE_OPEN_RETRY_DELAYS_S (~3.35s) and real sleep: 3 messages in a row must finish in < 5.0s
+    # (1st does the bounded retry; 2nd and 3rd skip retry immediately via the 30s cooldown).
+    t0 = time.monotonic()
+    for i in range(3):
+        mid = f"m-cool-{i}"
+        assert win.p.deliver("alice (a cell)", None, "prompting", relayed(f"msg-{i}"), mid) is False
+        assert ("drop", {"reason": "harness_unreachable:FileNotFoundError", "msg_id": mid}) in win.ev
+    elapsed = time.monotonic() - t0
+    assert elapsed < 5.0, f"3 missing-pipe messages took {elapsed:.2f}s (expected < 5.0s with 30s cooldown)"
+
+    # Once the pipe returns, a successful open clears cooldown and delivers immediately.
+    win.pipe.write_bytes(b"")
+    assert win.p.deliver("alice (a cell)", None, "prompting", relayed("back-again"), "m-cool-ok") is True
+    assert not getattr(win.p, "_pipe_dead_until", None)
