@@ -1,0 +1,16 @@
+version = 1
+
+# Files that can't carry a comment header. The .ts and .mjs sources have one.
+[[annotations]]
+path = ["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "package.json", "package-lock.json", "tsconfig.json", "media/icon.png", "images/icon.png", ".gitignore", ".vscodeignore"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 crossVault GmbH"
+SPDX-License-Identifier = "Apache-2.0"
+
+# The herdr plugin's deck (crossvault/a4sx-herdr-plugin, MIT), bundled unchanged in the extension: no header is added
+# to it, because its sha256 is pinned (src/deck.ts).
+[[annotations]]
+path = ["deck/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 crossVault GmbH"
+SPDX-License-Identifier = "MIT"

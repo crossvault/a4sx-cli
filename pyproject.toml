@@ -1,0 +1,18 @@
+# Settings of the client's tests (tests/). This is no package: the Python SDK (sdk/) and the MCP server (mcp/) have a
+# pyproject.toml of their own, and their tests run in their own folders.
+#
+#   python -m pip install -r tests/requirements.txt
+#   python -m pytest tests/<file>
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# A test that hangs fails after this many seconds, with every thread's stack (pytest-timeout, or tests/conftest.py without it).
+# Another limit for one test: @pytest.mark.timeout(N), 0 = none.
+timeout = 300
+# The temp folder of a passed test goes at once, only those of failed tests stay.
+tmp_path_retention_policy = "failed"
+markers = [
+    "timing: measures time and may fail on a busy computer (tests/_timing.py puts it on); -m \"not timing\" leaves them out",
+    "live_probe: may reach another host: the network guard (tests/conftest.py) is lifted for it",
+    "timeout(seconds): per-test timeout, 0 = none",
+]

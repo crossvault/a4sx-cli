@@ -1,0 +1,219 @@
+{
+  "about": "Names that look alike: cli/amdx.py _mesh_name_key and the key page",
+  "letters": {
+    ".": "-",
+    "0": "o",
+    "1": "l",
+    "5": "s",
+    "_": "-",
+    "i": "l",
+    "|": "l",
+    "\u0131": "i",
+    "\u0261": "g",
+    "\u03b1": "a",
+    "\u03b2": "b",
+    "\u03b5": "e",
+    "\u03b7": "n",
+    "\u03b9": "i",
+    "\u03ba": "k",
+    "\u03bc": "u",
+    "\u03bd": "v",
+    "\u03bf": "o",
+    "\u03c1": "p",
+    "\u03c4": "t",
+    "\u03c5": "u",
+    "\u03c7": "x",
+    "\u03c9": "w",
+    "\u0430": "a",
+    "\u0432": "b",
+    "\u0433": "r",
+    "\u0435": "e",
+    "\u043a": "k",
+    "\u043c": "m",
+    "\u043d": "h",
+    "\u043e": "o",
+    "\u0440": "p",
+    "\u0441": "c",
+    "\u0442": "t",
+    "\u0443": "y",
+    "\u0445": "x",
+    "\u0455": "s",
+    "\u0456": "i",
+    "\u0458": "j",
+    "\u04bb": "h",
+    "\u04cf": "l",
+    "\u0501": "d",
+    "\u051b": "q",
+    "\u051d": "w"
+  },
+  "examples": [
+    {
+      "a": "shop",
+      "b": "Shop",
+      "what": "capitals",
+      "same": true,
+      "key_a": "shop",
+      "key_b": "shop"
+    },
+    {
+      "a": "shop",
+      "b": "sh0p",
+      "what": "a digit for a letter",
+      "same": true,
+      "key_a": "shop",
+      "key_b": "shop"
+    },
+    {
+      "a": "shop-1",
+      "b": "shop-l",
+      "what": "one and l",
+      "same": true,
+      "key_a": "shop-l",
+      "key_b": "shop-l"
+    },
+    {
+      "a": "shop",
+      "b": "sh\u200bop",
+      "what": "a hidden character",
+      "same": true,
+      "key_a": "shop",
+      "key_b": "shop"
+    },
+    {
+      "a": "shop",
+      "b": "\u202eshop",
+      "what": "a direction character",
+      "same": true,
+      "key_a": "shop",
+      "key_b": "shop"
+    },
+    {
+      "a": "my shop",
+      "b": "my \t shop",
+      "what": "blanks",
+      "same": true,
+      "key_a": "my shop",
+      "key_b": "my shop"
+    },
+    {
+      "a": "shop",
+      "b": " shop\u00a0",
+      "what": "blanks around",
+      "same": true,
+      "key_a": "shop",
+      "key_b": "shop"
+    },
+    {
+      "a": "shop",
+      "b": "sh\u043ep",
+      "what": "a Cyrillic letter",
+      "same": true,
+      "key_a": "shop",
+      "key_b": "shop"
+    },
+    {
+      "a": "shop",
+      "b": "\uff53\uff48\uff4f\uff50",
+      "what": "wide letters",
+      "same": true,
+      "key_a": "shop",
+      "key_b": "shop"
+    },
+    {
+      "a": "cafe",
+      "b": "caf\u00e9",
+      "what": "an accent",
+      "same": true,
+      "key_a": "cafe",
+      "key_b": "cafe"
+    },
+    {
+      "a": "barn",
+      "b": "bam",
+      "what": "rn and m",
+      "same": true,
+      "key_a": "bam",
+      "key_b": "bam"
+    },
+    {
+      "a": "vvork",
+      "b": "work",
+      "what": "vv and w",
+      "same": true,
+      "key_a": "work",
+      "key_b": "work"
+    },
+    {
+      "a": "my-shop",
+      "b": "my_shop",
+      "what": "a line below",
+      "same": true,
+      "key_a": "my-shop",
+      "key_b": "my-shop"
+    },
+    {
+      "a": "shop",
+      "b": "sh\u27e6U+200B\u27e7op",
+      "what": "a mark for a hidden character",
+      "same": true,
+      "key_a": "shop",
+      "key_b": "shop"
+    },
+    {
+      "a": "strasse",
+      "b": "stra\u00dfe",
+      "what": "a sharp s",
+      "same": true,
+      "key_a": "strasse",
+      "key_b": "strasse"
+    },
+    {
+      "a": "shop",
+      "b": "shop-2",
+      "what": "another number",
+      "same": false,
+      "key_a": "shop",
+      "key_b": "shop-2"
+    },
+    {
+      "a": "shop-1",
+      "b": "shop1",
+      "what": "a line more",
+      "same": false,
+      "key_a": "shop-l",
+      "key_b": "shopl"
+    },
+    {
+      "a": "my shop",
+      "b": "myshop",
+      "what": "a blank more",
+      "same": false,
+      "key_a": "my shop",
+      "key_b": "myshop"
+    },
+    {
+      "a": "shop",
+      "b": "shops",
+      "what": "a letter more",
+      "same": false,
+      "key_a": "shop",
+      "key_b": "shops"
+    },
+    {
+      "a": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+      "b": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac",
+      "what": "long, another end",
+      "same": false,
+      "key_a": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+      "key_b": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac"
+    },
+    {
+      "a": "shop",
+      "b": "",
+      "what": "nothing",
+      "same": false,
+      "key_a": "shop",
+      "key_b": ""
+    }
+  ]
+}

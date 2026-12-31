@@ -1,0 +1,9 @@
+{
+  "about": "Which question an alert's link names. input = lp(label) + lp(mesh_id) + lp(cell_iid) + lp(hold_id); lp(s) = the length of s in UTF-8 as 2 bytes, big-endian, then s. ask_ref = base64url without padding of the first 16 bytes of SHA-256(input). Used by the tests of the cell and of the page.",
+  "label": "a4sx/ask-ref/v1",
+  "mesh_id": "msh_11111111111111111111111111111111",
+  "cell_iid": "ins_22222222222222222222222222222222",
+  "hold_id": "h_AAAAAAAAAAAAAAAAAAAAAA",
+  "input_hex": "000f613473782f61736b2d7265662f763100246d73685f31313131313131313131313131313131313131313131313131313131313131310024696e735f32323232323232323232323232323232323232323232323232323232323232320018685f41414141414141414141414141414141414141414141",
+  "ask_ref": "4lqM0smkaoBrXB-b4yiycg"
+}

@@ -1,22 +1,40 @@
-# CI for the published a4sx CLI: compile and smoke the two client files, and scan for leaked secrets.
-# Limits the owner set (2026-12-11): pull_request and push to main only (never pull_request_target),
-# `permissions: contents: read`, no secrets, every action pinned by its full commit sha.
+# The fast check of every push to main. It needs no secrets and publishes nothing. The packages in sdk/, mcp/ and vscode/ have
+# their own check, packages.yml. Rules for every workflow here: read access only, every action pinned by its full commit sha,
+# never pull_request_target.
+#
+# By hand (Actions, ci, Run workflow) with "all": every test in tests/ and every Go package, on all three systems.
 name: ci
 on:
-  pull_request:
   push:
     branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      all:
+        description: "Run all tests, not only the small core (takes long)"
+        type: boolean
+        default: false
 permissions:
   contents: read
-# Not `cli-release` (that group belongs to the release workflow). A newer push to a PR replaces the running check;
-# runs on main are never cancelled.
+# A newer push to a pull request replaces the running check. Every push to main has a group of its own: in a shared one, GitHub would
+# drop a waiting run as soon as the next push comes, and that commit would have no check.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+defaults:
+  run:
+    shell: bash
+env:
+  ALL: ${{ inputs.all && '1' || '' }}
 jobs:
-  cli-smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  python:
+    name: python (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.all && 240 || 15 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,76 +43,88 @@ jobs:
         with:
           python-version: "3.12"
       - name: compile
-        run: python -I -m py_compile cli/amdx.py cli/ipc_proxy.py
-      - name: ipc_proxy.py is the file amdx.py pins
+        run: python -I -m py_compile cli/*.py
+      - name: version and help from an empty home folder
         run: |
-          python -I - <<'PY'
-          import hashlib, re, sys
-          src = open("cli/amdx.py", encoding="utf-8").read()
-          pin = re.search(r'^IPC_PROXY_SHA = "([0-9a-f]{64})"', src, re.M).group(1)
-          got = hashlib.sha256(open("cli/ipc_proxy.py", "rb").read()).hexdigest()
-          if got != pin:
-              raise SystemExit(f"cli/ipc_proxy.py is {got}, amdx.py pins {pin}")
-          print("ipc_proxy.py matches the pin")
-          PY
-      - name: the client files stand alone
+          home=$(mktemp -d)
+          cd "$home"
+          HOME="$home" USERPROFILE="$home" LOCALAPPDATA="$home" APPDATA="$home" python -I "$GITHUB_WORKSPACE/cli/amdx.py" --version
+          HOME="$home" USERPROFILE="$home" LOCALAPPDATA="$home" APPDATA="$home" python -I "$GITHUB_WORKSPACE/cli/amdx.py" --help >/dev/null
+      - name: test tools
+        run: python -m pip install -r tests/requirements.txt
+      - name: tests
         run: |
-          python -I - <<'PY'
-          # self-containment, not stdlib-only: the proxy needs the `cryptography` package. What must NOT appear is
-          # an import of a module of this project that is not published here, static or dynamic.
-          import ast, pathlib, sys
-          ok = set(sys.stdlib_module_names) | {"ipc_proxy", "cryptography"}
-          # imports that resolve only inside the built binary, which bundles the file (reviewed)
-          binary_ok = {"browser_host"}
-          # the dynamic loads amdx.py does on purpose, by the module name each gives the loaded file (reviewed)
-          dynamic_ok = {"a4sx_browser_host", "a4sx_ipc_proxy_cstream", "ipc_proxy"}
-          # the exec() of compiled source amdx.py does on purpose, by (source variable, compile file name) (reviewed)
-          exec_ok = {("src", "<string>"), ("SU_START_ENTRY_PY", "a4sx-start-entry")}
-          dynamic = {"__import__", "import_module", "spec_from_file_location", "run_path", "run_module"}
-          bad = []
-          for name in ("cli/amdx.py", "cli/ipc_proxy.py"):
-              tree = ast.parse(pathlib.Path(name).read_text(encoding="utf-8"))
-              for node in ast.walk(tree):
-                  mods = []
-                  if isinstance(node, ast.Import):
-                      mods = [a.name.split(".")[0] for a in node.names]
-                  elif isinstance(node, ast.ImportFrom):
-                      if node.level:
-                          bad.append(f"{name}:{node.lineno}: relative import (the client files are not a package)")
-                          continue
-                      mods = [node.module.split(".")[0]]
-                  elif isinstance(node, ast.Call):
-                      f = node.func
-                      fn = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
-                      if isinstance(f, ast.Name) and fn in {"exec", "eval"}:
-                          c = node.args[0] if node.args else None
-                          if (fn == "exec" and isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
-                                  and c.func.id == "compile" and len(c.args) == 3
-                                  and isinstance(c.args[0], ast.Name) and isinstance(c.args[1], ast.Constant)
-                                  and (c.args[0].id, c.args[1].value) in exec_ok):
-                              continue
-                          bad.append(f"{name}:{node.lineno}: {fn}() of a string")
-                      elif fn in dynamic:
-                          a = node.args[0] if node.args else None
-                          lit = a.value if isinstance(a, ast.Constant) and isinstance(a.value, str) else None
-                          if lit not in dynamic_ok:
-                              bad.append(f"{name}:{node.lineno}: dynamic import {fn}({lit!r}) is not on the reviewed list")
-                  for m in mods:
-                      if m not in ok and m not in binary_ok:
-                          bad.append(f"{name}:{node.lineno}: {m} (not the standard library, a published file or a declared dependency)")
-          if bad:
-              print("the client files do not stand alone:\n" + "\n".join(bad))
-              raise SystemExit(1)
-          print("self-contained")
-          PY
-      - name: version and help from a clean home
-        run: |
-          cwd=$(mktemp -d) home=$(mktemp -d)
-          (cd "$cwd" && HOME="$home" python -I "$GITHUB_WORKSPACE/cli/amdx.py" --version)
-          (cd "$cwd" && HOME="$home" python -I "$GITHUB_WORKSPACE/cli/amdx.py" --help >/dev/null)
-  release-ci-tests:
+          if [ -n "$ALL" ]; then python -m pytest -q -n auto tests; else python -m pytest -q @tests/core.txt; fi
+
+  files:
+    name: files fit together
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: no home folders, shares or key files of real people
+        run: python -I tools/check_clean.py
+      - name: the client files stand alone, and amdx.py names the ipc_proxy.py that is here
+        run: python -I tools/check_client_files.py
+      - name: cli/amdx.py has the rules of a4sx_shared/
+        run: python tools/sync_shared.py --check
+      - name: the integrations have the shared parts
+        run: python tools/stamp_integrations_shared.py --check
+      - name: the Go programs have the texts of the Python ones
+        run: |
+          python ipcproxy-go/gen/gen_texts.py --check
+          python ipcproxy-go/gen/gen_cli_texts.py --check
+
+  go:
+    name: go (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.all && 120 || 25 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      # the packages that differ most between the systems
+      CORE: ./cmd/a4sx-ipc-proxy ./internal/cli ./internal/fsx ./internal/pf ./internal/release ./internal/update
+      # the app's window: GTK and WebKitGTK are loaded at run time (Linux), WebView2 (Windows), WKWebView through cgo (macOS)
+      APP_TAGS: ${{ matrix.os == 'ubuntu-latest' && 'production purego' || 'production' }}
+      CGO_ENABLED: ${{ matrix.os == 'macos-latest' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: ipcproxy-go/ui-spike/go.mod
+          cache-dependency-path: ipcproxy-go/**/go.sum
+      - name: "command line and proxy: vet"
+        working-directory: ipcproxy-go
+        run: go vet ./...
+      - name: "command line and proxy: tests"
+        working-directory: ipcproxy-go
+        run: |
+          if [ -n "$ALL" ] || [ "$RUNNER_OS" = Linux ]; then go test -timeout 20m ./...; else go test $CORE; fi
+      - name: "app: vet"
+        working-directory: ipcproxy-go/ui-spike
+        run: go vet -tags "$APP_TAGS" ./...
+      - name: "app: build"
+        working-directory: ipcproxy-go/ui-spike
+        run: go build -tags "$APP_TAGS" -trimpath -o "$RUNNER_TEMP/a4sx-mesh-check" .
+      - name: "app: tests"
+        working-directory: ipcproxy-go/ui-spike
+        env:
+          A4SX_TESTS_NEED_NODE: "1"     # the page's scripts are tested with Node.js: fail without it, don't skip
+        run: |
+          if [ -n "$ALL" ] || [ "$RUNNER_OS" = Windows ]; then go test -tags "$APP_TAGS" ./...; else go test -tags "$APP_TAGS" ./status/... ./openagain/... ./cellchat/... ./cmd/...; fi
+
+  release-ci-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,11 +133,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: release manifest verifier unit and workflow lint tests
+      - name: tests of the check that runs on release tags
         run: python -I tests/test_cli_release_ci.py -v
+
   secret-scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

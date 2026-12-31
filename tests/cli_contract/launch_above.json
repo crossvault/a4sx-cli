@@ -1,0 +1,9 @@
+[
+  {"case": "the launch is process 1 (docker run ... a4sx launch)", "procs": [{"pid": 20, "ppid": 1, "start": 300, "mine": true}, {"pid": 1, "ppid": 0, "start": 100, "mine": true}], "launch": 1, "above": true},
+  {"case": "process 1 is the launch, a shell between", "procs": [{"pid": 20, "ppid": 12, "start": 300, "mine": true}, {"pid": 12, "ppid": 1, "start": 200, "mine": true}, {"pid": 1, "ppid": 0, "start": 100, "mine": true}], "launch": 1, "above": true},
+  {"case": "the launch below another process 1", "procs": [{"pid": 20, "ppid": 12, "start": 300, "mine": true}, {"pid": 12, "ppid": 1, "start": 200, "mine": true}, {"pid": 1, "ppid": 0, "start": 100, "mine": true}], "launch": 12, "above": true},
+  {"case": "process 1 is no launch", "procs": [{"pid": 20, "ppid": 1, "start": 300, "mine": true}, {"pid": 1, "ppid": 0, "start": 100, "mine": true}], "launch": 7, "above": false},
+  {"case": "process 1 belongs to another account", "procs": [{"pid": 20, "ppid": 1, "start": 300, "mine": true}, {"pid": 1, "ppid": 0, "start": 100, "mine": false}], "launch": 1, "above": false},
+  {"case": "process 1 began after its child", "procs": [{"pid": 20, "ppid": 1, "start": 300, "mine": true}, {"pid": 1, "ppid": 0, "start": 900, "mine": true}], "launch": 1, "above": false},
+  {"case": "entered from outside the container: no way to process 1", "procs": [{"pid": 20, "ppid": 0, "start": 300, "mine": true}, {"pid": 1, "ppid": 0, "start": 100, "mine": true}], "launch": 1, "above": false}
+]

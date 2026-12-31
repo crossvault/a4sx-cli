@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "a4sx-mesh": {
+      "command": "a4sx",
+      "args": [
+        "mcp-plugin",
+        "mcp",
+        "--harness",
+        "codex"
+      ]
+    }
+  }
+}

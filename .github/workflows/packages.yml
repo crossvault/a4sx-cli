@@ -1,0 +1,132 @@
+# The check of the three packages that have a folder and a version of their own: sdk/, mcp/ and vscode/. It runs when one of them
+# changes. It needs no secrets, and nothing here packages or publishes: that is release-sdk.yml, release-mcp.yml, vscode-publish.yml.
+name: packages
+on:
+  push:
+    branches: [main]
+    paths: ["sdk/**", "mcp/**", "vscode/**", "a4sx_shared/**", ".github/workflows/packages.yml"]
+  pull_request:
+    paths: ["sdk/**", "mcp/**", "vscode/**", "a4sx_shared/**", ".github/workflows/packages.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+# every push to main has a group of its own, see ci.yml
+concurrency:
+  group: packages-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  sdk:
+    name: sdk (${{ matrix.python-version }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: sdk
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          # 3.9 is the oldest one the package supports; setup-python has it on this image, not on ubuntu-latest
+          - os: ubuntu-24.04
+            python-version: "3.9"
+          - os: macos-latest
+            python-version: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install -e '.[test]'
+      - run: python -m pytest -q
+
+  mcp:
+    name: mcp (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mcp
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      # with the SDK of this repository; a release is tested with the one on PyPI (release-mcp.yml)
+      - run: python -m pip install -e ../sdk -e '.[test]'
+      - run: python -m pytest -q
+
+  python-packages:
+    name: ${{ matrix.package }} (style, licences, wheel)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ matrix.package }}
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [sdk, mcp]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install 'ruff>=0.5' 'reuse[charset-normalizer]>=4' build
+      - run: ruff check .
+      - run: reuse --root . lint
+      - run: python -m build
+      - name: the wheel installs and starts
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          python -m venv "$RUNNER_TEMP/v"
+          if [ "$PACKAGE" = mcp ]; then
+            "$RUNNER_TEMP/v/bin/pip" install ../sdk dist/*.whl
+            "$RUNNER_TEMP/v/bin/a4sx-mcp" --version
+          else
+            "$RUNNER_TEMP/v/bin/pip" install dist/*.whl
+            "$RUNNER_TEMP/v/bin/a4sx" --version
+          fi
+
+  sdk-secret-rules:
+    name: sdk removes secrets by the rules of a4sx_shared/
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python sdk/tools/vendor_scrub.py --check
+
+  vscode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: vscode
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.23.4"
+      - run: pipx run --spec 'reuse[charset-normalizer]>=4' reuse --root . lint
+      - run: npm ci --ignore-scripts
+      - run: npm run compile
+      - run: npm test

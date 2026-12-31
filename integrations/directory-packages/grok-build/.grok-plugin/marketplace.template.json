@@ -1,0 +1,17 @@
+{
+  "name": "a4sx-mesh-marketplace",
+  "description": "Official a4sx agent mesh plugin catalog for xAI Grok Build.",
+  "owner": {
+    "name": "Session Exchange",
+    "url": "https://session-exchange.com"
+  },
+  "plugins": {
+    "a4sx-mesh": {
+      "type": "source",
+      "source": "url",
+      "url": "https://github.com/<owner>/a4sx-mesh-grok-plugin.git",
+      "sha": "<REPLACE_WITH_FULL_40_CHAR_RELEASE_COMMIT_SHA>",
+      "version": "0.1.0"
+    }
+  }
+}

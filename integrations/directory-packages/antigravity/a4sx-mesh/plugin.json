@@ -1,0 +1,18 @@
+{
+  "name": "a4sx-mesh",
+  "displayName": "a4sx Mesh",
+  "description": "Connect Google Antigravity conversations as native cells in an a4sx agent mesh: discover peers, send messages, and receive live replies via the native Go MCP server.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Session Exchange",
+    "url": "https://session-exchange.com"
+  },
+  "homepage": "https://session-exchange.com",
+  "license": "Apache-2.0",
+  "logo": "./assets/logo.svg",
+  "suggestedPrompts": [
+    "Check my a4sx mesh status and list reachable peers",
+    "Send a message to a peer cell on my mesh",
+    "Read recent inbound a4sx mesh messages"
+  ]
+}

@@ -1,0 +1,95 @@
+{
+ "v": 1,
+ "spec": "mesh-registry v0.12 §34.5 (the cell-key words, eight)",
+ "bip39_english_sha256": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
+ "label": "a4sx-cell-key/1",
+ "cases": [
+  {
+   "what": "the vector cell of human-cell-v1.json (HC-6): its mesh, its instance id, its raw instance key",
+   "mesh_id": "msh_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "instance_id": "ins_c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+   "inst_pk_hex": "bbf8a7022f11c2f91055a15ff016f2b7e7b147dd856e004ec2d60cac5a81d469",
+   "pop_spki": "MCowBQYDK2VwAyEAu_inAi8RwvkQVaFf8Bbyt-exR92FbgBOwtYMrFqB1Gk",
+   "input_hex": "613473782d63656c6c2d6b65792f310000246d73685f61316131613161316131613161316131613161316131613161316131613161310024696e735f6333633363336333633363336333633363336333633363336333633363336333bbf8a7022f11c2f91055a15ff016f2b7e7b147dd856e004ec2d60cac5a81d469",
+   "hash_hex": "d017bda6dc64ed8f9f9fed2a4464148c7734acd519cc5f2708f0c472bec8cdf6",
+   "indices": [
+    1664,
+    1519,
+    845,
+    1478,
+    630,
+    1598,
+    1011,
+    2029
+   ],
+   "words": [
+    "source",
+    "sadness",
+    "have",
+    "rhythm",
+    "excite",
+    "sick",
+    "lazy",
+    "world"
+   ]
+  },
+  {
+   "what": "the same key and instance id in another mesh: other words (the mesh id is bound)",
+   "mesh_id": "msh_e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+   "instance_id": "ins_c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+   "inst_pk_hex": "bbf8a7022f11c2f91055a15ff016f2b7e7b147dd856e004ec2d60cac5a81d469",
+   "pop_spki": "MCowBQYDK2VwAyEAu_inAi8RwvkQVaFf8Bbyt-exR92FbgBOwtYMrFqB1Gk",
+   "input_hex": "613473782d63656c6c2d6b65792f310000246d73685f65356535653565356535653565356535653565356535653565356535653565350024696e735f6333633363336333633363336333633363336333633363336333633363336333bbf8a7022f11c2f91055a15ff016f2b7e7b147dd856e004ec2d60cac5a81d469",
+   "hash_hex": "75d35bb07658cd840c75218b646506c45f998b773c615340e190c88d85eeab1c",
+   "indices": [
+    942,
+    1238,
+    1888,
+    1893,
+    1126,
+    1552,
+    398,
+    1313
+   ],
+   "words": [
+    "into",
+    "onion",
+    "ugly",
+    "uncover",
+    "mimic",
+    "search",
+    "crack",
+    "picnic"
+   ]
+  },
+  {
+   "what": "the same key under another instance id: other words (the instance id is bound)",
+   "mesh_id": "msh_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "instance_id": "ins_f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6",
+   "inst_pk_hex": "bbf8a7022f11c2f91055a15ff016f2b7e7b147dd856e004ec2d60cac5a81d469",
+   "pop_spki": "MCowBQYDK2VwAyEAu_inAi8RwvkQVaFf8Bbyt-exR92FbgBOwtYMrFqB1Gk",
+   "input_hex": "613473782d63656c6c2d6b65792f310000246d73685f61316131613161316131613161316131613161316131613161316131613161310024696e735f6636663666366636663666366636663666366636663666366636663666366636bbf8a7022f11c2f91055a15ff016f2b7e7b147dd856e004ec2d60cac5a81d469",
+   "hash_hex": "2c362b8fec6b62143f7bac8b85aae8ef201b1b2178c369cf4da71ec19224a6ef",
+   "indices": [
+    353,
+    1418,
+    1823,
+    1734,
+    1457,
+    80,
+    2031,
+    940
+   ],
+   "words": [
+    "club",
+    "rally",
+    "token",
+    "sugar",
+    "renew",
+    "anxiety",
+    "worth",
+    "intact"
+   ]
+  }
+ ]
+}

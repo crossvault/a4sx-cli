@@ -1,0 +1,319 @@
+{
+ "about": "Steps for the client's side of a link (mesh-registry v0.12.43 draft, 34.22.1 and the client's rows of 34.21.14), run by tests/test_ipc_proxy_human_connect.py and ipcproxy-go/internal/humanconnect. offer: the server hands an object over; `set` changes it before it gets its MAC, `tamper` after; `by` is the link whose key makes the MAC (its number, or `other`); `name` keeps it; `wait` is how many ms it has to wait, null when it is for no link. handle: `out` is what happens, `name` the object it must be. take: offer, wait as long as it says, handle. resend: take a kept one. An answer's `re` is always that object's MAC. `tell`: whether the person at the computer is told (`different`: yes, if not said otherwise; once per link). `file` is what the file holds after the step: k, mac, gone or none.",
+ "cases": [
+  {"what": "a claim's link", "steps": [
+   {"do": "link", "id": "claim", "file": "k"},
+   {"do": "take", "out": "ignored", "file": "k"},
+   {"do": "take", "set": {"id": "claim"}, "out": "equal", "file": "mac"}]},
+  {"what": "no rule was ever set, not on this computer", "steps": [
+   {"do": "link"},
+   {"do": "take", "set": {"rev": 0, "here": false}, "out": "equal", "rule": {"approve": "any", "rev": 0, "here": false}}]},
+  {"what": "the server names no key origin", "steps": [
+   {"do": "link", "offered": null, "why": "not_offered", "file": "none"}]},
+  {"what": "the server names another host", "steps": [
+   {"do": "link", "offered": "key.evil.example", "why": "other_host", "file": "none"}]},
+  {"what": "the server's host with a port", "steps": [
+   {"do": "link", "offered": "key.a4sx.example:443", "why": "other_host", "file": "none"}]},
+  {"what": "the client has no setting", "setting": null, "steps": [
+   {"do": "link", "why": "no_setting", "file": "none"}]},
+  {"what": "the setting isn't a host name", "setting": "key.a4sx.example/x", "steps": [
+   {"do": "link", "offered": "key.a4sx.example/x", "why": "no_setting", "file": "none"}]},
+  {"what": "no clock that counts sleep", "steps": [
+   {"do": "clock", "none": true},
+   {"do": "link", "why": "no_clock", "file": "none"}]},
+  {"what": "no new link: the old one still counts", "steps": [
+   {"do": "link"},
+   {"do": "link", "offered": "key.evil.example", "why": "other_host", "file": "k"},
+   {"do": "take", "by": 1, "out": "equal"}]},
+  {"what": "no link was made", "steps": [
+   {"do": "take", "by": "other", "out": "ignored", "file": "none"}]},
+  {"what": "another cell's id", "steps": [
+   {"do": "link"},
+   {"do": "take", "set": {"id": "msh_0000ca89ca65d441572adbaa7d9cf7de.ins_000060987b32572f4f9e3f18e04986ba"}, "out": "ignored", "file": "k"}]},
+  {"what": "changed on the way with the right MAC: the true object still counts", "steps": [
+   {"do": "link"},
+   {"do": "take", "tamper": {"approve": "strong"}, "out": "different", "file": "k"},
+   {"do": "take", "tamper": {"here": false}, "out": "different", "file": "k", "tell": false},
+   {"do": "take", "tamper": {"rev": 0}, "out": "different", "file": "k", "tell": false},
+   {"do": "take", "tamper": {"cell_iid": "ins_000060987b32572f4f9e3f18e04986ba"}, "out": "different", "file": "k", "tell": false},
+   {"do": "take", "out": "equal", "file": "mac"}]},
+  {"what": "a device that isn't live", "steps": [
+   {"do": "link"},
+   {"do": "take", "live": false, "out": "different", "file": "k"}]},
+  {"what": "another root in the chain", "steps": [
+   {"do": "link"},
+   {"do": "take", "root": {"root_sign_pk": "U8xcytn8XC_7vlRQYcA6zyB1UdujPQrXwfBSno4ibTY"}, "out": "different", "file": "k"}]},
+  {"what": "rev 120 s ahead", "steps": [
+   {"do": "link"},
+   {"do": "take", "set": {"rev": 1800000120}, "out": "equal"}]},
+  {"what": "rev 121 s ahead", "steps": [
+   {"do": "link"},
+   {"do": "take", "set": {"rev": 1800000121}, "out": "different", "file": "k"}]},
+  {"what": "not an object of the spec", "steps": [
+   {"do": "link"},
+   {"do": "take", "tamper": {"rev": true}, "out": "ignored"},
+   {"do": "take", "tamper": {"rev": 1.5}, "out": "ignored"},
+   {"do": "take", "tamper": {"rev": -1}, "out": "ignored"},
+   {"do": "take", "tamper": {"rev": 9007199254740992}, "out": "ignored"},
+   {"do": "take", "tamper": {"here": 1}, "out": "ignored"},
+   {"do": "take", "tamper": {"approve": "unknown"}, "out": "ignored"},
+   {"do": "take", "tamper": {"dev": null}, "out": "ignored"},
+   {"do": "take", "tamper": {"mac": "short"}, "out": "ignored", "file": "k"}]},
+  {"what": "a field this client doesn't know", "steps": [
+   {"do": "link"},
+   {"do": "take", "tamper": {"new": "é"}, "out": "equal"}]},
+  {"what": "just before 30 minutes", "steps": [
+   {"do": "link"},
+   {"do": "clock", "boot": 1799999},
+   {"do": "take", "out": "equal"}]},
+  {"what": "after 30 minutes", "steps": [
+   {"do": "link"},
+   {"do": "clock", "boot": 1800000},
+   {"do": "take", "out": "ignored", "file": "none"}]},
+  {"what": "asleep all the time: the wall clock was set back, the other one went on", "steps": [
+   {"do": "link"},
+   {"do": "clock", "boot": 1800000, "wall": -3600000},
+   {"do": "take", "out": "ignored", "file": "none"}]},
+  {"what": "the wall clock jumps ahead: the link still counts", "steps": [
+   {"do": "link"},
+   {"do": "clock", "wall": 7200000},
+   {"do": "take", "out": "equal"}]},
+  {"what": "the proxy restarts", "steps": [
+   {"do": "link"},
+   {"do": "restart"},
+   {"do": "take", "out": "equal", "file": "mac"},
+   {"do": "restart"},
+   {"do": "take", "by": "other", "out": "repeat", "file": "mac"}]},
+  {"what": "the computer restarts", "steps": [
+   {"do": "link"},
+   {"do": "reboot", "id": "b2"},
+   {"do": "restart"},
+   {"do": "take", "out": "ignored", "file": "none"}]},
+  {"what": "a system without a name for its start: a restarted computer", "boot": "", "steps": [
+   {"do": "link"},
+   {"do": "reboot", "id": ""},
+   {"do": "restart"},
+   {"do": "take", "out": "ignored", "file": "none"}]},
+  {"what": "the same, but its clock is past the link's again", "boot": "", "steps": [
+   {"do": "link"},
+   {"do": "clock", "boot": 60000, "wall": 1800000},
+   {"do": "restart"},
+   {"do": "take", "out": "ignored", "file": "none"}]},
+  {"what": "a new link ends the old one", "steps": [
+   {"do": "link"},
+   {"do": "link"},
+   {"do": "take", "by": 1, "out": "different", "file": "k"},
+   {"do": "take", "by": 2, "out": "equal", "file": "mac"}]},
+  {"what": "a new link for the cell ends the claim's", "steps": [
+   {"do": "link", "id": "claim"},
+   {"do": "link"},
+   {"do": "take", "by": 1, "set": {"id": "claim"}, "out": "ignored", "file": "k"}]},
+  {"what": "a new link after the connection: checked again, not repeated", "steps": [
+   {"do": "link"},
+   {"do": "take", "out": "equal"},
+   {"do": "link", "file": "k"},
+   {"do": "take", "by": 1, "set": {"rev": 1}, "out": "different", "file": "k"},
+   {"do": "take", "by": 2, "set": {"approve": "strong"}, "out": "equal", "rule": {"approve": "strong", "rev": 1799999940, "here": true}}]},
+  {"what": "the name wasn't typed yet, then it was", "steps": [
+   {"do": "link"},
+   {"do": "take", "waits": "name", "out": "equal"},
+   {"do": "take", "set": {"rev": 1}, "out": "repeat"}]},
+  {"what": "a no has no waits", "steps": [
+   {"do": "link"},
+   {"do": "take", "by": "other", "waits": "name", "out": "different"}]},
+  {"what": "the pin can't be stored: the key isn't spent", "steps": [
+   {"do": "link"},
+   {"do": "take", "name": "a", "fails": "confirm", "out": "error", "file": "k"},
+   {"do": "resend", "name": "a", "out": "equal", "file": "mac"}]},
+  {"what": "a link, its object, the same object again", "steps": [
+   {"do": "link", "file": "k"},
+   {"do": "take", "name": "a", "rule": {"approve": "any", "rev": 1799999940, "here": true}, "file": "mac", "out": "equal"},
+   {"do": "resend", "name": "a", "file": "mac", "out": "repeat"}]},
+  {"what": "a wrong object, then the right one", "steps": [
+   {"do": "link"},
+   {"do": "take", "name": "bad", "by": "other", "file": "k", "out": "different"},
+   {"do": "resend", "name": "bad", "file": "k", "out": "different", "tell": false},
+   {"do": "take", "file": "mac", "out": "equal"}]},
+  {"what": "after the link another object with another rule and here: the same answer, nothing taken", "steps": [
+   {"do": "link"},
+   {"do": "take", "out": "equal"},
+   {"do": "take", "by": "other", "name": "b", "set": {"approve": "strong", "rev": 1800000000, "here": false}, "file": "mac", "out": "repeat"},
+   {"do": "resend", "name": "b", "out": "repeat"},
+   {"do": "take", "set": {"id": "claim"}, "out": "ignored"}]},
+  {"what": "the answer lasts as long as the key would have", "steps": [
+   {"do": "link"},
+   {"do": "clock", "boot": 1700000},
+   {"do": "take", "out": "equal"},
+   {"do": "clock", "boot": 99999},
+   {"do": "take", "set": {"rev": 1}, "out": "repeat"}]},
+  {"what": "after the key's 30 minutes no answer, however late the link was confirmed", "steps": [
+   {"do": "link"},
+   {"do": "clock", "boot": 1700000},
+   {"do": "take", "out": "equal"},
+   {"do": "clock", "boot": 100000},
+   {"do": "take", "set": {"rev": 1}, "file": "none", "out": "ignored"}]},
+  {"what": "after the link the pin was forgotten", "steps": [
+   {"do": "link"},
+   {"do": "take", "name": "a", "out": "equal"},
+   {"do": "forgotten", "file": "gone"},
+   {"do": "resend", "name": "a", "out": "refused"},
+   {"do": "restart"},
+   {"do": "take", "set": {"rev": 1}, "file": "gone", "out": "refused"},
+   {"do": "clock", "boot": 1800000},
+   {"do": "take", "file": "none", "out": "ignored"}]},
+  {"what": "the pin was forgotten, then a new link", "steps": [
+   {"do": "link"},
+   {"do": "take", "out": "equal"},
+   {"do": "forgotten"},
+   {"do": "link", "file": "k"},
+   {"do": "take", "file": "mac", "out": "equal"}]},
+  {"what": "a pin forgotten while the link is open: the link stays", "steps": [
+   {"do": "link"},
+   {"do": "forgotten", "file": "k"},
+   {"do": "take", "out": "equal"}]},
+  {"what": "after the link the chain has another root, then the pinned one again", "steps": [
+   {"do": "link"},
+   {"do": "take", "out": "equal"},
+   {"do": "take", "root": {"root_sign_pk": "U8xcytn8XC_7vlRQYcA6zyB1UdujPQrXwfBSno4ibTY"}, "file": "mac", "out": "refused"},
+   {"do": "take", "root": {"human_iid": "ins_000015b4995ba835eb7877ebcad5a389"}, "out": "refused"},
+   {"do": "take", "file": "mac", "out": "repeat"}]},
+  {"what": "after the link a new one for the same id: an object with the old key, then one with the new", "steps": [
+   {"do": "link"},
+   {"do": "take", "out": "equal"},
+   {"do": "link", "file": "k"},
+   {"do": "take", "by": 1, "set": {"rev": 1}, "file": "k", "out": "different"},
+   {"do": "take", "by": 2, "file": "mac", "out": "equal"},
+   {"do": "take", "by": 1, "set": {"rev": 1}, "out": "repeat"}]},
+  {"what": "the same object three times within 10 s: at once, and once more after 10 s", "steps": [
+   {"do": "link"},
+   {"do": "offer", "name": "a", "wait": 0},
+   {"do": "handle", "name": "a", "out": "equal"},
+   {"do": "clock", "boot": 3000},
+   {"do": "offer", "name": "a", "wait": 7000},
+   {"do": "handle", "out": "later"},
+   {"do": "clock", "boot": 3000},
+   {"do": "offer", "name": "a", "wait": 4000},
+   {"do": "clock", "boot": 3999},
+   {"do": "handle", "out": "later"},
+   {"do": "clock", "boot": 1},
+   {"do": "handle", "name": "a", "out": "repeat"},
+   {"do": "clock", "boot": 10000},
+   {"do": "handle", "out": "ignored"}]},
+  {"what": "two objects within 10 s: the latest one is handled", "steps": [
+   {"do": "link"},
+   {"do": "take", "by": "other", "out": "different"},
+   {"do": "offer", "name": "a", "by": "other", "set": {"rev": 1}, "wait": 10000},
+   {"do": "offer", "name": "b", "wait": 10000},
+   {"do": "clock", "boot": 10000},
+   {"do": "handle", "name": "b", "out": "equal"},
+   {"do": "handle", "out": "ignored"}]},
+  {"what": "objects that don't fit, for a minute: checked each time, told once", "steps": [
+   {"do": "link"},
+   {"do": "take", "name": "bad", "by": "other", "out": "different"},
+   {"do": "resend", "name": "bad", "out": "different", "tell": false},
+   {"do": "resend", "name": "bad", "out": "different", "tell": false},
+   {"do": "resend", "name": "bad", "out": "different", "tell": false},
+   {"do": "resend", "name": "bad", "out": "different", "tell": false},
+   {"do": "resend", "name": "bad", "out": "different", "tell": false},
+   {"do": "take", "by": "other", "set": {"rev": 1}, "out": "different", "tell": false},
+   {"do": "clock", "boot": 10000, "file": "k"}]},
+  {"what": "an object waits while a new link for the same id is made", "steps": [
+   {"do": "link"},
+   {"do": "take", "by": "other", "out": "different"},
+   {"do": "offer", "name": "a", "wait": 10000},
+   {"do": "link"},
+   {"do": "clock", "boot": 10000},
+   {"do": "handle", "name": "a", "out": "different"}]},
+  {"what": "an object waits while a link for another id is made", "steps": [
+   {"do": "link", "id": "claim"},
+   {"do": "offer", "name": "a", "set": {"id": "claim"}, "wait": 0},
+   {"do": "link"},
+   {"do": "handle", "out": "ignored"}]},
+  {"what": "the time runs out while the chain is fetched", "steps": [
+   {"do": "link"},
+   {"do": "take", "chain_takes": 1800000, "file": "none", "out": "ignored"}]},
+  {"what": "the time runs out while an object waits", "steps": [
+   {"do": "link"},
+   {"do": "clock", "boot": 1795000},
+   {"do": "take", "by": "other", "out": "different"},
+   {"do": "offer", "name": "a", "wait": 10000},
+   {"do": "clock", "boot": 5000},
+   {"do": "handle", "out": "ignored", "file": "none"}]},
+  {"what": "the pin is forgotten while the chain is fetched", "steps": [
+   {"do": "link"},
+   {"do": "take", "out": "equal"},
+   {"do": "take", "chain_forgets": true, "file": "gone", "out": "ignored"},
+   {"do": "take", "out": "refused"}]},
+  {"what": "the chain can't be fetched: no answer, the object can come again", "steps": [
+   {"do": "link"},
+   {"do": "take", "name": "a", "fails": "chain", "file": "k", "out": "error"},
+   {"do": "handle", "out": "ignored"},
+   {"do": "resend", "name": "a", "file": "mac", "out": "equal"},
+   {"do": "take", "fails": "chain", "file": "mac", "out": "error"},
+   {"do": "take", "out": "repeat"}]},
+  {"what": "the answer couldn't be sent", "steps": [
+   {"do": "link"},
+   {"do": "take", "name": "a", "out": "equal"},
+   {"do": "again", "name": "a", "wait": 10000},
+   {"do": "clock", "boot": 10000},
+   {"do": "handle", "name": "a", "out": "repeat"}]},
+  {"what": "the answer couldn't be sent, and a newer object came", "steps": [
+   {"do": "link"},
+   {"do": "take", "name": "a", "out": "equal"},
+   {"do": "offer", "name": "b", "set": {"rev": 1}, "wait": 10000},
+   {"do": "again", "name": "a", "wait": 10000},
+   {"do": "clock", "boot": 10000},
+   {"do": "handle", "name": "b", "out": "repeat"}]},
+  {"what": "a refusal couldn't be sent", "steps": [
+   {"do": "link"},
+   {"do": "take", "name": "a", "by": "other", "out": "different"},
+   {"do": "again", "name": "a", "wait": 10000},
+   {"do": "clock", "boot": 10000},
+   {"do": "handle", "name": "a", "out": "different", "file": "k", "tell": false}]},
+  {"what": "connect_version null", "steps": [
+   {"do": "link", "version": null, "why": "old_server", "file": "none"}]},
+  {"what": "connect_version 1", "steps": [
+   {"do": "link", "version": 1, "why": "old_server", "file": "none"}]},
+  {"what": "connect_version 0", "steps": [
+   {"do": "link", "version": 0, "why": "old_server", "file": "none"}]},
+  {"what": "connect_version -2", "steps": [
+   {"do": "link", "version": -2, "why": "old_server", "file": "none"}]},
+  {"what": "connect_version \"2\"", "steps": [
+   {"do": "link", "version": "2", "why": "old_server", "file": "none"}]},
+  {"what": "connect_version true", "steps": [
+   {"do": "link", "version": true, "why": "old_server", "file": "none"}]},
+  {"what": "connect_version 2.0", "steps": [
+   {"do": "link", "version": 2.0, "why": "old_server", "file": "none"}]},
+  {"what": "connect_version 2.5", "steps": [
+   {"do": "link", "version": 2.5, "why": "old_server", "file": "none"}]},
+  {"what": "connect_version [2]", "steps": [
+   {"do": "link", "version": [2], "why": "old_server", "file": "none"}]},
+  {"what": "connect_version 3", "steps": [
+   {"do": "link", "version": 3, "file": "k"}]},
+  {"what": "no key origin and no connect_version", "steps": [
+   {"do": "link", "offered": null, "version": null, "why": "not_offered", "file": "none"}]},
+  {"what": "an old server: the link from before still counts", "steps": [
+   {"do": "link"},
+   {"do": "link", "version": 1, "why": "old_server", "file": "k"},
+   {"do": "take", "by": 1, "out": "equal"}]},
+  {"what": "after the link an object of a device that isn't live any more, then one of a live device", "steps": [
+   {"do": "link"},
+   {"do": "take", "out": "equal"},
+   {"do": "take", "live": false, "file": "mac", "out": "refused"},
+   {"do": "take", "set": {"rev": 1}, "file": "mac", "out": "repeat"},
+   {"do": "restart"},
+   {"do": "take", "live": false, "out": "refused"},
+   {"do": "take", "out": "repeat"}]},
+  {"what": "told once per link: other objects, a restart, then a new link", "steps": [
+   {"do": "link"},
+   {"do": "take", "by": "other", "out": "different"},
+   {"do": "take", "by": "other", "set": {"rev": 1}, "tell": false, "out": "different"},
+   {"do": "take", "live": false, "tell": false, "out": "different"},
+   {"do": "restart"},
+   {"do": "take", "by": "other", "set": {"rev": 2}, "tell": false, "file": "k", "out": "different"},
+   {"do": "link", "file": "k"},
+   {"do": "take", "by": 1, "out": "different"},
+   {"do": "restart"},
+   {"do": "take", "by": 2, "file": "mac", "out": "equal"}]}
+ ]
+}

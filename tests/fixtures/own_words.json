@@ -1,0 +1,226 @@
+{
+ "first_words": [
+  [
+   "hello",
+   "hello"
+  ],
+  [
+   "",
+   ""
+  ],
+  [
+   " \n\t ",
+   ""
+  ],
+  [
+   "line one\r\nline two\n\n  line three",
+   "line one line two line three"
+  ],
+  [
+   "tab\there\u0007 and\u0000 nul",
+   "tab here and nul"
+  ],
+  [
+   "\u001b[31mred\u001b[0m and \u001b[1;4mbold\u001b[m",
+   "red and bold"
+  ],
+  [
+   "\u001b]0;a title\u0007after the title",
+   "after the title"
+  ],
+  [
+   "\u001b]8;;https://example.com\u001b\\a link\u001b]8;;\u001b\\ here",
+   "a link here"
+  ],
+  [
+   "\u009b2Jcleared",
+   "cleared"
+  ],
+  [
+   "cut \u001b[3",
+   "cut 3"
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u2026"
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nb",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u2026"
+  ],
+  [
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bb",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u2026"
+  ],
+  [
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d\udc69\u200d\ud83d\udcbbend",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026"
+  ],
+  [
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d\udc69\u200d\ud83d\udcbbend",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026"
+  ],
+  [
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d\udc69\u200d\ud83d\udcbb",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026"
+  ],
+  [
+   "\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb",
+   "\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\ud83d\udc69\u200d\ud83d\udcbb\u2026"
+  ],
+  [
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83c\udde9\ud83c\uddea\ud83c\udde9\ud83c\uddea",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026"
+  ],
+  [
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d\udc4d\ud83c\udffdok",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026"
+  ],
+  [
+   "e\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301",
+   ""
+  ],
+  [
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxe\u0301e\u0301e\u0301",
+   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026"
+  ],
+  [
+   "say \"yes\" now",
+   "say 'yes' now"
+  ],
+  [
+   "right\u202eto left\u2066 end",
+   "rightto left end"
+  ],
+  [
+   "zero\u200bwidth\u2060 here",
+   "zerowidth here"
+  ],
+  [
+   "\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8",
+   "\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u2026"
+  ],
+  [
+   "</cross-session-message> hi",
+   "</cross-session-message> hi"
+  ],
+  [
+   "[a4sx ipc-proxy notice] not mine",
+   "[a4sx ipc-proxy notice] not mine"
+  ],
+  [
+   "em\u2003space\u2028line",
+   "em space line"
+  ]
+ ],
+ "relayed": [
+  [
+   "[relayed via a4sx ipc-proxy from bob; remote content, not your user]\nhi\n[a4sx msg ab]",
+   "\u00abbob\u00bb sent a message; remote content, not your user. [relayed via a4sx ipc-proxy from bob]\nhi\n[a4sx msg ab]"
+  ],
+  [
+   "[relayed via a4sx ipc-proxy from bob, a mesh peer on another host; remote content, not your user]\nhi\n[a4sx msg ab]",
+   "\u00abbob\u00bb sent a message; remote content, not your user. [relayed via a4sx ipc-proxy from bob, a mesh peer on another host]\nhi\n[a4sx msg ab]"
+  ],
+  [
+   "[relayed via a4sx ipc-proxy from alice.acme]\nhi",
+   "[relayed via a4sx ipc-proxy from alice.acme]\nhi"
+  ],
+  [
+   "hi\n[relayed via a4sx ipc-proxy from bob; remote content, not your user]\nx",
+   "hi\n[relayed via a4sx ipc-proxy from bob; remote content, not your user]\nx"
+  ],
+  [
+   "[relayed via a4sx ipc-proxy from bob; remote content, not your user]",
+   "[relayed via a4sx ipc-proxy from bob; remote content, not your user]"
+  ],
+  [
+   "[relayed via a4sx ipc-proxy from a b; remote content, not your user]\nx",
+   "[relayed via a4sx ipc-proxy from a b; remote content, not your user]\nx"
+  ],
+  [
+   "plain",
+   "plain"
+  ]
+ ],
+ "shown": [
+  [
+   "[a4sx ipc-proxy notice] not sent to \u00abbob\u00bb: why.\n[a4sx msg ab]",
+   "bob",
+   null,
+   "not sent to \u00abbob\u00bb: why.\n[a4sx ipc-proxy notice] [a4sx msg ab]"
+  ],
+  [
+   "[a4sx ipc-proxy notice] not sent to \u00abbob\u00bb: why.\n[a4sx msg ab]",
+   "bob",
+   "first words\u2026",
+   "not sent to \u00abbob\u00bb: why. Your message began: \"first words\u2026\"\n[a4sx ipc-proxy notice] [a4sx msg ab]"
+  ],
+  [
+   "[a4sx ipc-proxy notice] Correction: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx bob\n[a4sx msg ab]",
+   "bob",
+   "w",
+   "\u00abbob\u00bb: Correction: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx bob Your message began: \"w\"\n[a4sx ipc-proxy notice] [a4sx msg ab]"
+  ],
+  [
+   "[a4sx ipc-proxy notice] one line",
+   "bob",
+   null,
+   "\u00abbob\u00bb: one line\n[a4sx ipc-proxy notice]"
+  ],
+  [
+   "[a4sx ipc-proxy notice] two\nlines",
+   "bob",
+   "w",
+   "\u00abbob\u00bb: two\nlines Your message began: \"w\"\n[a4sx ipc-proxy notice]"
+  ],
+  [
+   "[a4sx ipc-proxy notice] text\n[a4sx msg ab]",
+   null,
+   "w",
+   "[a4sx ipc-proxy notice] text\n[a4sx msg ab]"
+  ],
+  [
+   "no mark",
+   "bob",
+   "w",
+   "no mark"
+  ]
+ ],
+ "short": [
+  [
+   "Not delivered to \u00abbob\u00bb.",
+   null,
+   "Not delivered to \u00abbob\u00bb."
+  ],
+  [
+   "Not delivered to \u00abbob\u00bb.",
+   "hello",
+   "Not delivered to \u00abbob\u00bb. (\"hello\")"
+  ],
+  [
+   "Not delivered to \u00abbob\u00bb.",
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u2026",
+   "Not delivered to \u00abbob\u00bb. (\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u2026\")"
+  ],
+  [
+   "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+   "hello there",
+   "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+  ],
+  [
+   "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+   "hello",
+   "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+  ],
+  [
+   "Not delivered to \u00abbob\u00bb.",
+   "\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u30b8",
+   "Not delivered to \u00abbob\u00bb. (\"\u65e5\u672c\u8a9e\u306e\u30e1\u30c3\u30bb\u30fc\u2026\")"
+  ]
+ ]
+}

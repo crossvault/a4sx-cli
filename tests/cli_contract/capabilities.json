@@ -1,0 +1,31 @@
+{
+  "python": {
+    "required": [
+      "hook_session_start",
+      "hook_session_end",
+      "hook_mode",
+      "watch",
+      "mcp_core_3",
+      "plugin_install",
+      "cell_attach_json",
+      "mesh_queries_json",
+      "mcp_core_4",
+      "mcp_read_message"
+    ],
+    "xfail_pending": {}
+  },
+  "go": {
+    "required": [
+      "hook_session_start",
+      "hook_session_end",
+      "hook_mode",
+      "watch",
+      "mcp_core_4",
+      "mcp_read_message",
+      "plugin_install",
+      "cell_attach_json",
+      "mesh_queries_json"
+    ],
+    "xfail_pending": {}
+  }
+}

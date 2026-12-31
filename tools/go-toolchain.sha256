@@ -1,0 +1,9 @@
+# Builds use pinned checksums: the SHA-256 of the official Go archive for each build host.
+# Source: https://go.dev/dl/?mode=json&include=all (version go1.27.5, kind "archive"), read on 2026-12-23.
+# tools/build_desktop_release.sh takes the line for go<version of ipcproxy-go/ui-spike/go.mod>.<host>, so a
+# new Go version changes go.mod and this file together (tests/test_build_desktop_release.py compares them).
+174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  go1.27.5.linux-amd64.tar.gz
+6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb  go1.27.5.linux-arm64.tar.gz
+fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0  go1.27.5.darwin-arm64.tar.gz
+830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597  go1.27.5.darwin-amd64.tar.gz
+d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847  go1.27.5.windows-amd64.zip

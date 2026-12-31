@@ -1,0 +1,120 @@
+# DRAFT, NOT ACTIVE: the a4sx binary build matrix (the binary route, CLI 0.59.192; docs/runbooks/cli-binary-build.md).
+# It lives outside .github/workflows/ on purpose, so nothing runs. Activating it (moving it to
+# .github/workflows/cli-binary-build.yml in crossvault/a4sx-cli or this repo) and adding the secrets below go through
+# the owner. Before activation: pin every action by its commit sha (the tags below are placeholders), and
+# decide whether the signing jobs run here or on the owner's machine.
+#
+# Secrets (names only; values are set by the owner in the repository's settings):
+#   macOS:   A4SX_MAC_CERT_P12_BASE64, A4SX_MAC_CERT_PASSWORD, A4SX_MAC_SIGN_ID,
+#            A4SX_MAC_NOTARY_APPLE_ID, A4SX_MAC_NOTARY_TEAM_ID, A4SX_MAC_NOTARY_PASSWORD (an app-specific password)
+#   Windows: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET (Azure Trusted Signing's app registration),
+#            A4SX_WIN_TS_ENDPOINT, A4SX_WIN_TS_ACCOUNT, A4SX_WIN_TS_PROFILE
+# Without them every signing step is skipped, and tools/build_binary.py says "unsigned (no credentials)" (macOS still
+# gets an ad-hoc signature). The artefacts, their build records and a SHA256SUMS file are uploaded per target; the signed
+# binaries file is built from them afterwards (tools/cli_binaries_manifest.py --binary KEY=PATH), and the owner signs it
+# (tools/cli_release_sign.py --kind binaries) before the cut.
+name: cli-binary-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "the commit or tag to build"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64,     runner: ubuntu-24.04,     mode: onedir }
+          - { target: macos-arm64,   runner: macos-15,         mode: onedir }
+          # Windows stays on the Python installer (for now): no Windows targets here.
+          # - { target: windows-x64,   runner: windows-latest,   mode: onedir }
+    runs-on: ${{ matrix.runner }}
+    env:
+      HAVE_MAC: ${{ secrets.A4SX_MAC_CERT_P12_BASE64 != '' && 'yes' || '' }}
+      HAVE_TS: ${{ secrets.A4SX_WIN_TS_ACCOUNT != '' && 'yes' || '' }}
+    steps:
+      - uses: actions/checkout@v4          # pin by sha before activation
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      # Builds use pinned checksums: the script fetches and checks Python (Linux: the Ubuntu image and .debs) and the
+      # packages itself. The runner's own Python only runs the script; on Linux the build runs in the runner's docker.
+      - name: fetch the pinned files
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          "$PY" -I tools/build_binary.py --download --out dist
+          echo "PY=$PY" >> "$GITHUB_ENV"
+
+      # --- macOS signing material (skipped without the secrets) ---
+      - name: macOS keychain and notary profile
+        if: runner.os == 'macOS' && env.HAVE_MAC == 'yes'
+        env:
+          P12: ${{ secrets.A4SX_MAC_CERT_P12_BASE64 }}
+          P12_PW: ${{ secrets.A4SX_MAC_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.A4SX_MAC_NOTARY_APPLE_ID }}
+          TEAM_ID: ${{ secrets.A4SX_MAC_NOTARY_TEAM_ID }}
+          NOTARY_PW: ${{ secrets.A4SX_MAC_NOTARY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          KC="$RUNNER_TEMP/a4sx-sign.keychain-db"; KCPW=$(openssl rand -hex 24)
+          security create-keychain -p "$KCPW" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KCPW" "$KC"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PW" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          xcrun notarytool store-credentials a4sx-notary --apple-id "$APPLE_ID" --team-id "$TEAM_ID" \
+            --password "$NOTARY_PW" --keychain "$KC"
+          echo "A4SX_MAC_NOTARY_PROFILE=a4sx-notary" >> "$GITHUB_ENV"
+          echo "A4SX_MAC_NOTARY_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+
+      # --- Windows: Azure Trusted Signing (skipped without the secrets) ---
+      - name: Windows Trusted Signing client
+        if: runner.os == 'Windows' && env.HAVE_TS == 'yes'
+        env:
+          TS_ENDPOINT: ${{ secrets.A4SX_WIN_TS_ENDPOINT }}
+          TS_ACCOUNT: ${{ secrets.A4SX_WIN_TS_ACCOUNT }}
+          TS_PROFILE: ${{ secrets.A4SX_WIN_TS_PROFILE }}
+        shell: pwsh
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP 'ts'
+          nuget install Microsoft.Trusted.Signing.Client -OutputDirectory $d -ExcludeVersion | Out-Null
+          $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+          $dlib = Get-ChildItem -Recurse -Path $d -Filter Azure.CodeSigning.Dlib.dll | Where-Object { $_.FullName -match "\\$arch\\" } | Select-Object -First 1
+          $meta = Join-Path $env:RUNNER_TEMP 'metadata.json'
+          @{ Endpoint = $env:TS_ENDPOINT; CodeSigningAccountName = $env:TS_ACCOUNT; CertificateProfileName = $env:TS_PROFILE } | ConvertTo-Json | Set-Content -Encoding UTF8 $meta
+          $signtool = Get-ChildItem -Recurse "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe | Where-Object { $_.FullName -match "\\$arch\\" } | Sort-Object FullName -Descending | Select-Object -First 1
+          "A4SX_WIN_SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+          "A4SX_WIN_TS_DLIB=$($dlib.FullName)" >> $env:GITHUB_ENV
+          "A4SX_WIN_TS_METADATA=$meta" >> $env:GITHUB_ENV
+
+      - name: build
+        shell: bash
+        env:
+          A4SX_MAC_SIGN_ID: ${{ runner.os == 'macOS' && env.HAVE_MAC == 'yes' && secrets.A4SX_MAC_SIGN_ID || '' }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}        # read by the Trusted Signing dlib
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          "$PY" -I tools/build_binary.py --mode "${{ matrix.mode }}" --out dist
+          cd dist && (sha256sum a4sx-* 2>/dev/null || shasum -a 256 a4sx-*) | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4   # pin by sha before activation
+        with:
+          name: a4sx-${{ matrix.target }}
+          path: |
+            dist/a4sx-*
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "texts": {
+    "approved:cellBackChat": "«{name}» belongs to a Claude Code chat. When you open that chat again, the cell connects by itself.",
+    "approved:cellBackChatHere": "In a terminal, run this in the folder {folder}:",
+    "approved:cellBackNoFolder": "a4sx can't find the folder «{name}» last ran in. Run this in a terminal, in the folder you want:",
+    "approved:cellBackNoProgram": "a4sx doesn't know which program «{name}» last ran in. Start it in a terminal the same way as before.",
+    "approved:cellBackNoProgramChat": "a4sx doesn't know which program «{name}» last ran in. Start it the same way as before. If it belongs to a chat, run this in that chat:",
+    "approved:cellBackProgram": "«{name}» belongs to a chat in {program}. Open that chat there.",
+    "approved:cellBackStopped": "You stopped «{name}». Open its chat if it's closed, then run this in a terminal:",
+    "approved:cellBackTerminal": "To open «{name}» again with its last conversation, run this in a terminal, in the folder {folder}:",
+    "approved:cellOpenNoProgram": "Couldn't open it: a4sx doesn't know which program ran there last.",
+    "approved:cellOpenStarted": "Opening…",
+    "approved:cellOpenTooOld": "The a4sx on this computer is too old to open this cell. Update a4sx.",
+    "approved:cellStopLater": "To connect it again later, the app shows you how.",
+    "approved:cellsBefore": "These cells were open before you last signed in and aren't open now: {cells}",
+    "approved:cellsBeforeOne": "This cell was open before you last signed in and isn't open now: {cells}"
+  }
+}

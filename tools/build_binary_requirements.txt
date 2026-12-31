@@ -1,0 +1,15 @@
+# The packages tools/build_binary.py builds the a4sx binary with: exact versions and sha256, one wheel per line and
+# system. Builds use pinned checksums: the script takes nothing else (docs/runbooks/cli-binary-build.md, "The pins").
+# The format is pip's (--require-hashes --only-binary :all: --no-deps -r THIS). A marker is only sys_platform == "…"
+# and platform_machine == "…", joined with " and ". What they are installed on (Python, on Linux Ubuntu) is pinned in
+# tools/build_binary_pins.py. Sums: https://pypi.org/pypi/<name>/<version>/json, urls[].digests.sha256, wheels only.
+pyinstaller==6.22.3 ; sys_platform == "linux" and platform_machine == "x86_64" --hash=sha256:451a4ae14b719365bf1a2f0a99dae7b3463060061c3a394c70d5264cfb439528
+pyinstaller==6.22.3 ; sys_platform == "darwin" --hash=sha256:052f4a1cd4f81092ccb7a18fe8ebc9ecf832a5917317e39fb3775af4e959b253
+pyinstaller==6.22.3 ; sys_platform == "win32" and platform_machine == "AMD64" --hash=sha256:500bd58c7bf7e584a8435adccbd763a0b918d5c12b08d74ff50fd79b2915458b
+pyinstaller-hooks-contrib==2026.11 --hash=sha256:20709535dc4e30d19b1767097ce622f40e12c3112b88d084a1289d01f1183f1b
+altgraph==0.17.5 --hash=sha256:f3a22400bce1b0c701683820ac4f3b159cd301acab067c51c653e06961600597
+packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+macholib==1.16.4 ; sys_platform == "darwin" --hash=sha256:da1a3fa8266e30f0ce7e97c6a54eefaae8edd1e5f86f3eb8b95457cae90265ea
+pefile==2024.8.26 ; sys_platform == "win32" --hash=sha256:76f8b485dcd3b1bb8166f1128d395fa3d87af26360c2358fb75b80019b957c6f
+pywin32-ctypes==0.2.3 ; sys_platform == "win32" --hash=sha256:8a1513379d709975552d202d942d9837758905c8d01eb82b8bcc30918929e7b8

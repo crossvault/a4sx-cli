@@ -1,0 +1,6 @@
+# Merge into ~/.grok/config.toml (or .grok/config.toml in your project)
+# Equivalent to running: a4sx plugin install grok
+
+[mcp_servers.a4sx-mesh]
+command = "a4sx"
+args = ["mcp-plugin", "mcp", "--harness", "grok"]

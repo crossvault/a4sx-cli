@@ -1,0 +1,25 @@
+{
+  "$schema": "https://cursor.com/schemas/cursor-plugin/plugin.json",
+  "name": "a4sx-mesh",
+  "displayName": "a4sx Mesh",
+  "description": "Connect Cursor as a cell on an a4sx agent mesh to discover peers, send messages, and read inbound inbox replies via local MCP.",
+  "version": "0.1.0",
+  "publisher": "session-exchange",
+  "author": {
+    "name": "Session Exchange",
+    "url": "https://session-exchange.com"
+  },
+  "homepage": "https://session-exchange.com",
+  "license": "Apache-2.0",
+  "logo": "./assets/logo.svg",
+  "category": "Developer Tools",
+  "keywords": [
+    "mcp",
+    "agent-mesh",
+    "collaboration",
+    "multi-agent",
+    "messaging"
+  ],
+  "skills": "./skills/",
+  "rules": "./rules/"
+}

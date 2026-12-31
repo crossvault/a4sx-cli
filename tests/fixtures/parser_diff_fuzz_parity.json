@@ -1,0 +1,309 @@
+{
+  "description": "Shared differential fuzzing parity fixtures verified by both Python and Go.",
+  "now_unix": 1797750000,
+  "x500_cases": [
+    {
+      "name": "valid_real_anthropic_ev",
+      "subject": "CN=\"Anthropic, PBC\", O=\"Anthropic, PBC\", L=San Francisco, S=California, C=US, SERIALNUMBER=4860621, OID.2.5.4.15=Private Organization, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": true,
+      "is_anthropic": true
+    },
+    {
+      "name": "valid_ascii_lowercase_keys_and_tabs",
+      "subject": "  o=\"Anthropic, PBC\", \tc=\tUS\t, serialnumber=4860621, oid.1.3.6.1.4.1.311.60.2.1.2=Delaware, oid.1.3.6.1.4.1.311.60.2.1.3=US  ",
+      "rdns_ok": true,
+      "is_anthropic": true
+    },
+    {
+      "name": "1a_leading_c0_0x1c",
+      "subject": "\u001cO=\"Anthropic, PBC\", C=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "1a_c0_0x1f_around_value",
+      "subject": "O=\"Anthropic, PBC\", C=\u001fUS\u001f, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "1a_c0_0x1d_in_key",
+      "subject": "O=\"Anthropic, PBC\", \u001dC=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "1a_c0_0x1e_trailing",
+      "subject": "O=\"Anthropic, PBC\", C=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US\u001e",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "1a_c0_cr_lf",
+      "subject": "O=\"Anthropic, PBC\", C=US\r\n, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "1a_c0_nul",
+      "subject": "O=\"Anthropic, PBC\", C=US\u0000, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "1a_del_0x7f",
+      "subject": "O=\"Anthropic, PBC\", C=US\u007f, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "1a_nbsp_before_key",
+      "subject": "\u00a0O=\"Anthropic, PBC\", C=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "1a_nbsp_around_value",
+      "subject": "O=\"Anthropic, PBC\", C=\u00a0US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": true,
+      "is_anthropic": false
+    },
+    {
+      "name": "1b_single_comma",
+      "subject": ",",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "1b_triple_comma",
+      "subject": ",,,",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "1b_commas_spaces_tabs",
+      "subject": " , \t , ",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "2_long_s_u017f_in_serialnumber_key",
+      "subject": "\u017ferialnumber=4860621, O=\"Anthropic, PBC\", C=US, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "2_sharp_s_in_key",
+      "subject": "\u00df=foo, O=\"Anthropic, PBC\", C=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "2_fi_ligature_in_key",
+      "subject": "\ufb01=foo, O=\"Anthropic, PBC\", C=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "2_kelvin_u212a_in_key",
+      "subject": "\u212a=foo, O=\"Anthropic, PBC\", C=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "2_cyrillic_o_in_key",
+      "subject": "\u041e=\"Anthropic, PBC\", C=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "2_greek_omicron_in_key",
+      "subject": "\u039f=\"Anthropic, PBC\", C=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": false,
+      "is_anthropic": false
+    },
+    {
+      "name": "2_cyrillic_a_in_value",
+      "subject": "O=\"\u0410nthropic, PBC\", C=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": true,
+      "is_anthropic": false
+    },
+    {
+      "name": "2_greek_alpha_in_value",
+      "subject": "O=\"\u0391nthropic, PBC\", C=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": true,
+      "is_anthropic": false
+    },
+    {
+      "name": "2_long_s_in_value",
+      "subject": "O=\"Anthropic, PBC\", C=U\u017f, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": true,
+      "is_anthropic": false
+    },
+    {
+      "name": "2_value_case_mismatch",
+      "subject": "O=\"anthropic, pbc\", C=US, SERIALNUMBER=4860621, OID.1.3.6.1.4.1.311.60.2.1.2=Delaware, OID.1.3.6.1.4.1.311.60.2.1.3=US",
+      "rdns_ok": true,
+      "is_anthropic": false
+    }
+  ],
+  "harness_reject": [
+    "\u001c",
+    "\u001cclaude-attach",
+    "agy\u001f",
+    "agy-attach\u001f",
+    "claude-attach\u001e",
+    "\u001dclaude",
+    "\rclaude-attach",
+    "\nclaude-attach",
+    "claude\u007f",
+    "\u00a0claude-attach",
+    "claude-\u017fode",
+    "\u212a"
+  ],
+  "retry_after_cases": [
+    {
+      "name": "valid_int_string",
+      "input": "10",
+      "want_ok": true,
+      "want_seconds": 10.0
+    },
+    {
+      "name": "valid_ascii_space_tab_trim",
+      "input": "  \t10\t ",
+      "want_ok": true,
+      "want_seconds": 10.0
+    },
+    {
+      "name": "valid_zero_clamped_to_1",
+      "input": "0",
+      "want_ok": true,
+      "want_seconds": 1.0
+    },
+    {
+      "name": "valid_imf_fixdate",
+      "input": "Sun, 20 Dec 2026 07:01:00 GMT",
+      "want_ok": true,
+      "want_seconds": 60.0
+    },
+    {
+      "name": "valid_imf_fixdate_exact_64_bytes",
+      "input": "                                   Sun, 20 Dec 2026 07:01:00 GMT",
+      "want_ok": true,
+      "want_seconds": 60.0
+    },
+    {
+      "name": "valid_imf_fixdate_pre_1970_no_crash",
+      "input": "Wed, 31 Dec 1969 23:59:59 GMT",
+      "want_ok": true,
+      "want_seconds": 1.0
+    },
+    {
+      "name": "valid_imf_fixdate_year_0001_no_crash",
+      "input": "Mon, 01 Jan 0001 00:00:00 GMT",
+      "want_ok": true,
+      "want_seconds": 1.0
+    },
+    {
+      "name": "valid_imf_fixdate_year_9999_no_crash",
+      "input": "Fri, 31 Dec 9999 23:59:59 GMT",
+      "want_ok": true,
+      "want_seconds": 300.0
+    },
+    {
+      "name": "3a_c0_0x1c_prefix_num",
+      "input": "\u001c10",
+      "want_ok": false
+    },
+    {
+      "name": "3a_c0_0x1f_suffix_num",
+      "input": "10\u001f",
+      "want_ok": false
+    },
+    {
+      "name": "3a_c0_0x1c_prefix_date",
+      "input": "\u001cSun, 20 Dec 2026 07:01:00 GMT",
+      "want_ok": false
+    },
+    {
+      "name": "3a_crlf_suffix",
+      "input": "10\r\n",
+      "want_ok": false
+    },
+    {
+      "name": "3a_nul_prefix",
+      "input": "\u000010",
+      "want_ok": false
+    },
+    {
+      "name": "3a_del_suffix",
+      "input": "10\u007f",
+      "want_ok": false
+    },
+    {
+      "name": "3b_one_digit_day",
+      "input": "Sun, 6 Nov 1994 08:49:37 GMT",
+      "want_ok": false
+    },
+    {
+      "name": "3b_missing_weekday",
+      "input": "20 Dec 2026 07:01:00 GMT",
+      "want_ok": false
+    },
+    {
+      "name": "3b_missing_seconds",
+      "input": "Sun, 20 Dec 2026 07:01 GMT",
+      "want_ok": false
+    },
+    {
+      "name": "3b_ansic_plus_gmt",
+      "input": "Sun Dec 20 07:01:00 2026 GMT",
+      "want_ok": false
+    },
+    {
+      "name": "3b_corrupted_weekday",
+      "input": "Gun, 20 Dec 2026 07:10:00 GMT",
+      "want_ok": false
+    },
+    {
+      "name": "3b_mismatched_weekday",
+      "input": "Mon, 20 Dec 2026 07:01:00 GMT",
+      "want_ok": false
+    },
+    {
+      "name": "3b_rfc850_rejected",
+      "input": "Sunday, 20-Dec-26 07:01:00 GMT",
+      "want_ok": false
+    },
+    {
+      "name": "3b_ansic_rejected",
+      "input": "Sun Dec 20 07:01:00 2026",
+      "want_ok": false
+    },
+    {
+      "name": "3b_utc_instead_of_gmt",
+      "input": "Sun, 20 Dec 2026 07:01:00 UTC",
+      "want_ok": false
+    },
+    {
+      "name": "3b_lowercase_imf_fixdate",
+      "input": "sun, 20 dec 2026 07:01:00 gmt",
+      "want_ok": false
+    },
+    {
+      "name": "3c_nbsp_30_exceeds_64_bytes",
+      "input": "\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0Sun, 20 Dec 2026 07:01:00 GMT",
+      "want_ok": false
+    },
+    {
+      "name": "3c_single_nbsp_not_trimmed",
+      "input": "\u00a0Sun, 20 Dec 2026 07:01:00 GMT",
+      "want_ok": false
+    },
+    {
+      "name": "3c_ascii_65_bytes_exceeds_cap",
+      "input": "                                    Sun, 20 Dec 2026 07:01:00 GMT",
+      "want_ok": false
+    }
+  ]
+}

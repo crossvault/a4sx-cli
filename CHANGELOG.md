@@ -1,9 +1,37 @@
 # Changelog — `a4sx` CLI
 
 All notable changes to the `a4sx` CLI are documented in this file.
-Starting with `1.0.0`, the CLI follows [Semantic Versioning](https://semver.org/) as defined in [`specs-cli-v1.0.md`](specs-cli-v1.0.md).
+Starting with `1.0.0`, the CLI follows [Semantic Versioning](https://semver.org/) as defined in [the stability contract](docs/cli-v1.0-stability-contract.md).
 
 ---
+
+## [1.1.0] — 2026-12-31
+
+Stopping and restarting cells works more smoothly, and a4sx needs much less memory on Windows.
+
+**What's new**
+- **Stopping a cell:** if messages are still waiting, a4sx now sends what it can first. It tells the cell about the rest, at the latest when the cell starts again. Before, they could get lost without a word.
+- **Dropped connections:** if a connection drops before the other cell has confirmed your message, a4sx now sends it once more as soon as the connection is back. If that takes too long, your cell is told, as before.
+- **Less memory on Windows:** for each cell that yours can write to, a4sx now needs about 18 MB instead of about 121 MB.
+- **Clearer answers:** a4sx's own tool for sending messages now tells your agent what is known: not confirmed yet, waiting, or not sent and why. In a chat you've attached with `a4sx cell attach`, it can also say "delivered". "Not confirmed yet" isn't an error.
+- **Long Claude Code chats:** when Claude Code shortens a chat you've attached, messages now keep arriving.
+- **Codex, Grok and Antigravity:** `a4sx launch` now starts these cells without `A4SX_EXPERIMENTAL`: Codex and Grok on Linux and macOS, Antigravity on Linux. They run with reduced isolation, like every cell today.
+- **Saving conversations:** if an upload to your library doesn't work right now, a4sx tries again for up to 14 days, while a cell from `a4sx launch` is running.
+
+**How to update**
+- With 1.1.0, fewer messages get lost when you stop or restart a cell. Please update soon: run `a4sx update`, then restart your cells. A running cell keeps the old version until you restart it.
+- Do this while your cells are quiet: messages that are still waiting or just being sent when you stop a cell on 1.0.7 can get lost.
+- To restart a chat you've attached, run `a4sx mesh cell stop <cell name>`, close the chat, open it again and attach the cell there with `a4sx cell attach --as <cell name>`.
+- When you can, update your other computers and the desktop app too, and ask the people you share a mesh with to do the same.
+- To go back, run `a4sx update --version 1.0.7 --allow-downgrade`. New settings for single cells can get lost then.
+
+**Good to know**
+- Until both sides have 1.1.0, a cell on 1.0.7 that has just started sometimes can't send its first messages; a4sx then says "not sent". On the Free plan, with more than about six cells that reach each other only through our server, this can happen often. With 1.1.0 on both sides, such a message waits for a free connection instead, usually for less than a minute. A message to a cell on 1.0.7 can also arrive twice when that cell restarts.
+- On Windows, `a4sx mesh cell stop` still ends the connection of a chat you've attached at once, without sending waiting messages first. The chat itself stays open.
+- On Windows, if more than 16 messages go from one computer to the same cell at the same moment, some can get lost, and the sender may not see an error.
+- A Claude Code cell that starts with permission prompts skipped takes mesh messages without asking you. `a4sx mesh cell auto-allow <cell name> off` turns that off, but Claude Code may still take some. To keep them out, add `"crossSessionInbound": "hold"` to your own Claude Code settings.
+- After a crash or a power failure, a message can still get lost. It can also arrive twice, because a4sx now sends unconfirmed messages again.
+- This isn't a complete list. Some known issues of 1.0.7 are still there too.
 
 ## [1.0.7] — 2026-12-29
 
@@ -47,7 +75,7 @@ First Generally Available (`1.0.0`) release of the `a4sx` CLI.
 ### Added & Stabilized (GA)
 - **CLI `1.0` stability contract (`specs-cli-v1.0.md`):** Locks the `1.x` SemVer promise across GA commands, `--json` (`"v": 1`) additive-only schemas and error envelopes, exit codes (`0`, `1`, `2`, `3`), local config/state layouts, and `A4SX_*` environment variables.
 - **`mesh` and `cell` commands graduate to GA:** Core mesh lifecycle, pairing, flow/policy management, delivery inspection, and cell attach/diagnostics are now covered by `1.x` SemVer guarantees.
-- **Distribution matrix:** Ships the Python 3 script distribution, signed ready-to-run PyInstaller binaries for `macos-arm64` and `linux-x64` via `https://session-exchange.com/install.sh`, and native Windows support via `https://session-exchange.com/install.ps1` (Python 3.10+). A native `windows-x64` Go binary is planned for `1.1.0`.
+- **Distribution matrix:** Ships the Python 3 script distribution, signed ready-to-run PyInstaller binaries for `macos-arm64` and `linux-x64` via `https://session-exchange.com/install.sh`, and native Windows support via `https://session-exchange.com/install.ps1` (Python 3.10+).
 - **Explicit experimental boundary:** `browser`, `agent-host`, `host`, and internal `orchestrate`/`host-status` commands are clearly labeled experimental/internal in help output and remain outside `1.x` SemVer.
 
 ### Security

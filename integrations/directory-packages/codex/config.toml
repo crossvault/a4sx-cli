@@ -1,0 +1,6 @@
+# Merge into ~/.codex/config.toml (or %USERPROFILE%\.codex\config.toml on Windows)
+# Equivalent to running: a4sx plugin install codex
+
+[mcp_servers.a4sx-mesh]
+command = "a4sx"
+args = ["mcp-plugin", "mcp", "--harness", "codex"]

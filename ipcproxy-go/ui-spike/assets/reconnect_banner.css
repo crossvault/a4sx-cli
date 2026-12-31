@@ -1,0 +1,178 @@
+/* Styles for "Is my cell online again?" (minimal-disturbance standalone sheet). */
+.rc-banner-root {
+  display: block;
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 0;
+  padding: 6px 12px 0;
+  box-sizing: border-box;
+}
+
+.rc-banner-root[hidden] {
+  display: none;
+}
+
+.rc-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #283342);
+  background: var(--bg-card, #0f1f2c);
+  color: var(--fg, #e6edf3);
+  font-size: 13px;
+}
+
+.rc-banner.is-online {
+  border-color: rgba(46, 160, 67, 0.55);
+}
+
+.rc-banner.is-timeout {
+  border-color: rgba(219, 154, 4, 0.65);
+}
+
+.rc-banner-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rc-banner-msg {
+  font-weight: 600;
+}
+
+.rc-banner-reason {
+  opacity: 0.82;
+  font-size: 12px;
+}
+
+.rc-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.rc-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong, #3a4a60);
+  background: var(--bg-surface-tint-md, rgba(255, 255, 255, 0.06));
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rc-btn:hover:not(:disabled) {
+  background: var(--bg-hover, #132439);
+}
+
+.rc-btn:focus-visible {
+  outline: 2px solid var(--accent-border, #3b82f6);
+  outline-offset: 1px;
+}
+
+.rc-btn.is-primary {
+  border-color: rgba(59, 130, 246, 0.65);
+  background: rgba(59, 130, 246, 0.2);
+  font-weight: 600;
+}
+
+.rc-btn.is-ghost {
+  border-color: transparent;
+  background: transparent;
+  padding: 4px 6px;
+}
+
+.rc-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.rc-state-text.is-online {
+  color: #3fb950;
+}
+
+.rc-state-text.is-program_closed {
+  color: var(--fg-muted, #9aa8ba);
+}
+
+.rc-state-text.is-running_disconnected {
+  color: #d29922;
+}
+
+.rc-state-text.is-unknown {
+  color: var(--fg-muted, #8b98a8);
+}
+
+.rc-waiting-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(219, 154, 4, 0.18);
+  border: 1px solid rgba(219, 154, 4, 0.4);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.rc-copy-chip {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong, #3a4a60);
+  background: var(--bg-surface-tint, rgba(255, 255, 255, 0.04));
+  color: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.rc-copy-chip:hover {
+  background: var(--bg-hover, #132439);
+}
+
+.rc-detail-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #283342);
+  background: var(--bg-card, #0f1f2c);
+  font-size: 12px;
+}
+
+.rc-detail-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rc-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rc-detail-note,
+.rc-detail-hint {
+  opacity: 0.8;
+}
+
+.rc-status-line {
+  display: inline-block;
+  width: fit-content;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-code-inset, rgba(0, 0, 0, 0.28));
+  font-size: 11px;
+}

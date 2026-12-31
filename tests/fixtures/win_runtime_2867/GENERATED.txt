@@ -1,0 +1,13 @@
+a4sx-win-runtime-x64.zip here is generated, never hand-written.
+
+Generator: tools/build_win_runtime.py (build_runtime_zip) as it was when the file was made,
+run on a tiny fake upstream tree (tests/_win_runtime_2867.py: PY_FILES, OSSL_FILES), from the repo root:
+
+    python tests/_win_runtime_2867.py tools/build_win_runtime.py \
+        tests/fixtures/win_runtime_2867/a4sx-win-runtime-x64.zip
+
+SHA-256 of the result (deterministic; zlib 1.3):
+    9faa2a473b4e25ba91743feca632884e251b4814e3a70dfe9b72af32f950f4c5
+
+Checked by tests/test_cli_cell_deploy_windows.py (test_deploy_reads_the_manifest_2867s_packager_wrote, and
+test_deploy_reads_what_the_trees_packager_writes once #2867 is in the tree).

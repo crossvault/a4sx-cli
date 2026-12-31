@@ -1,0 +1,16 @@
+src/**
+out/test/**
+out/**/*.map
+scripts/**
+media/**
+!media/icon.png
+node_modules/**
+.vscode-test/**
+.vscode-test.mjs
+.gitignore
+tsconfig.json
+**/*.ts
+**/__pycache__/**
+CONTRIBUTING.md
+REUSE.toml
+LICENSES/**

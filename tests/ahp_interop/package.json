@@ -1,0 +1,9 @@
+{
+  "name": "a4sx-ahp-interop-test",
+  "private": true,
+  "description": "Dev-only: the AHP interop test (tests/test_cli_agent_host_interop.py) drives `a4sx agent-host` with the official client. Never shipped.",
+  "type": "module",
+  "dependencies": {
+    "@microsoft/agent-host-protocol": "1.1.0"
+  }
+}

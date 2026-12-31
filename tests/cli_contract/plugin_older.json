@@ -1,0 +1,12 @@
+[
+  {"case": "the Python program's record", "record": {"version": "0.59.189", "registered": true, "cli": "/opt/old/amdx.py", "python": "/usr/bin/python3"}, "warn": true},
+  {"case": "the Go program's record", "record": {"version": "0.59.189", "registered": true, "exe": "/opt/old/amdx.py"}, "warn": true},
+  {"case": "updated in place", "record": {"version": "0.59.189", "registered": true, "cli": "{here}"}, "warn": false},
+  {"case": "updated in place, the Go program's record", "record": {"version": "0.59.189", "registered": true, "exe": "{here}"}, "warn": false},
+  {"case": "the same version", "record": {"version": "1.0.3", "registered": true, "cli": "/opt/old/amdx.py"}, "warn": false},
+  {"case": "a newer version", "record": {"version": "1.0.4", "registered": true, "cli": "/opt/old/amdx.py"}, "warn": false},
+  {"case": "no release version", "record": {"version": "dev", "registered": true, "cli": "/opt/old/amdx.py"}, "warn": false},
+  {"case": "no version", "record": {"registered": true, "cli": "/opt/old/amdx.py"}, "warn": false},
+  {"case": "not registered with Claude Code", "record": {"version": "0.59.189", "cli": "/opt/old/amdx.py"}, "warn": false},
+  {"case": "no path", "record": {"version": "0.59.189", "registered": true}, "warn": false}
+]

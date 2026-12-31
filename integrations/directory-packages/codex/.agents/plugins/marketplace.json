@@ -1,0 +1,24 @@
+{
+  "name": "a4sx-mesh-marketplace",
+  "description": "Official a4sx agent mesh plugin catalog for OpenAI Codex.",
+  "interface": {
+    "displayName": "a4sx Mesh Plugins"
+  },
+  "plugins": [
+    {
+      "name": "a4sx-mesh",
+      "source": {
+        "source": "local",
+        "path": "./plugins/a4sx-mesh"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Developer Tools",
+      "interface": {
+        "displayName": "a4sx Mesh"
+      }
+    }
+  ]
+}

@@ -1,1 +1,10 @@
+# Every file is kept byte for byte as it is committed, on Windows too: cli/amdx.py names the sha256 of cli/ipc_proxy.py, the
+# release manifests name the sha256 of both, and the app carries its page and scripts inside the program.
 * -text
+
+# Left out of GitHub's language numbers, and folded in diffs
+ipcproxy-go/ui-spike/third_party/** linguist-vendored
+ipcproxy-go/**/*_gen.go linguist-generated
+sdk/src/a4sx/_cli_scrub.py linguist-generated
+sdk/tests/vectors/** linguist-generated
+tests/vectors/*.json linguist-generated

@@ -1,0 +1,557 @@
+{
+ "envelope": [
+  {
+   "attrs": {
+    "from": "uds:/r/cc-socks/1.sock",
+    "from-mode": "prompting",
+    "from-name": "alice"
+   },
+   "body": "hi",
+   "parsed": [
+    {
+     "from": "uds:/r/cc-socks/1.sock",
+     "from-mode": "prompting",
+     "from-name": "alice"
+    },
+    "hi"
+   ],
+   "text": "<cross-session-message from=\"uds:/r/cc-socks/1.sock\" from-name=\"alice\" from-mode=\"prompting\">\nhi\n</cross-session-message>"
+  },
+  {
+   "attrs": {
+    "from": "uds:/r/2.sock",
+    "from-mode": "bypass",
+    "from-name": "bob (unverified)"
+   },
+   "body": "two\nlines \u00ab\u00fc\u00bb \ud83d\ude00",
+   "parsed": [
+    {
+     "from": "uds:/r/2.sock",
+     "from-mode": "bypass",
+     "from-name": "bob (unverified)"
+    },
+    "two\nlines \u00ab\u00fc\u00bb \ud83d\ude00"
+   ],
+   "text": "<cross-session-message from=\"uds:/r/2.sock\" from-name=\"bob (unverified)\" from-mode=\"bypass\">\ntwo\nlines \u00ab\u00fc\u00bb \ud83d\ude00\n</cross-session-message>"
+  },
+  {
+   "attrs": {
+    "from": "uds:/r/3.sock",
+    "from-name": "c"
+   },
+   "body": "",
+   "parsed": [
+    {
+     "from": "uds:/r/3.sock",
+     "from-name": "c"
+    },
+    ""
+   ],
+   "text": "<cross-session-message from=\"uds:/r/3.sock\" from-name=\"c\">\n\n</cross-session-message>"
+  }
+ ],
+ "island": [
+  {
+   "args": [
+    "i",
+    "n1",
+    "n2",
+    "s1",
+    "s2",
+    "m1",
+    "m2",
+    "i1",
+    "i2"
+   ],
+   "bytes": "YTRzeC1tZXNoLWlzbGFuZC8xCmkKbjEKbjIKczEKczIKbTEKbTIKaTEKaTI="
+  },
+  {
+   "args": [
+    "r",
+    "n1",
+    "n2",
+    "s1",
+    "s2",
+    "m1",
+    "m2",
+    "i1",
+    "i2"
+   ],
+   "bytes": "YTRzeC1tZXNoLWlzbGFuZC8xCnIKbjEKbjIKczEKczIKbTEKbTIKaTEKaTI="
+  }
+ ],
+ "local_aid": [
+  {
+   "aid": "IJdbj2a4idgvKG5YYArcATdVzU0k7Yb6gDBw49fH-qoU",
+   "canon": "eyJiIjpbXSwiYnQiOjAsImsiOlsiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJudCI6W10sInYiOiJhNHN4LWljcC0wIn0=",
+   "inception": {
+    "b": [],
+    "bt": 0,
+    "k": [
+     "0000000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "nt": [],
+    "v": "a4sx-icp-0"
+   }
+  },
+  {
+   "aid": "I_QodG9pl-lE4coUEG_2mRoQ4XmJ44TdKKq3qY3avYJg",
+   "canon": "eyJiIjpbXSwiYnQiOjAsImsiOlsiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZiJdLCJudCI6W10sInYiOiJhNHN4LWljcC0wIn0=",
+   "inception": {
+    "b": [],
+    "bt": 0,
+    "k": [
+     "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "nt": [],
+    "v": "a4sx-icp-0"
+   }
+  }
+ ],
+ "marker": [
+  {
+   "msg_id": "01JD0000000000000000000000.0123456789abcdef",
+   "tag": "fbe2b0ba"
+  },
+  {
+   "msg_id": "x",
+   "tag": "2d711642"
+  },
+  {
+   "msg_id": "\u00fc",
+   "tag": "607474ca"
+  }
+ ],
+ "mesh_aid": [
+  {
+   "aid": "Ia7qra3GFGzb82FgzvCx6MZwO63rAkJaws_r0hOhIJH0",
+   "spki": "MCowBQYDK2VwAyEAypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs=",
+   "spki_s256": "wgIG4n1h2E7OWSUe0rKFwu1DKmn8uRb6qfGCcU2oYeU"
+  },
+  {
+   "aid": "IldcOFPJkwpEUVbYdVVHLaI72AxnWjXt3q7nuWBXgt9s",
+   "spki": "MCowBQYDK2VwAyEAPiPoFgA5WUoziU9lZOGxNIu9egCI1CxKy3PurtWcAJ0=",
+   "spki_s256": "7GvNI8nwbNpyHLs5mTWbfTOnSBhz_Jwa39nj0KwKZbg"
+  },
+  {
+   "aid": "IaoGmg-L4jJdUhIWphtk2F0WP6Is2IGP19f0qU9NfYQM",
+   "spki": "MCowBQYDK2VwAyEALn0sA6lQeuJl7PW1NWiFpTOTogKdJBOUmXJloaJa78Y=",
+   "spki_s256": "FNQ_opZ1x6sMsQyyMZ4B429RLVEzVWsjb2OY64wAOWw"
+  }
+ ],
+ "notes": [
+  "bytes are base64 (standard, padded); text fields are the exact str the function returned",
+  "registration: the bytes the registration `proof` signs (body without `proof`, sorted keys, compact, ensure_ascii) \u2014 mesh_registration_body_bytes",
+  "vmsg: the via message signature input; its last line is sha256 of the msg as json.dumps(sort_keys, compact, ensure_ascii default) \u2014 mesh_vmsg_input"
+ ],
+ "pop": [
+  {
+   "body": "eyJhIjoxfQ==",
+   "bytes": "YTRzeC1tZXNoLXBvcC8xClBPU1QKL21lc2hlcy9tc2hfeC9jcmVkZW50aWFsCjE3OTUwMDAwMDAKbm5ubm5ubm5ubm5ubm5ubm5ubm5ubgowMTVhYmQ3ZjVjYzU3YTJkZDk0Yjc1OTBmMDRhZDgwODQyNzM5MDVlZTMzZWM1Y2ViZWFlNjIyNzZhOTdmODYy",
+   "method": "post",
+   "nonce": "nnnnnnnnnnnnnnnnnnnnnn",
+   "path": "/meshes/msh_x/credential",
+   "ts": 1795000000
+  },
+  {
+   "body": "",
+   "bytes": "YTRzeC1tZXNoLXBvcC8xCkdFVAovbWVzaGVzL21zaF94L3Jldm9jYXRpb25zP3dhaXQ9MjUmc2luY2U9MwoxNzk1MDAwMDAxCk5OTk5OTk5OTk5OTk5OTk5OTk5OTk4KZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NQ==",
+   "method": "GET",
+   "nonce": "NNNNNNNNNNNNNNNNNNNNNN",
+   "path": "/meshes/msh_x/revocations?wait=25&since=3",
+   "ts": 1795000001
+  },
+  {
+   "body": "",
+   "bytes": "YTRzeC1tZXNoLXBvcC8xCkVDSE8KL2VjaG8KMQowMDAwMDAwMDAwMDAwMDAwMDAwMDAwCmUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTU=",
+   "method": "ECHO",
+   "nonce": "0000000000000000000000",
+   "path": "/echo",
+   "ts": 1
+  }
+ ],
+ "registration": [
+  {
+   "body": {
+    "aid": "IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "extra": {},
+    "isolation": "reduced",
+    "name": "cell-1",
+    "pop_spki": "MCowBQYDK2VwAyEA",
+    "proof": "v1.new.1.x.y"
+   },
+   "bytes": "eyJhaWQiOiJJQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImV4dHJhIjp7fSwiaXNvbGF0aW9uIjoicmVkdWNlZCIsIm5hbWUiOiJjZWxsLTEiLCJwb3Bfc3BraSI6Ik1Db3dCUVlESzJWd0F5RUEifQ=="
+  },
+  {
+   "body": {
+    "aid": "IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "extra": {
+     "A": 3,
+     "_": 4,
+     "a": 2,
+     "a b": {},
+     "aa": [],
+     "b": 1
+    },
+    "isolation": "reduced",
+    "name": "cell-1",
+    "pop_spki": "MCowBQYDK2VwAyEA",
+    "proof": "v1.new.1.x.y"
+   },
+   "bytes": "eyJhaWQiOiJJQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImV4dHJhIjp7IkEiOjMsIl8iOjQsImEiOjIsImEgYiI6e30sImFhIjpbXSwiYiI6MX0sImlzb2xhdGlvbiI6InJlZHVjZWQiLCJuYW1lIjoiY2VsbC0xIiwicG9wX3Nwa2kiOiJNQ293QlFZREsyVndBeUVBIn0="
+  },
+  {
+   "body": {
+    "aid": "IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "extra": {
+     "text": "plain ascii"
+    },
+    "isolation": "reduced",
+    "name": "cell-1",
+    "pop_spki": "MCowBQYDK2VwAyEA",
+    "proof": "v1.new.1.x.y"
+   },
+   "bytes": "eyJhaWQiOiJJQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImV4dHJhIjp7InRleHQiOiJwbGFpbiBhc2NpaSJ9LCJpc29sYXRpb24iOiJyZWR1Y2VkIiwibmFtZSI6ImNlbGwtMSIsInBvcF9zcGtpIjoiTUNvd0JRWURLMlZ3QXlFQSJ9"
+  },
+  {
+   "body": {
+    "aid": "IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "extra": {
+     "text": "Gr\u00fc\u00dfe, \u00abmesh\u00bb \u2014 ok"
+    },
+    "isolation": "reduced",
+    "name": "cell-1",
+    "pop_spki": "MCowBQYDK2VwAyEA",
+    "proof": "v1.new.1.x.y"
+   },
+   "bytes": "eyJhaWQiOiJJQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImV4dHJhIjp7InRleHQiOiJHclx1MDBmY1x1MDBkZmUsIFx1MDBhYm1lc2hcdTAwYmIgXHUyMDE0IG9rIn0sImlzb2xhdGlvbiI6InJlZHVjZWQiLCJuYW1lIjoiY2VsbC0xIiwicG9wX3Nwa2kiOiJNQ293QlFZREsyVndBeUVBIn0="
+  },
+  {
+   "body": {
+    "aid": "IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "extra": {
+     "text": "astral \ud83d\ude00 and \ud834\udd1e"
+    },
+    "isolation": "reduced",
+    "name": "cell-1",
+    "pop_spki": "MCowBQYDK2VwAyEA",
+    "proof": "v1.new.1.x.y"
+   },
+   "bytes": "eyJhaWQiOiJJQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImV4dHJhIjp7InRleHQiOiJhc3RyYWwgXHVkODNkXHVkZTAwIGFuZCBcdWQ4MzRcdWRkMWUifSwiaXNvbGF0aW9uIjoicmVkdWNlZCIsIm5hbWUiOiJjZWxsLTEiLCJwb3Bfc3BraSI6Ik1Db3dCUVlESzJWd0F5RUEifQ=="
+  },
+  {
+   "body": {
+    "aid": "IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "extra": {
+     "text": "<script>&amp; a/b \\ \"quoted\""
+    },
+    "isolation": "reduced",
+    "name": "cell-1",
+    "pop_spki": "MCowBQYDK2VwAyEA",
+    "proof": "v1.new.1.x.y"
+   },
+   "bytes": "eyJhaWQiOiJJQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImV4dHJhIjp7InRleHQiOiI8c2NyaXB0PiZhbXA7IGEvYiBcXCBcInF1b3RlZFwiIn0sImlzb2xhdGlvbiI6InJlZHVjZWQiLCJuYW1lIjoiY2VsbC0xIiwicG9wX3Nwa2kiOiJNQ293QlFZREsyVndBeUVBIn0="
+  },
+  {
+   "body": {
+    "aid": "IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "extra": {
+     "text": "ctl \u0000\u0001\t\n\r\u001f\u007f\u0085\u2028\u2029 end"
+    },
+    "isolation": "reduced",
+    "name": "cell-1",
+    "pop_spki": "MCowBQYDK2VwAyEA",
+    "proof": "v1.new.1.x.y"
+   },
+   "bytes": "eyJhaWQiOiJJQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImV4dHJhIjp7InRleHQiOiJjdGwgXHUwMDAwXHUwMDAxXHRcblxyXHUwMDFmXHUwMDdmXHUwMDg1XHUyMDI4XHUyMDI5IGVuZCJ9LCJpc29sYXRpb24iOiJyZWR1Y2VkIiwibmFtZSI6ImNlbGwtMSIsInBvcF9zcGtpIjoiTUNvd0JRWURLMlZ3QXlFQSJ9"
+  },
+  {
+   "body": {
+    "aid": "IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "extra": {
+     "f": false,
+     "n": [
+      0,
+      -1,
+      1,
+      2147483648,
+      9007199254740992,
+      -9007199254740992
+     ],
+     "t": true,
+     "z": null
+    },
+    "isolation": "reduced",
+    "name": "cell-1",
+    "pop_spki": "MCowBQYDK2VwAyEA",
+    "proof": "v1.new.1.x.y"
+   },
+   "bytes": "eyJhaWQiOiJJQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImV4dHJhIjp7ImYiOmZhbHNlLCJuIjpbMCwtMSwxLDIxNDc0ODM2NDgsOTAwNzE5OTI1NDc0MDk5MiwtOTAwNzE5OTI1NDc0MDk5Ml0sInQiOnRydWUsInoiOm51bGx9LCJpc29sYXRpb24iOiJyZWR1Y2VkIiwibmFtZSI6ImNlbGwtMSIsInBvcF9zcGtpIjoiTUNvd0JRWURLMlZ3QXlFQSJ9"
+  },
+  {
+   "body": {
+    "aid": "IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "extra": {
+     "floats": [
+      0.5,
+      1.0,
+      1e-07,
+      123456789.125,
+      1e+21
+     ]
+    },
+    "isolation": "reduced",
+    "name": "cell-1",
+    "pop_spki": "MCowBQYDK2VwAyEA",
+    "proof": "v1.new.1.x.y"
+   },
+   "bytes": "eyJhaWQiOiJJQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImV4dHJhIjp7ImZsb2F0cyI6WzAuNSwxLjAsMWUtMDcsMTIzNDU2Nzg5LjEyNSwxZSsyMV19LCJpc29sYXRpb24iOiJyZWR1Y2VkIiwibmFtZSI6ImNlbGwtMSIsInBvcF9zcGtpIjoiTUNvd0JRWURLMlZ3QXlFQSJ9"
+  },
+  {
+   "body": {
+    "aid": "IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "extra": {
+     "nested": {
+      "a": {
+       "b": [],
+       "c": {}
+      },
+      "z": [
+       {
+        "a": 1,
+        "b": 2
+       },
+       [
+        3,
+        [
+         4,
+         {
+          "y": "\u00fc"
+         }
+        ]
+       ]
+      ]
+     }
+    },
+    "isolation": "reduced",
+    "name": "cell-1",
+    "pop_spki": "MCowBQYDK2VwAyEA",
+    "proof": "v1.new.1.x.y"
+   },
+   "bytes": "eyJhaWQiOiJJQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQSIsImV4dHJhIjp7Im5lc3RlZCI6eyJhIjp7ImIiOltdLCJjIjp7fX0sInoiOlt7ImEiOjEsImIiOjJ9LFszLFs0LHsieSI6Ilx1MDBmYyJ9XV1dfX0sImlzb2xhdGlvbiI6InJlZHVjZWQiLCJuYW1lIjoiY2VsbC0xIiwicG9wX3Nwa2kiOiJNQ293QlFZREsyVndBeUVBIn0="
+  }
+ ],
+ "source": "cli/ipc_proxy.py",
+ "tls_client": [
+  {
+   "args": [
+    "sssssssssssssssssssssssssssssssssssssssssss",
+    "ccccccccccccccccccccccccccccccccccccccccccc",
+    "nnnnnnnnnnnnnnnnnnnnnn",
+    1795000000,
+    "msh_11111111111111111111111111111111",
+    "ins_22222222222222222222222222222222",
+    "msh_11111111111111111111111111111111",
+    "ins_33333333333333333333333333333333"
+   ],
+   "bytes": "YTRzeC1tZXNoLXRscy1jbGllbnQvMgpzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3NzCmNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2MKbm5ubm5ubm5ubm5ubm5ubm5ubm5ubgoxNzk1MDAwMDAwCm1zaF8xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQppbnNfMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIKbXNoXzExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExCmluc18zMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMw=="
+  }
+ ],
+ "v": 1,
+ "via_transcript": [
+  {
+   "args": [
+    "vs",
+    "msh_a",
+    "ins_a",
+    "msh_b",
+    "ins_b",
+    "ins_r",
+    "n3",
+    "n1"
+   ],
+   "text": "vs\nmsh_a\nins_a\nmsh_b\nins_b\nins_r\nn3\nn1"
+  }
+ ],
+ "vmsg": [
+  {
+   "bytes": "YTRzeC1tZXNoLXZtc2cvMQp2c19hYWFhYWFhYWFhYWFhYWFhYWFhYWFhCm1zaF8xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQppbnNfMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIKbXNoXzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzCmluc180NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NAo3CjE3OTUwMDAwMDAwMDAKNDQxMzZmYTM1NWIzNjc4YTExNDZhZDE2ZjdlODY0OWU5NGZiNGZjMjFmZTc3ZTgzMTBjMDYwZjYxY2FhZmY4YQ==",
+   "ctr": 7,
+   "from_ins": "ins_22222222222222222222222222222222",
+   "from_mesh": "msh_11111111111111111111111111111111",
+   "msg": {},
+   "msg_canon": "e30=",
+   "to_ins": "ins_44444444444444444444444444444444",
+   "to_mesh": "msh_33333333333333333333333333333333",
+   "ts": 1795000000000,
+   "vs": "vs_aaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "bytes": "YTRzeC1tZXNoLXZtc2cvMQp2c19hYWFhYWFhYWFhYWFhYWFhYWFhYWFhCm1zaF8xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQppbnNfMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIKbXNoXzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzCmluc180NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NAo4CjE3OTUwMDAwMDAwMDEKZDVlM2Y2NDY5ZjMyOWIzNjJhM2M0ZDNhNWNiNzMwMjljM2ZjYTViOTZiM2MwM2Q0NTRiMzBiZTMwZjBlMGIxOA==",
+   "ctr": 8,
+   "from_ins": "ins_22222222222222222222222222222222",
+   "from_mesh": "msh_11111111111111111111111111111111",
+   "msg": {
+    "A": 3,
+    "_": 4,
+    "a": 2,
+    "a b": {},
+    "aa": [],
+    "b": 1
+   },
+   "msg_canon": "eyJBIjozLCJfIjo0LCJhIjoyLCJhIGIiOnt9LCJhYSI6W10sImIiOjF9",
+   "to_ins": "ins_44444444444444444444444444444444",
+   "to_mesh": "msh_33333333333333333333333333333333",
+   "ts": 1795000000001,
+   "vs": "vs_aaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "bytes": "YTRzeC1tZXNoLXZtc2cvMQp2c19hYWFhYWFhYWFhYWFhYWFhYWFhYWFhCm1zaF8xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQppbnNfMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIKbXNoXzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzCmluc180NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NAo5CjE3OTUwMDAwMDAwMDIKNTA1Yzg3NTJlZTlmYWE1ZmRhYjIwZDA1YmU1YmM1YmU5NmFmYWFmOTc0ZTAxNTk5NWZlNDFlNGEwODc0YmM1OQ==",
+   "ctr": 9,
+   "from_ins": "ins_22222222222222222222222222222222",
+   "from_mesh": "msh_11111111111111111111111111111111",
+   "msg": {
+    "text": "plain ascii"
+   },
+   "msg_canon": "eyJ0ZXh0IjoicGxhaW4gYXNjaWkifQ==",
+   "to_ins": "ins_44444444444444444444444444444444",
+   "to_mesh": "msh_33333333333333333333333333333333",
+   "ts": 1795000000002,
+   "vs": "vs_aaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "bytes": "YTRzeC1tZXNoLXZtc2cvMQp2c19hYWFhYWFhYWFhYWFhYWFhYWFhYWFhCm1zaF8xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQppbnNfMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIKbXNoXzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzCmluc180NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NAoxMAoxNzk1MDAwMDAwMDAzCmJmYTJkMTIwNmJiMGE0NDg0N2QwZTc0Zjc5ZDZjNTcyYTY3YzM4NTM2ZDk5YjcxYjQxNDQ1MGZlM2RhYjBmYzg=",
+   "ctr": 10,
+   "from_ins": "ins_22222222222222222222222222222222",
+   "from_mesh": "msh_11111111111111111111111111111111",
+   "msg": {
+    "text": "Gr\u00fc\u00dfe, \u00abmesh\u00bb \u2014 ok"
+   },
+   "msg_canon": "eyJ0ZXh0IjoiR3JcdTAwZmNcdTAwZGZlLCBcdTAwYWJtZXNoXHUwMGJiIFx1MjAxNCBvayJ9",
+   "to_ins": "ins_44444444444444444444444444444444",
+   "to_mesh": "msh_33333333333333333333333333333333",
+   "ts": 1795000000003,
+   "vs": "vs_aaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "bytes": "YTRzeC1tZXNoLXZtc2cvMQp2c19hYWFhYWFhYWFhYWFhYWFhYWFhYWFhCm1zaF8xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQppbnNfMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIKbXNoXzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzCmluc180NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NAoxMQoxNzk1MDAwMDAwMDA0CjY1ZDZkZDViZjhmOWJkMzY0OTQzOGUyYzNmOGVjODhjNWY5Mzc2OWVmNzZlYWFiOTI1OWNiOTZjN2EyNGM0NWI=",
+   "ctr": 11,
+   "from_ins": "ins_22222222222222222222222222222222",
+   "from_mesh": "msh_11111111111111111111111111111111",
+   "msg": {
+    "text": "astral \ud83d\ude00 and \ud834\udd1e"
+   },
+   "msg_canon": "eyJ0ZXh0IjoiYXN0cmFsIFx1ZDgzZFx1ZGUwMCBhbmQgXHVkODM0XHVkZDFlIn0=",
+   "to_ins": "ins_44444444444444444444444444444444",
+   "to_mesh": "msh_33333333333333333333333333333333",
+   "ts": 1795000000004,
+   "vs": "vs_aaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "bytes": "YTRzeC1tZXNoLXZtc2cvMQp2c19hYWFhYWFhYWFhYWFhYWFhYWFhYWFhCm1zaF8xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQppbnNfMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIKbXNoXzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzCmluc180NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NAoxMgoxNzk1MDAwMDAwMDA1Cjc0M2I2NDdjNWMwMGNiNWRlMWJiZTQzYzBlOGNiYTNjZDJkN2RiMDMxNzMzYTcxYWRlMTU0ZjVkMWY1MjBlMWQ=",
+   "ctr": 12,
+   "from_ins": "ins_22222222222222222222222222222222",
+   "from_mesh": "msh_11111111111111111111111111111111",
+   "msg": {
+    "text": "<script>&amp; a/b \\ \"quoted\""
+   },
+   "msg_canon": "eyJ0ZXh0IjoiPHNjcmlwdD4mYW1wOyBhL2IgXFwgXCJxdW90ZWRcIiJ9",
+   "to_ins": "ins_44444444444444444444444444444444",
+   "to_mesh": "msh_33333333333333333333333333333333",
+   "ts": 1795000000005,
+   "vs": "vs_aaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "bytes": "YTRzeC1tZXNoLXZtc2cvMQp2c19hYWFhYWFhYWFhYWFhYWFhYWFhYWFhCm1zaF8xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQppbnNfMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIKbXNoXzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzCmluc180NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NAoxMwoxNzk1MDAwMDAwMDA2CmNmYjk0Y2Q5NDY1ODlkMzUwYmJlZjg0ZGU3MGY2NGUzYzI5OTI4NWZhZDAzNWM4ZDUyZDU2NWI3Y2I2YzA1NGI=",
+   "ctr": 13,
+   "from_ins": "ins_22222222222222222222222222222222",
+   "from_mesh": "msh_11111111111111111111111111111111",
+   "msg": {
+    "text": "ctl \u0000\u0001\t\n\r\u001f\u007f\u0085\u2028\u2029 end"
+   },
+   "msg_canon": "eyJ0ZXh0IjoiY3RsIFx1MDAwMFx1MDAwMVx0XG5cclx1MDAxZlx1MDA3Zlx1MDA4NVx1MjAyOFx1MjAyOSBlbmQifQ==",
+   "to_ins": "ins_44444444444444444444444444444444",
+   "to_mesh": "msh_33333333333333333333333333333333",
+   "ts": 1795000000006,
+   "vs": "vs_aaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "bytes": "YTRzeC1tZXNoLXZtc2cvMQp2c19hYWFhYWFhYWFhYWFhYWFhYWFhYWFhCm1zaF8xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQppbnNfMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIKbXNoXzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzCmluc180NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NAoxNAoxNzk1MDAwMDAwMDA3CmExOWEyZjgxN2FhNDU0MzMzODk4Nzc4NGQ4ZjU3MmJkNjYyODIyOTEyYmJmOTI2MzIyMTE1YjVmNzZkNjcyMjI=",
+   "ctr": 14,
+   "from_ins": "ins_22222222222222222222222222222222",
+   "from_mesh": "msh_11111111111111111111111111111111",
+   "msg": {
+    "f": false,
+    "n": [
+     0,
+     -1,
+     1,
+     2147483648,
+     9007199254740992,
+     -9007199254740992
+    ],
+    "t": true,
+    "z": null
+   },
+   "msg_canon": "eyJmIjpmYWxzZSwibiI6WzAsLTEsMSwyMTQ3NDgzNjQ4LDkwMDcxOTkyNTQ3NDA5OTIsLTkwMDcxOTkyNTQ3NDA5OTJdLCJ0Ijp0cnVlLCJ6IjpudWxsfQ==",
+   "to_ins": "ins_44444444444444444444444444444444",
+   "to_mesh": "msh_33333333333333333333333333333333",
+   "ts": 1795000000007,
+   "vs": "vs_aaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "bytes": "YTRzeC1tZXNoLXZtc2cvMQp2c19hYWFhYWFhYWFhYWFhYWFhYWFhYWFhCm1zaF8xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQppbnNfMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIKbXNoXzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzCmluc180NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NAoxNQoxNzk1MDAwMDAwMDA4CjkzNzZlODhkMDMyODA2MDc4YWQ1ODA2NzAzYmEwZTJiMTlhMjIwZjUyNmFhMzA2MDczNjIzMGVmM2EzMTBlZDk=",
+   "ctr": 15,
+   "from_ins": "ins_22222222222222222222222222222222",
+   "from_mesh": "msh_11111111111111111111111111111111",
+   "msg": {
+    "floats": [
+     0.5,
+     1.0,
+     1e-07,
+     123456789.125,
+     1e+21
+    ]
+   },
+   "msg_canon": "eyJmbG9hdHMiOlswLjUsMS4wLDFlLTA3LDEyMzQ1Njc4OS4xMjUsMWUrMjFdfQ==",
+   "to_ins": "ins_44444444444444444444444444444444",
+   "to_mesh": "msh_33333333333333333333333333333333",
+   "ts": 1795000000008,
+   "vs": "vs_aaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "bytes": "YTRzeC1tZXNoLXZtc2cvMQp2c19hYWFhYWFhYWFhYWFhYWFhYWFhYWFhCm1zaF8xMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMQppbnNfMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIKbXNoXzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzCmluc180NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NAoxNgoxNzk1MDAwMDAwMDA5CmI3ZmM0YTg2YThmMWZjYzdlMDcwMTg5ODc0OTYxMTk2MzMyNWYzODgwODM5OWVkMWE0ZjkwODNhODMxNjg5ZjM=",
+   "ctr": 16,
+   "from_ins": "ins_22222222222222222222222222222222",
+   "from_mesh": "msh_11111111111111111111111111111111",
+   "msg": {
+    "nested": {
+     "a": {
+      "b": [],
+      "c": {}
+     },
+     "z": [
+      {
+       "a": 1,
+       "b": 2
+      },
+      [
+       3,
+       [
+        4,
+        {
+         "y": "\u00fc"
+        }
+       ]
+      ]
+     ]
+    }
+   },
+   "msg_canon": "eyJuZXN0ZWQiOnsiYSI6eyJiIjpbXSwiYyI6e319LCJ6IjpbeyJhIjoxLCJiIjoyfSxbMyxbNCx7InkiOiJcdTAwZmMifV1dXX19",
+   "to_ins": "ins_44444444444444444444444444444444",
+   "to_mesh": "msh_33333333333333333333333333333333",
+   "ts": 1795000000009,
+   "vs": "vs_aaaaaaaaaaaaaaaaaaaaaa"
+  }
+ ]
+}

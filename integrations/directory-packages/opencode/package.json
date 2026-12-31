@@ -1,0 +1,28 @@
+{
+  "name": "opencode-a4sx-mesh",
+  "version": "0.1.0",
+  "description": "OpenCode plugin and MCP configuration for connecting OpenCode as a cell on an a4sx agent mesh.",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "opencode.json",
+    "skills/",
+    "README.md",
+    "assets/"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "mcp",
+    "a4sx",
+    "agent-mesh"
+  ],
+  "author": "Session Exchange <https://session-exchange.com>",
+  "homepage": "https://session-exchange.com",
+  "license": "Apache-2.0"
+}

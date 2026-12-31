@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "rule": 1,
+  "harness": "claude-code",
+  "entries": {
+    "user": [
+      "type",
+      "uuid",
+      "parentUuid",
+      "isSidechain=false",
+      "sessionId=",
+      "cwd=",
+      "timestamp",
+      "version",
+      "userType",
+      "message",
+      "isCompactSummary",
+      "sourceToolAssistantUUID"
+    ],
+    "assistant": [
+      "type",
+      "uuid",
+      "parentUuid",
+      "isSidechain=false",
+      "sessionId=",
+      "cwd=",
+      "timestamp",
+      "version",
+      "userType",
+      "message"
+    ],
+    "system/compact_boundary": [
+      "type",
+      "subtype",
+      "uuid",
+      "parentUuid",
+      "logicalParentUuid",
+      "isSidechain=false",
+      "sessionId=",
+      "cwd=",
+      "timestamp",
+      "version",
+      "userType",
+      "level=info",
+      "content=Conversation compacted",
+      "compactMetadata"
+    ]
+  },
+  "message": {
+    "user": [
+      "role",
+      "content"
+    ],
+    "assistant": [
+      "role",
+      "content",
+      "id",
+      "type",
+      "stop_reason",
+      "usage"
+    ]
+  },
+  "compactMetadata": [
+    "trigger",
+    "preTokens",
+    "postTokens",
+    "preservedSegment",
+    "preservedMessages"
+  ],
+  "preserved": {
+    "ends": [
+      "headUuid",
+      "anchorUuid",
+      "tailUuid"
+    ],
+    "lists": [
+      "uuids",
+      "allUuids"
+    ]
+  },
+  "userType": [
+    "external"
+  ],
+  "notAnAnswer": {
+    "isApiErrorMessage": true,
+    "message.model": "<synthetic>"
+  }
+}

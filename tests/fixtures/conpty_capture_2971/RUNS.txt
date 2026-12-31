@@ -1,0 +1,7 @@
+#2971 ConPTY capture runs (Windows 11, build 26300, Claude Code 2.1.340, CLI 0.59.133)
+A = conpty-capture-20261211T181741Z-80x30-13356.jsonl   Windows Terminal, 80 columns
+B = conpty-capture-20261211T181906Z-120x30-284.jsonl    Windows Terminal, 120 columns
+C = conpty-capture-20261211T182150Z-80x30-12120.jsonl   classic console (conhost), 80 columns  [replaces ssh -t: the VM's SSH session is elevated, and deploy refuses elevation]
+D = conpty-capture-20261211T182304Z-120x30-5972.jsonl   classic console (conhost), 120 columns [same]
+All four: full address + paste prompt on screen; one Ctrl-C did NOT end the sign-in on Windows, two quick Ctrl-C did; then text C, exit 1, no cell folder, no claude.exe left.
+Scanned: 0 URL fragments, 0 words from the screen, only structure tokens.

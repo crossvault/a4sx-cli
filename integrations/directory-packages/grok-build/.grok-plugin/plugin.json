@@ -1,0 +1,22 @@
+{
+  "name": "a4sx-mesh",
+  "displayName": "a4sx Mesh",
+  "version": "0.1.0",
+  "description": "Connect xAI Grok Build as a cell on an a4sx agent mesh to discover peers, send messages, and read inbound replies over local MCP.",
+  "author": {
+    "name": "Session Exchange",
+    "url": "https://session-exchange.com"
+  },
+  "homepage": "https://session-exchange.com",
+  "license": "Apache-2.0",
+  "logo": "./assets/logo.svg",
+  "keywords": [
+    "mcp",
+    "agent-mesh",
+    "collaboration",
+    "multi-agent",
+    "messaging"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

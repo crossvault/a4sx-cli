@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "texts": {
+    "approved:signInOld": "Your choice is saved, but a4sx can't open your chats after you sign in yet. Install the newest a4sx, then save your choice again.",
+    "approved:signInOther": "Your choice is saved, but another copy of a4sx starts when you sign in, and it can't open your chats. To use this one, turn \"After a restart\" off and on again."
+  }
+}

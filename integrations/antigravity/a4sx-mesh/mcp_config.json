@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "a4sx-mesh": {
+      "command": "a4sx",
+      "args": [
+        "agy-plugin",
+        "mcp"
+      ],
+      "env": {}
+    }
+  }
+}

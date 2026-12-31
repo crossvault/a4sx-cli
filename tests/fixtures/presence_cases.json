@@ -1,0 +1,17 @@
+{
+ "about": "What a cell's record says of its session: [step, presence after it]. Read by tests/test_ipc_proxy_presence_shown.py and internal/proxy/presence_shown_test.go. launched: the session is found by its record's name; attached: by its binding and its watch.",
+ "launched": {
+  "a start, then the chat comes": [["look", "away"], ["chat", "online"]],
+  "an open chat that only waits": [["chat", "online"], ["wait 3600", "online"], ["wait 3600", "online"]],
+  "two open chats use the name": [["two chats", "away"], ["wait 60", "away"], ["one closed", "online"]],
+  "one look finds nothing": [["chat", "online"], ["no chat", "online"], ["wait 14", "online"], ["chat", "online"], ["no chat", "online"], ["wait 14", "online"]],
+  "closed and opened again": [["chat", "online"], ["no chat", "online"], ["wait 16", "away"], ["wait 60", "away"], ["chat", "online"]]
+ },
+ "attached": {
+  "a4sx restarted, the chat doesn't listen, then it does": [["bound", "away"], ["wait 60", "away"], ["listens", "online"]],
+  "an open chat that only waits": [["bound", "away"], ["listens", "online"], ["wait 3600", "online"]],
+  "stops listening, runs on": [["bound", "away"], ["listens", "online"], ["stops listening", "online"], ["wait 60", "online"]],
+  "now another cell's": [["bound", "away"], ["listens", "online"], ["stops listening", "online"], ["other cell", "away"]],
+  "closed and opened again": [["bound", "away"], ["listens", "online"], ["stops listening", "online"], ["ended", "away"], ["bound", "away"], ["listens", "online"]]
+ }
+}

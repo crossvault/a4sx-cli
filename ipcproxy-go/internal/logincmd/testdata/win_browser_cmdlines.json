@@ -1,0 +1,386 @@
+{
+ "source": "(cli/amdx.py, _win_browser_cmdline); rows with \"rule\": the twins' shared rule set 1-4 (agreed; rule 4: the switch anywhere but exactly lowercase right before a final %1 = refused); \"refused\" = no command line; extended (rule 2: glued quotes; rule 4: the switch any other way; rule 3 / B1c: stripped of ASCII space and tab only, otherwise ASCII-printable; page: no control character; env: %VAR% never expanded): cli/amdx.py is the reference; then D1 (page: C1 controls too) and N9 (%2, %*, %L, %VAR% in an argument)",
+ "rows": [
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument %1",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument %1",
+   "page": "C:\\Users\\smith,j\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument C:\\Users\\smith,j\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html"
+  },
+  {
+   "template": "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --single-argument %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --single-argument C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html"
+  },
+  {
+   "template": "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --single-argument %1",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --single-argument C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html"
+  },
+  {
+   "template": "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --single-argument %1",
+   "page": "C:\\Users\\smith,j\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --single-argument C:\\Users\\smith,j\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html\""
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html\""
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"",
+   "page": "C:\\Users\\smith,j\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"C:\\Users\\smith,j\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html\""
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" --new-tab %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Other\\other.exe\" --new-tab C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" --new-tab %1",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Other\\other.exe\" --new-tab \"C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html\""
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" --new-tab %1",
+   "page": "C:\\Users\\smith,j\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Other\\other.exe\" --new-tab C:\\Users\\smith,j\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html"
+  },
+  {
+   "template": "C:\\Apps\\b.exe %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "C:\\Apps\\b.exe C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html"
+  },
+  {
+   "template": "C:\\Apps\\b.exe %1",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "C:\\Apps\\b.exe \"C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html\""
+  },
+  {
+   "template": "C:\\Apps\\b.exe %1",
+   "page": "C:\\Users\\smith,j\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "C:\\Apps\\b.exe C:\\Users\\smith,j\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" --url=%1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "1: %1 inside a token"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" --url=%1",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "1: %1 inside a token"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" \"%1",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "2: unbalanced quotes"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\"\"%1\"",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "2: a glued quote"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" --x=\\\"y\\\" %1",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "2: an escaped quote"
+  },
+  {
+   "template": "  \"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"  ",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html\"",
+   "rule": "3: surrounding spaces stripped"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument %1 ",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "rule": "3: no trailing space after the raw path"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument --x %1",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: not right before %1"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --Single-Argument %1",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: not exactly lowercase"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument %1 --x",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: %1 not last"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --SINGLE-ARGUMENT %1",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: not exactly lowercase"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument \"%1\"",
+   "page": "C:\\Users\\John Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: %1 in quotes after the switch"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument %1 --x",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: %1 not last"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --Single-Argument %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: not exactly lowercase"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" -x\"y\" %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "2: a glued quote"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" --flag=\"a b\" %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "2: a glued quote"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" \"a\"b %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "2: a glued quote"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" a\"b\"c %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "2: a glued quote"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" %1 \"x\"y",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "2: a glued quote"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" %1\"\"",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "2: a glued quote"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" \"\"%1\"\"",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "2: a glued quote"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" \"--single-argument\" %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: the switch in quotes"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument --single-argument %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: the switch twice"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument  %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: two spaces before %1"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" -single-argument %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: not exactly --single-argument"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" /single-argument %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: not exactly --single-argument"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --no-single-argument-x %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "4: not exactly --single-argument"
+  },
+  {
+   "template": "\t\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"\t",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html\"",
+   "rule": "3: surrounding tabs stripped"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"\r\n",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (CR LF)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"\n",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (LF)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"\u00a0",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (U+00A0)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"\u3000",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (U+3000)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"\u0085",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (U+0085)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"\u2028",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (U+2028)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint\u200b -url \"%1\"",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (U+200B)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint\u00ad -url \"%1\"",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (U+00AD)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint\ue000 -url \"%1\"",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (U+E000)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint\u0001 -url \"%1\"",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (a control character)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url\t\"%1\"",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (a tab inside)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Mozilla Firefox\\firefox.exe\" -osint -url \"%1\"\u007f",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "3: not ASCII-printable (DEL)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument %1",
+   "page": "C:\\Users\\John\u0001Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "page: a control character"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument %1",
+   "page": "C:\\Users\\John\tSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "page: a control character (tab)"
+  },
+  {
+   "template": "%ProgramFiles%\\x\\b.exe %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "env: %ProgramFiles% unexpanded"
+  },
+  {
+   "template": "\"%ProgramFiles%\\x\\b.exe\" %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "env: %ProgramFiles% unexpanded"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument %1",
+   "page": "C:\\Users\\John\u0085Smith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "page: a C1 control character (U+0085)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --single-argument %1",
+   "page": "C:\\Users\\John\u009fSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "page: a C1 control character (U+009F)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" %1 %2",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "%: another placeholder in an argument (%2)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" %1 %*",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "%: another placeholder in an argument (%*)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" %1 %L",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "%: another placeholder in an argument (%L)"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" --profile=%APPDATA%\\x %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "env: %VAR% in an argument, never expanded"
+  },
+  {
+   "template": "\"C:\\Program Files\\Other\\other.exe\" \"%APPDATA%\\x\" %1",
+   "page": "C:\\Users\\JohnSmith\\AppData\\Local\\Temp\\a4sx-login-0123456789abcdef\\login.html",
+   "line": "refused",
+   "rule": "env: %VAR% in an argument, never expanded"
+  }
+ ]
+}

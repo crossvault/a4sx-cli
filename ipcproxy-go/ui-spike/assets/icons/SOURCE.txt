@@ -1,0 +1,2 @@
+From @lobehub/icons-static-svg 1.107.0 (MIT, github.com/lobehub/lobe-icons). The marks belong to their makers; used only to name the program.
+Tile 22 px, radius 6: Claude #d97757 with white mark; ChatGPT, Cursor, Grok #0d0d0d with white; OpenCode #131010 with #f1ecec; Antigravity white with a thin border, in colour.

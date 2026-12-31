@@ -1,0 +1,7 @@
+# tests/test_no_leaked_tmp_dirs.py: a mkdtemp / bare TemporaryDirectory the lint can't see removed, and why it is.
+# One `<path>::<function>` (or `::<module>`) a line; `#` starts a comment.
+tests/conftest.py::<module>                        # docker shim + Claude isolation dirs: pytest_unconfigure and atexit remove them
+tests/test_cli_overlay_projects_2284.py::xfs       # scratch in the worktree (a 2nd filesystem): the fixture's finally removes it by name
+tests/test_build_desktop_release.py::setUp         # TemporaryDirectory: self.addCleanup(home.cleanup) on the next line
+tests/test_windows_native.py::_short_localappdata  # request.addfinalizer removes it
+tests/test_cells_preserve_unknown_keys.py::setUp  # cleaned up via self.addCleanup(self._tmp.cleanup) and tearDown

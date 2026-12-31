@@ -1,0 +1,51 @@
+{
+  "about": "`cell attach [--mesh] [--as]` in a session that is a cell already, or has an open claim. Read by tests/test_cc_attach_other_mesh.py and ipcproxy-go/internal/attachcmd/other_mesh_test.go.",
+  "meshes": {
+    "X": "msh_00000000000000000000000000000001",
+    "Y": "msh_00000000000000000000000000000002",
+    "unknown": "msh_99999999999999999999999999999999",
+    "name": "review-ring",
+    "invite": "https://example.com/join#a4sx_minv_AAAAAAAAAAAAAAAAAAAAAA",
+    "empty": ""
+  },
+  "mesh_names": {
+    "X": "testmesh",
+    "Y": "lab"
+  },
+  "texts": {
+    "other_mesh": "This session is already the cell «builder» in «testmesh». Nothing was changed.",
+    "pending_other": "This session already has a link waiting for approval, and it wasn't made for this mesh. Approve or deny it in the browser first. Nothing was changed.",
+    "bad_mesh": "--mesh takes a mesh id (msh_…); nothing was sent"
+  },
+  "cases": [
+    {"id": "bound, no --mesh", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": null, "as": null, "offline": false, "want": {"result": "attached", "cell": "builder", "in_mesh": "X"}},
+    {"id": "bound, --mesh is its own mesh", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": "X", "as": null, "offline": false, "want": {"result": "attached", "cell": "builder", "in_mesh": "X"}},
+    {"id": "bound, --mesh is another mesh", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": "Y", "as": null, "offline": false, "want": {"result": "other_mesh"}},
+    {"id": "bound, --mesh is a mesh nobody knows", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": "unknown", "as": null, "offline": false, "want": {"result": "other_mesh"}},
+    {"id": "bound, another mesh, the server can't be reached", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": "Y", "as": null, "offline": true, "want": {"result": "other_mesh"}},
+    {"id": "bound, its own mesh, the server can't be reached", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": "X", "as": null, "offline": true, "want": {"result": "attached", "cell": "builder", "in_mesh": "X"}},
+    {"id": "bound, --mesh is a name", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": "name", "as": null, "offline": false, "want": {"result": "bad_mesh"}},
+    {"id": "bound, --mesh is an invite", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": "invite", "as": null, "offline": false, "want": {"result": "bad_mesh"}},
+    {"id": "bound, --mesh is empty", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": "empty", "as": null, "offline": false, "want": {"result": "bad_mesh"}},
+    {"id": "bound, --as the same name, no --mesh", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": null, "as": "builder", "offline": false, "want": {"result": "attached", "cell": "builder", "in_mesh": "X"}},
+    {"id": "bound, --as the same name, its own mesh", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": "X", "as": "builder", "offline": false, "want": {"result": "attached", "cell": "builder", "in_mesh": "X"}},
+    {"id": "bound, --as the same name, another mesh", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": "Y", "as": "builder", "offline": false, "want": {"result": "other_mesh"}},
+    {"id": "bound, --as the same name, another mesh that has a stored cell of that name", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [["builder", "Y"]], "pending": null, "mesh": "Y", "as": "builder", "offline": false, "want": {"result": "other_mesh"}},
+    {"id": "bound, --as another name, another mesh: a new claim there", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": null, "mesh": "Y", "as": "helper", "offline": false, "want": {"result": "claim", "in_mesh": "Y"}},
+    {"id": "bound, --as another name stored in another mesh only: never that one", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [["helper", "X"]], "pending": null, "mesh": "Y", "as": "helper", "offline": false, "want": {"result": "claim", "in_mesh": "Y"}},
+    {"id": "bound, --as another name stored in both meshes: the one --mesh names", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [["helper", "X"], ["helper", "Y"]], "pending": null, "mesh": "Y", "as": "helper", "offline": false, "want": {"result": "attached", "cell": "helper", "in_mesh": "Y"}},
+    {"id": "bound, its cell is no longer stored here, another mesh", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": false}, "stored": [], "pending": null, "mesh": "Y", "as": null, "offline": false, "want": {"result": "other_mesh"}},
+    {"id": "bound, its cell is no longer stored here, its own mesh", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": false}, "stored": [], "pending": null, "mesh": "X", "as": null, "offline": false, "want": {"result": "attached", "cell": "builder", "in_mesh": "X"}},
+    {"id": "resumed session that isn't registered yet, another mesh", "bound": {"cell": "builder", "mesh": "X", "via": "session", "key_here": true}, "stored": [], "pending": null, "mesh": "Y", "as": null, "offline": false, "want": {"result": "other_mesh"}},
+    {"id": "resumed session that isn't registered yet, its own mesh", "bound": {"cell": "builder", "mesh": "X", "via": "session", "key_here": true}, "stored": [], "pending": null, "mesh": "X", "as": null, "offline": false, "want": {"result": "attached", "cell": "builder", "in_mesh": "X"}},
+    {"id": "a fork of a bound session is no cell: a new claim", "bound": {"cell": "builder", "mesh": "X", "via": "fork", "key_here": true}, "stored": [], "pending": null, "mesh": "Y", "as": null, "offline": false, "want": {"result": "claim", "in_mesh": "Y"}},
+    {"id": "bound with an open claim, another mesh: the claim stays", "bound": {"cell": "builder", "mesh": "X", "via": "host", "key_here": true}, "stored": [], "pending": {"mesh": "Y", "live": true}, "mesh": "Y", "as": null, "offline": false, "want": {"result": "other_mesh"}},
+    {"id": "not bound, no claim", "bound": null, "stored": [], "pending": null, "mesh": "Y", "as": null, "offline": false, "want": {"result": "claim", "in_mesh": "Y"}},
+    {"id": "open claim for the same mesh: shown again", "bound": null, "stored": [], "pending": {"mesh": "X", "live": true}, "mesh": "X", "as": null, "offline": false, "want": {"result": "pending"}},
+    {"id": "open claim, no --mesh: shown again", "bound": null, "stored": [], "pending": {"mesh": "X", "live": true}, "mesh": null, "as": null, "offline": false, "want": {"result": "pending"}},
+    {"id": "open claim for another mesh", "bound": null, "stored": [], "pending": {"mesh": "X", "live": true}, "mesh": "Y", "as": null, "offline": false, "want": {"result": "pending_other"}},
+    {"id": "open claim for no particular mesh", "bound": null, "stored": [], "pending": {"mesh": null, "live": true}, "mesh": "Y", "as": null, "offline": false, "want": {"result": "pending_other"}},
+    {"id": "open claim for another mesh, the server can't be reached", "bound": null, "stored": [], "pending": {"mesh": "X", "live": true}, "mesh": "Y", "as": null, "offline": true, "want": {"result": "pending_other"}},
+    {"id": "claim for another mesh whose poller has gone: a new claim", "bound": null, "stored": [], "pending": {"mesh": "X", "live": false}, "mesh": "Y", "as": null, "offline": false, "want": {"result": "claim", "in_mesh": "Y"}}
+  ]
+}

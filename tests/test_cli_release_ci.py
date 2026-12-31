@@ -710,6 +710,11 @@ class TestCliReleaseVerifyOnly(unittest.TestCase):
         if dirty:
             self.skipTest("working tree has tracked modifications")
 
+        # main is ahead of the last release most of the time; cli-release-manifests.yml checks the commit of each release tag
+        signed = json.loads((REPO / "cli" / "a4sx-cli-release.json").read_text("utf-8"))["files"]
+        if any(hashlib.sha256((REPO / "cli" / n).read_bytes()).hexdigest() != h for n, h in signed.items()):
+            self.skipTest("cli/ has changed since the last signed release")
+
         ci = _load_ci_tool()
         info = ci.verify_commit(REPO, commit=head_sha, base_ref=head_sha, keys_base_ref=parent_sha)
         self.assertTrue(info["verified"])
@@ -746,7 +751,8 @@ class TestCliReleaseVerifyOnly(unittest.TestCase):
         on_block = _extract_yaml_block(text, "on:")
         top_triggers = re.findall(r"^  ([a-z_]+):", on_block, re.M)
         self.assertEqual(set(top_triggers), {"push", "workflow_dispatch"})
-        self.assertIn("branches: [main]", on_block)
+        self.assertIn('tags: ["v[0-9]*"]', on_block)   # v* would match vscode-v* too
+        self.assertNotIn("branches:", on_block)
 
         perm_blocks = re.findall(r"permissions:\s*\n\s+contents:\s*(\w+)", non_comment)
         self.assertGreaterEqual(len(perm_blocks), 2)
@@ -771,16 +777,14 @@ class TestCliReleaseVerifyOnly(unittest.TestCase):
         for rb in run_blocks:
             self.assertNotIn("${{", rb, "run block must not interpolate expressions directly")
 
-        stage_idx = text.index('cp tools/cli_release_ci.py "$RUNNER_TEMP/cli_release_ci.py"')
+        stage_idx = text.index('git show origin/main:tools/cli_release_ci.py > "$RUNNER_TEMP/cli_release_ci.py"')
         checkout_idx = text.index('git checkout --detach "$INPUT_COMMIT"')
         self.assertLess(stage_idx, checkout_idx)
         self.assertIn('python3 -I "$RUNNER_TEMP/cli_release_ci.py" validate-commit', text)
         self.assertIn('python3 -I "$RUNNER_TEMP/cli_release_ci.py" verify-commit', text)
 
         self.assertIn("^[0-9a-f]{40}$", text)
-        self.assertIn("BEFORE_SHA: ${{ github.event.before }}", text)
-        self.assertIn('--keys-base-ref "$BEFORE_SHA"', text)
-        self.assertIn('--keys-base-ref "$BEFORE_KEY_BASE"', text)
+        self.assertIn('"$TAG" != "v$version"', text)
 
         try:
             import yaml  # type: ignore
@@ -790,7 +794,7 @@ class TestCliReleaseVerifyOnly(unittest.TestCase):
             wf = yaml.safe_load(text)
             on_cfg = wf.get("on") or wf.get(True)
             self.assertEqual(set(on_cfg.keys()), {"push", "workflow_dispatch"})
-            self.assertEqual(on_cfg["push"]["branches"], ["main"])
+            self.assertEqual(on_cfg["push"], {"tags": ["v[0-9]*"]})
             self.assertEqual(wf["permissions"], {"contents": "read"})
             self.assertEqual(list(wf["jobs"].keys()), ["verify-manifests"])
             self.assertEqual(wf["jobs"]["verify-manifests"]["permissions"], {"contents": "read"})

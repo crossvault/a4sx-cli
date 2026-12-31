@@ -1,5 +1,11 @@
-a4sx CLI
+a4sx
+https://github.com/crossvault/a4sx-cli
 Copyright 2026 crossVault GmbH and Christoph Heuwieser
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE). The deck in vscode/deck/ is licensed under the
+MIT License (see vscode/deck/LICENSE).
+
+This repository also holds work of others. THIRD-PARTY.md lists it, with the licence of each part.
 
 The BIP-39 English word list in cli/ipc_proxy.py (HC_BIP39) is from BIP 39 (bitcoin/bips, bip-0039/english.txt;
 also trezor/python-mnemonic, https://github.com/trezor/python-mnemonic/blob/f3348b32217d2bacf7438f5c40e8da4653887c70/LICENSE),

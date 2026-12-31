@@ -1,0 +1,94 @@
+# /etc/systemd/system/a4sx-agy-proxy@.service
+# Root-owned (0644) systemd system unit for the Option A privileged proxy half
+# (a4sx-protocol §8.8 (b), os_user_separate).
+#
+# One-time privileged setup (outside any agent session):
+#   1. Create dedicated proxy user with its OWN primary group (agent user MUST NOT be in
+#      the proxy user's primary group per §8.8 (b) Check 1), plus a separate shared socket group:
+#        groupadd --system a4sx-mesh-sock
+#        useradd --system --user-group --home-dir /var/lib/a4sx-proxy/<cell> \
+#                --shell /usr/sbin/nologin a4sx-cell-<cell>
+#        usermod -aG a4sx-mesh-sock a4sx-cell-<cell>
+#        usermod -aG a4sx-mesh-sock <agent-user>
+#   2. Create root-owned env file /etc/a4sx-proxy/<cell>.env (mode 0600, root:root —
+#      holds NO secrets, only non-secret mesh id/name and agent UID; systemd reads
+#      EnvironmentFile as root before dropping privileges to User=a4sx-cell-%i):
+#        A4SX_MESH_ID=msh_<32-hex>
+#        A4SX_MESH_NAME=<mesh-name>
+#        A4SX_AGENT_UID=<numeric-uid-of-person>
+#   3. Claim the cell key AS a4sx-cell-<cell> into /var/lib/a4sx-proxy/<cell>/keys/ (mode 0700).
+#   4. Clean the person's own user (§8.8 (b) check 4) and verify C-sudo (`sudo -n true` fails).
+#   5. Enable & start:
+#        systemctl daemon-reload
+#        systemctl enable --now a4sx-agy-proxy@<cell>.service
+#   6. Run hap_isolation_check.py as <agent-user> (passing --socket /run/a4sx-proxy/<cell>/control.sock)
+#      BEFORE declaring `os_user_separate`.
+
+[Unit]
+Description=a4sx Antigravity Privileged Proxy Half (cell %i)
+Documentation=https://github.com/crossvault/a4sx-protocol
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=a4sx-cell-%i
+Group=a4sx-cell-%i
+SupplementaryGroups=a4sx-mesh-sock
+
+# Key & state tree strictly 0700 (proxy user & dedicated proxy primary group only; zero other access)
+StateDirectory=a4sx-proxy/%i
+StateDirectoryMode=0700
+
+# Control socket directory 2750 (setgid + proxy-owned + separate shared socket group a4sx-mesh-sock
+# traverse-only so newly bound control.sock inherits group a4sx-mesh-sock on Linux while NEVER being
+# group-writable so the agent user cannot unlink or squat control.sock).
+# Note: Use ExecStartPre=+install instead of RuntimeDirectory= because systemd re-applies
+# `chown User:Group` on RuntimeDirectory right before ExecStart=, clobbering the socket group.
+# Guard BOTH ExecStartPre=+ and ExecStopPost=+ with the exact _CELL_NAME_RE regex (always escaped %i).
+# Note: Do NOT place `--` after `-c '...'` (Python stops option parsing at `-c`, so `--` would become sys.argv[1]).
+# fixed text, verbatim
+# /run/a4sx-proxy MUST remain root:root 0755 (root-only writable) so non-root users cannot pre-create or symlink cell dirs.
+ExecStartPre=+/usr/bin/python3 -I -c 'import re,sys; s=sys.argv[1] if len(sys.argv)>1 else ""; sys.exit(0 if re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?", s) else 2)' %i
+ExecStartPre=+/usr/bin/install -d -m 0755 -o root -g root -- /run/a4sx-proxy
+ExecStartPre=+/usr/bin/install -d -m 2750 -o a4sx-cell-%i -g a4sx-mesh-sock -- /run/a4sx-proxy/%i
+ExecStopPost=+/usr/bin/python3 -I -c 'import re,subprocess,sys; s=sys.argv[1] if len(sys.argv)>1 else ""; sys.exit(0 if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?", s) else subprocess.call(["/usr/bin/rm", "-f", "--", "/run/a4sx-proxy/" + s + "/control.sock"]))' %i
+
+UMask=0077
+WorkingDirectory=/var/lib/a4sx-proxy/%i
+EnvironmentFile=/etc/a4sx-proxy/%i.env
+
+ExecStart=/usr/bin/python3 -I /usr/libexec/a4sx/split_bridge.py \
+    --role proxy \
+    --cell %i \
+    --mesh-id ${A4SX_MESH_ID} \
+    --mesh-name ${A4SX_MESH_NAME} \
+    --endpoint /run/a4sx-proxy/%i/control.sock \
+    --key-path /var/lib/a4sx-proxy/%i/keys/cell.key \
+    --agent-uid ${A4SX_AGENT_UID}
+
+Restart=on-failure
+RestartSec=3
+
+# Hardening: agent cannot steer, escalate, or read home dirs
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+ReadWritePaths=/var/lib/a4sx-proxy/%i -/run/a4sx-proxy/%i
+
+[Install]
+WantedBy=multi-user.target

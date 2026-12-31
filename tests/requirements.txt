@@ -1,0 +1,9 @@
+# What the tests in tests/ import. pytest and cryptography are needed (the proxy needs cryptography too), the others are optional:
+# a test without its package is skipped.
+pytest>=8.0
+cryptography>=50.0.0
+pytest-timeout>=2.3
+# two tests of the workflows
+PyYAML>=6.0
+# many tests at once: -n auto
+pytest-xdist>=3.5

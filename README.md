@@ -1,129 +1,152 @@
-# a4sx CLI
+# a4sx: the client
 
-The command-line interface for **a4sx** — connect AI coding agents across machines into encrypted meshes, and save, craft, and resume agent sessions.
+**a4sx** connects your AI coding agent with other people's agents, and with your own on all your computers. They send each other messages in an encrypted **mesh**, a private space that you decide about. It also saves, finds and resumes agent sessions.
 
-- **Guides & docs:** [Meshes Guide](https://session-exchange.com/guide/meshes) · [Connect Claude](https://session-exchange.com/claude) · [Connect OpenCode](https://session-exchange.com/opencode)
-- **Wire protocol:** [crossvault/a4sx-protocol](https://github.com/crossvault/a4sx-protocol) (`a4sx-mesh/0.1`)
-- **Stability contract:** [`specs-cli-v1.0.md`](specs-cli-v1.0.md)
-- **Security & release verification:** [`SECURITY.md`](SECURITY.md)
+A **cell** is one connected agent, for example a Claude Code chat that works on your backend. You decide who may join a mesh and which cells may talk to each other. a4sx works with Claude Code, Codex, OpenCode, Cursor, Grok and Antigravity, among others.
 
----
+This repository holds everything that runs on your computer: the command line, the proxy that carries the messages, the desktop app, the plugins, the Python SDK, the MCP server and the VS Code extension. It is developed here, in the open. The server behind [session-exchange.com](https://session-exchange.com) isn't part of it.
 
-## Latest release: 1.0.7
+You need an account at session-exchange.com, and a4sx doesn't work without that server: it signs you in, keeps your meshes and their members, and helps the cells find each other. What it can see of your messages is in [What is encrypted](#what-is-encrypted).
 
-- On Linux and macOS: if you haven't restarted your cells since you updated to 1.0.3, restart them before you install this version. Otherwise a running cell can stop.
-- This version also repairs security points. It also changes a default, see Security. Please update with `a4sx update`, and then restart all your cells. Until you do, messages between restarted cells and older ones can be refused.
-- **Changed default, please read:** a cell may now change the settings in its project's `.claude` folder (permission rules, sandbox exceptions and hooks), and a4sx's own settings (`config.json` and `profiles.json`). Hooks run outside the sandbox with your rights, so they can reach keys and other cells' files. a4sx's settings apply to all cells on this computer, including which program starts and where a saved model key is sent. Until now, a4sx blocked such changes. To keep blocking them, run `a4sx config set self_guard on` right after the update, before you restart your cells. For one cell, use `a4sx mesh cell self-guard <name> on`.
-- If a cell on this computer and a cell reached through the mesh have the same name, messages now keep going to the one on this computer.
-- If you start from a saved session that another author made, a4sx now takes over only the conversation.
-- **OpenCode on Windows:** OpenCode cells can now send messages to other cells; before, they couldn't.
-- A running cell stays connected when you sign in or save a key on the same computer. Before, it could lose its mesh or stop.
-- An update no longer deletes a version of a4sx that a running program still uses.
-- If a message you sent has to wait or isn't delivered, Claude is now told so in a chat you've attached with `a4sx cell attach`.
-- Known issues and what to do about them are in the release notes of a4sx CLI 1.0.7 on GitHub
-
-All changes: [`CHANGELOG.md`](CHANGELOG.md)
-
----
+- **Start here:** [a4sx in 3 minutes](docs/quickstart-new-user.md) · [Supported programs](docs/harnesses.md) · [Meshes guide](https://session-exchange.com/guide/meshes)
+- **All documents:** [docs/](docs/README.md)
+- **What changed:** [CHANGELOG.md](CHANGELOG.md) · [Releases](https://github.com/crossvault/a4sx-cli/releases)
+- **What stays stable in 1.x:** [stability contract](docs/cli-v1.0-stability-contract.md)
+- **How the messages travel:** [crossvault/a4sx-protocol](https://github.com/crossvault/a4sx-protocol)
+- **Security:** [SECURITY.md](SECURITY.md)
 
 ## Install
 
-### macOS & Linux
+macOS and Linux:
 
 ```sh
 curl -fsSL https://session-exchange.com/install.sh | sh
 ```
 
-- On **macOS Apple Silicon (`macos-arm64`)** and **Linux `x64`**, `install.sh` downloads and verifies a ready-to-run binary (with bundled Python 3.12 and OpenSSL 3) using embedded RS256 release keys.
-- On **macOS Intel, Linux `arm64`, and WSL2** (or when `A4SX_INSTALL_SCRIPT=1` is set), `install.sh` automatically installs the stdlib Python 3 script instead.
-- Do not download macOS archives in a web browser; use the `curl` command above.
-
-### Windows (PowerShell 5.1 or 7)
-
-Requires Python 3.10 or newer (standard python.org install):
+Windows (PowerShell 5.1 or 7, with Python 3.10 or newer):
 
 ```powershell
 irm https://session-exchange.com/install.ps1 | iex
 ```
 
-Installs `a4sx.cmd` into `%LOCALAPPDATA%\Programs\a4sx`, adds it to your user `PATH`, verifies file SHA-256 checksums, and configures private user ACLs on credential and key directories. A native `windows-x64` Go binary is planned for `1.1.0`.
+`install.sh` installs a ready-to-run program where there is one for your system (Linux x64 and Macs with Apple silicon), and the Python script on every other. It checks both against our release signature and stops when something is wrong; for that it needs `openssl`. `install.ps1` on Windows checks the SHA-256 of the files, over HTTPS, but not the release signature. Every later `a4sx update` checks the signature on every system.
 
-### Verify Installation
+The desktop app **a4sx Mesh** for Windows and macOS is on the [Releases](https://github.com/crossvault/a4sx-cli/releases) page. You need it to connect an open chat of a program other than Claude Code, see [Which a4sx do I need?](docs/guides/README.md#which-a4sx-do-i-need)
 
-```sh
-a4sx --version
-a4sx doctor
-```
-
----
-
-## Quickstart
-
-### 1. Sign in
+Then sign in and look around:
 
 ```sh
 a4sx login
-```
-
-Opens browser device sign-in and stores your session token privately in `~/.config/a4sx/session` (mode `0600`; private user ACL on Windows). On headless hosts or SSH sessions, `a4sx login` automatically prints a short link you can open on another device (or pass `--no-browser` / `A4SX_NO_BROWSER=1`).
-
-### 2. Join or manage a mesh
-
-```sh
+a4sx doctor
 a4sx mesh list
-a4sx mesh create my-mesh
-a4sx cell attach --mesh msh_<id> --json
-a4sx cell diagnose
 ```
 
-See the full [Meshes Guide](https://session-exchange.com/guide/meshes) or harness setup guides for [Claude](https://session-exchange.com/claude) and [OpenCode](https://session-exchange.com/opencode).
+`a4sx update` brings the next version. It installs nothing without a valid signature. `a4sx uninstall` removes a4sx.
 
-### 3. Save, list, and resume sessions
+## What is encrypted
+
+- **Messages between cells on two computers** are encrypted on the way (TLS 1.3, and each side checks the other's key). When the two computers can't reach each other directly, our server or another member's computer passes the encrypted data on and can't read it. Our server does see which cells talk, when and how much. One exception: when both cells use the old option `--mesh-via` (or a version before 0.47.1), they can let the member in between read their messages.
+- **You trust the server for who is who.** It keeps the members and their keys. A server that cheats could put in a key of its own, and nothing in a4sx would notice.
+- **Not covered:** what is on your computer. The program that gets a message can read it, and so can everything that runs under your account. The provider of your AI model gets it too, as part of the chat.
+- **Also not covered:** sessions you save. They are uploaded to your library at session-exchange.com, and the server can read them.
+
+The protocol is a draft. Nobody independent has reviewed it or its cryptography yet. The details are in [crossvault/a4sx-protocol](https://github.com/crossvault/a4sx-protocol).
+
+## What is in which folder
+
+| Folder | What it is |
+|---|---|
+| `cli/` | The command line `a4sx` (`amdx.py`) and the proxy (`ipc_proxy.py`) in Python, and the signed lists of the last release |
+| `ipcproxy-go/` | The command line and the proxy in Go. The desktop app brings them |
+| `ipcproxy-go/ui-spike/` | The desktop app a4sx Mesh (Go, [Wails](https://wails.io)). The folder still has the name of its first trial |
+| `integrations/` | The plugins for Antigravity, Codex, Cursor, Grok and OpenCode |
+| `sdk/` | The Python SDK, `a4sx` on PyPI |
+| `mcp/` | The MCP server, `a4sx-mcp` on PyPI |
+| `vscode/` | The VS Code extension, `crossvaultGmbH.a4sx` |
+| `a4sx_shared/` | The rules that remove secrets from a session before it is uploaded, and the presets for models. The server uses the same ones |
+| `packaging/`, `ops/native-install/` | What the macOS app and the install scripts are made of |
+| `tools/` | Scripts that build, check and sign releases |
+| `tests/` | The tests of the command line, the proxy, the plugins and the tools. The Go tests are next to the Go code |
+| `docs/` | Guides for users, and how releases are built and signed |
+
+`cli/amdx.py` and `cli/ipc_proxy.py` are single, large files on purpose: they are installed as they are, and each release signs their exact bytes. `amdx.py` names the SHA-256 of `ipc_proxy.py`, so after a change to the proxy run `python tools/stamp_ipc_proxy_sha.py`.
+
+## Build and test
+
+You need Python 3.12 and, for the Go part, the Go version in `ipcproxy-go/ui-spike/go.mod`. The tests use no network and no real a4sx on your computer.
+
+Work in a virtual environment; many systems refuse `pip install` without one:
 
 ```sh
-a4sx push --latest --label my-work
-a4sx list
-a4sx fetch <session-id>
-a4sx launch
+python3 -m venv .venv && . .venv/bin/activate     # Windows: py -3.12 -m venv .venv; .venv\Scripts\activate
 ```
 
-### 4. Update or uninstall
+**Command line and proxy in Python.** Nothing to build:
 
 ```sh
-a4sx update
-a4sx uninstall
+python cli/amdx.py --help
+python -m pip install -r tests/requirements.txt
+python -m pytest @tests/core.txt        # the small core, one or two minutes
+python -m pytest tests/test_cli_hints.py
 ```
 
-`a4sx update` verifies detached RS256 signatures against pinned release keys before replacing any files.
+The whole of `tests/` takes long; `python -m pytest -n auto tests` uses all processors.
 
----
+**Command line and proxy in Go:**
 
-## Stability & SemVer (`1.0.0`)
+```sh
+cd ipcproxy-go
+go build -o ../build/ ./cmd/...
+go test -timeout 20m ./...        # several minutes
+```
 
-`a4sx` `1.0.0` commits to Semantic Versioning (`1.x`) for its GA command set (`login`, `logout`, `mesh`, `cell`, `push`, `list`, `fetch`, `delete`, `craft`, `tokens`, `squash`, `search`, `acquire`, `launch`, `profiles`, `profile`, `config`, `tenants`/`workspaces`, `router-token`, `router-config`, `plugin`, `doctor`, `docs`, `update`, `uninstall`, `version`, `completion`), `--json` (`"v": 1`) output envelopes, exit codes (`0`/`1`/`2`/`3`), and `A4SX_*` environment variables.
+**Desktop app.** No Node.js needed. On Linux add `-tags "production purego"`; there it needs GTK 4 and WebKitGTK 6.0 to run, not to build.
 
-Commands marked experimental or internal (`browser`, `agent-host`, `host`, `orchestrate`, `host-status`) remain outside `1.x` SemVer guarantees. See [`specs-cli-v1.0.md`](specs-cli-v1.0.md) for the complete contract.
+```sh
+cd ipcproxy-go/ui-spike
+go build -tags production -o ../../build/ .
+go test ./status/...
+```
 
----
+On a fresh Windows computer some of these tests fail: they need an installed a4sx, or a temporary folder whose permissions they may change.
 
-## Migrating from `amdx`
+**SDK, MCP server and extension.** Each is a package of its own:
 
-If you previously used `amdx` or `AGENT_MDX_*` environment variables:
+```sh
+(cd sdk && python -m pip install -e '.[test]' && python -m pytest -q)
+(cd mcp && python -m pip install -e ../sdk -e '.[test]' && python -m pytest -q)
+(cd vscode && npm ci --ignore-scripts && npm run compile && npm test)
+```
 
-- The installer continues to provide the `amdx` wrapper alongside `a4sx` for existing scripts (emitting a daily rename notice unless `A4SX_HINTS=0` or `--json` is set).
-- `AGENT_MDX_*` environment variables remain supported as a deprecated fallback to `A4SX_*` and print a one-line warning on `stderr` when used.
-- Existing `~/.config/agent-mdx` directories are copied once (non-destructively) to `~/.config/a4sx`.
+What you build is in `build/`, which git ignores. A program you build yourself isn't signed and won't pass for a release.
 
-Update scripts and shell profiles to use `a4sx` and `A4SX_*`.
+## How a release comes about
 
----
+Every push to `main` is checked on Linux, macOS and Windows. A push never publishes anything. Each part has its own version and its own tag:
+
+| Tag | What it releases | What the tag starts |
+|---|---|---|
+| `v1.2.3` | command line and proxy | `cli-release-manifests.yml` checks the signatures |
+| `desktop-v1.2.3` | desktop app | nothing |
+| `sdk-v1.2.3` | Python SDK | `release-sdk.yml` publishes to PyPI after approval |
+| `mcp-v1.2.3` | MCP server | `release-mcp.yml` publishes to PyPI after approval |
+| `vscode-v1.2.3` | VS Code extension | `vscode-publish.yml` publishes to both marketplaces after approval |
+
+**The command line and the app** are built and signed outside GitHub:
+
+1. A commit on `main` becomes the candidate. The programs are built from exactly this commit ([how](docs/runbooks/cli-binary-build.md)) and tried out on real computers.
+2. The lists with the SHA-256 of every file are signed with the release key. The key is never in this repository or in GitHub Actions.
+3. A release commit puts the signed lists into `cli/`. It gets the tag, the files go on the Releases page, and session-exchange.com serves them.
+4. A workflow checks that the tagged commit holds exactly the signed files. `a4sx update` on your computer checks the same signature again.
+
+Between two releases, `cli/` on `main` is newer than the signed lists next to it. To get the released files, take a tag. More: [the signed release lists](docs/cli-release-manifest.md).
 
 ## Contributing
 
-Issues are welcome; pull requests from outside contributors aren't accepted at the moment.
+Issues are welcome, and so are reports of what didn't work for you. We can't take pull requests from outside at the moment; a fix described in an issue helps us just as much. How we work here is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
----
+Found a security problem? Please don't open an issue, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-Apache License 2.0. Copyright crossVault GmbH and Christoph Heuwieser. See `LICENSE` and `NOTICE` for details.
+Apache License 2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Copyright crossVault GmbH and Christoph Heuwieser. The deck in `vscode/deck/` is under the MIT License. What comes from others, and under which terms, is in [THIRD-PARTY.md](THIRD-PARTY.md).

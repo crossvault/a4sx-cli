@@ -1,0 +1,1067 @@
+{
+ "v": 1,
+ "now": 1796256000,
+ "home": "/home/ck",
+ "frame_max": 65536,
+ "place": {
+  "cell": "shop",
+  "where": "team",
+  "host": "LAPTOP-7",
+  "asked_at": 1796256000,
+  "harness": "claude"
+ },
+ "items": [
+  {
+   "what": "a command, mode default",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "git push origin fix/\u00fcn\u00ef",
+     "description": "Push the fix"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "git push origin fix/\u00fcn\u00ef",
+    "exact_bytes": 25,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "Push the fix",
+    "runs_file": true,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "2ELyOAt28ZA85ECRG-SG5_E4Xgu0Ut25IT4y5ri-rYA"
+  },
+  {
+   "what": "a command, mode acceptEdits",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "git push origin fix/\u00fcn\u00ef",
+     "description": "Push the fix"
+    },
+    "permission_mode": "acceptEdits",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "git push origin fix/\u00fcn\u00ef",
+    "exact_bytes": 25,
+    "cwd": "/home/ck/shop",
+    "mode": "acceptEdits",
+    "note": "Push the fix",
+    "runs_file": true,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "6ApI-xBLIrCT0fyzgg9Hev1VYl4SvwA_UuFffc-WT9I"
+  },
+  {
+   "what": "a command, mode plan",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "git push origin fix/\u00fcn\u00ef",
+     "description": "Push the fix"
+    },
+    "permission_mode": "plan",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "git push origin fix/\u00fcn\u00ef",
+    "exact_bytes": 25,
+    "cwd": "/home/ck/shop",
+    "mode": "plan",
+    "note": "Push the fix",
+    "runs_file": true,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "XHQKrgT-FURhxhwFOojwqiex40nv73y4ZiC_COO3hwE"
+  },
+  {
+   "what": "a command without a description",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "ls -la"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "ls -la",
+    "exact_bytes": 6,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "TFQHi9aRSRK6FekzENtOvuAm35jS-Ykqb_EILb1gfPU"
+  },
+  {
+   "what": "a command of two lines",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "cd api\nls -la"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "cd api\nls -la",
+    "exact_bytes": 13,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "ePehOullibnR4lnh1tJglsBX_uGuks2O_6XoN5SZws8"
+  },
+  {
+   "what": "a command with characters nobody sees: they stay in it",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "echo a\u202eb\u200b"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "echo a\u202eb\u200b",
+    "exact_bytes": 13,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "f--tnCoEmD1xItnteISluHX72K06ewBl8rOH1nGj_8U"
+  },
+  {
+   "what": "a description is cleaned",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "ls",
+     "description": "List\r\nall\u202e"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "ls",
+    "exact_bytes": 2,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "List\nall",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "GiqwGlr4Q_VlNJoYa2JxPt3YlGyNod6k-hUioT5KvL0"
+  },
+  {
+   "what": "a command in the background: the whole input",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "ls",
+     "run_in_background": true,
+     "description": "List"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "{\"command\":\"ls\",\"description\":\"List\",\"run_in_background\":true}",
+    "exact_bytes": 62,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "List",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "Ta825p15rGpV0cTiiSfsZVWTLHSYfkH4M1mOWWd9gfg"
+  },
+  {
+   "what": "a command outside the sandbox: the whole input",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "dangerouslyDisableSandbox": true,
+     "command": "ls"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "{\"command\":\"ls\",\"dangerouslyDisableSandbox\":true}",
+    "exact_bytes": 49,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "6_qijEUXmO6YPIlciYSxR7wOiJbbd4O3Kf_16KlVDls"
+  },
+  {
+   "what": "a command that is itself the text of an object: the whole input",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "{\"command\":\"ls\"}"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "{\"command\":\"{\\\"command\\\":\\\"ls\\\"}\"}",
+    "exact_bytes": 34,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": true,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "L-LcWU525gWS6tDYr6mA6-F8IvPjhv-uW9cnT3JjqAU"
+  },
+  {
+   "what": "a removal that only the computer can allow",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "rm -rf ~"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "rm -rf ~",
+    "exact_bytes": 8,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [],
+    "only_no": "critical"
+   },
+   "item_sha256": "lpwHYwVSLT-sx4o1AKtkKY2v9AcpSAZG0KdiQzg9avg"
+  },
+  {
+   "what": "a removal in the project",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "rm -rf build/tmp"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "rm -rf build/tmp",
+    "exact_bytes": 16,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "xbo3KkKkNCgItd8iiJnRz58PAYJLQfjkgywtOe80b74"
+  },
+  {
+   "what": "a command that is too long to send",
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": {
+      "start": "echo ",
+      "then": "x",
+      "times": 65536
+     }
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "",
+    "exact_bytes": 65541,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [],
+    "only_no": "too_long"
+   },
+   "item_sha256": "9yXOhLzsKRBPeTtWuIJiQu7q20RGPJgFHLgx9G5xQ0o"
+  },
+  {
+   "what": "a new file",
+   "input": {
+    "tool_name": "Write",
+    "tool_input": {
+     "file_path": "/home/ck/shop/a.txt",
+     "content": "one\ntwo\n"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Write",
+    "exact": "{\"content\":\"one\\ntwo\\n\",\"file_path\":\"/home/ck/shop/a.txt\"}",
+    "exact_bytes": 58,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "ilJILerBjCdnh6zKiz43XusdCfl96tHRm2x8a2RH5Js"
+  },
+  {
+   "what": "a change to a file",
+   "input": {
+    "tool_name": "Edit",
+    "tool_input": {
+     "file_path": "/home/ck/shop/a.txt",
+     "old_string": "one",
+     "new_string": "1",
+     "replace_all": false
+    },
+    "permission_mode": "acceptEdits",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Edit",
+    "exact": "{\"file_path\":\"/home/ck/shop/a.txt\",\"new_string\":\"1\",\"old_string\":\"one\",\"replace_all\":false}",
+    "exact_bytes": 91,
+    "cwd": "/home/ck/shop",
+    "mode": "acceptEdits",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "Gju2VVNT0wqjJz_92EHXuJGtuYlwnBSHPyVaRnetQlM"
+  },
+  {
+   "what": "a page from the web",
+   "input": {
+    "tool_name": "WebFetch",
+    "tool_input": {
+     "url": "https://example.com/",
+     "prompt": "Summarise"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "WebFetch",
+    "exact": "{\"prompt\":\"Summarise\",\"url\":\"https://example.com/\"}",
+    "exact_bytes": 51,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "xcFDsBeakMfbRKrD8je3f_geg30WsB3wveAlH_tYacc"
+  },
+  {
+   "what": "a tool of a tool server",
+   "input": {
+    "tool_name": "mcp__tickets__close",
+    "tool_input": {
+     "id": 7
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   },
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "mcp__tickets__close",
+    "exact": "{\"id\":7}",
+    "exact_bytes": 8,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "item_sha256": "KrSnBmVjPqVvbxGKT6MVhMImsdYEYR-cspSImjyOpwQ"
+  }
+ ],
+ "no_item": [
+  {
+   "what": "mode: bypassPermissions",
+   "why": "mode",
+   "harness": "claude",
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "ls",
+    "exact_bytes": 2,
+    "cwd": "/home/ck/shop",
+    "mode": "bypassPermissions",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "ls"
+    },
+    "permission_mode": "bypassPermissions",
+    "cwd": "/home/ck/shop"
+   }
+  },
+  {
+   "what": "mode: dontAsk",
+   "why": "mode",
+   "harness": "claude",
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "ls",
+    "exact_bytes": 2,
+    "cwd": "/home/ck/shop",
+    "mode": "dontAsk",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "ls"
+    },
+    "permission_mode": "dontAsk",
+    "cwd": "/home/ck/shop"
+   }
+  },
+  {
+   "what": "mode: auto",
+   "why": "mode",
+   "harness": "claude",
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "ls",
+    "exact_bytes": 2,
+    "cwd": "/home/ck/shop",
+    "mode": "auto",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "ls"
+    },
+    "permission_mode": "auto",
+    "cwd": "/home/ck/shop"
+   }
+  },
+  {
+   "what": "mode: a mode nobody knows",
+   "why": "mode",
+   "harness": "claude",
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "ls",
+    "exact_bytes": 2,
+    "cwd": "/home/ck/shop",
+    "mode": "a mode nobody knows",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "ls"
+    },
+    "permission_mode": "a mode nobody knows",
+    "cwd": "/home/ck/shop"
+   }
+  },
+  {
+   "what": "another harness",
+   "why": "harness",
+   "harness": "codex",
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "codex",
+    "tool": "Bash",
+    "exact": "ls",
+    "exact_bytes": 2,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "ls"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   }
+  },
+  {
+   "what": "a folder whose name has a text direction sign",
+   "why": "bad_text",
+   "harness": "claude",
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "ls",
+    "exact_bytes": 2,
+    "cwd": "/home/ck/a\u202eb",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "ls"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/a\u202eb"
+   }
+  },
+  {
+   "what": "a folder with too long a name",
+   "why": "bad_text",
+   "harness": "claude",
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "ls",
+    "exact_bytes": 2,
+    "cwd": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "ls"
+    },
+    "permission_mode": "default",
+    "cwd": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   }
+  },
+  {
+   "what": "no folder",
+   "why": "bad_text",
+   "harness": "claude",
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "ls",
+    "exact_bytes": 2,
+    "cwd": "",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": "ls"
+    },
+    "permission_mode": "default",
+    "cwd": ""
+   }
+  },
+  {
+   "what": "a tool with too long a name",
+   "why": "bad_text",
+   "harness": "claude",
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "mcp__a__bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "exact": "{}",
+    "exact_bytes": 2,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "input": {
+    "tool_name": "mcp__a__bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "tool_input": {},
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   }
+  },
+  {
+   "what": "an empty command",
+   "why": "input",
+   "harness": "claude",
+   "item": {
+    "sort": "tool",
+    "cell": "shop",
+    "where": "team",
+    "host": "LAPTOP-7",
+    "asked_at": 1796256000,
+    "harness": "claude",
+    "tool": "Bash",
+    "exact": "",
+    "exact_bytes": 0,
+    "cwd": "/home/ck/shop",
+    "mode": "default",
+    "note": "",
+    "runs_file": false,
+    "grants": [
+     {
+      "effect": "once"
+     }
+    ],
+    "only_no": ""
+   },
+   "input": {
+    "tool_name": "Bash",
+    "tool_input": {
+     "command": ""
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   }
+  },
+  {
+   "what": "a file while planning",
+   "why": "tool",
+   "harness": "claude",
+   "item": null,
+   "input": {
+    "tool_name": "Write",
+    "tool_input": {
+     "file_path": "/a/b",
+     "content": ""
+    },
+    "permission_mode": "plan",
+    "cwd": "/home/ck/shop"
+   }
+  },
+  {
+   "what": "a plan",
+   "why": "tool",
+   "harness": "claude",
+   "item": null,
+   "input": {
+    "tool_name": "ExitPlanMode",
+    "tool_input": {
+     "plan": "1. Test"
+    },
+    "permission_mode": "plan",
+    "cwd": "/home/ck/shop"
+   }
+  },
+  {
+   "what": "a plan, in another mode",
+   "why": "tool",
+   "harness": "claude",
+   "item": null,
+   "input": {
+    "tool_name": "ExitPlanMode",
+    "tool_input": {
+     "plan": "1. Test"
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   }
+  },
+  {
+   "what": "choices",
+   "why": "tool",
+   "harness": "claude",
+   "item": null,
+   "input": {
+    "tool_name": "AskUserQuestion",
+    "tool_input": {
+     "questions": []
+    },
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   }
+  },
+  {
+   "what": "a tool that isn't on the list",
+   "why": "tool",
+   "harness": "claude",
+   "item": null,
+   "input": {
+    "tool_name": "SomethingNew",
+    "tool_input": {},
+    "permission_mode": "default",
+    "cwd": "/home/ck/shop"
+   }
+  }
+ ],
+ "pairs": [
+  {
+   "grants": [
+    {
+     "effect": "once"
+    }
+   ],
+   "only_no": ""
+  },
+  {
+   "grants": [],
+   "only_no": "critical"
+  },
+  {
+   "grants": [],
+   "only_no": "too_long"
+  }
+ ],
+ "ends": [
+  {
+   "what": "ten minutes",
+   "waits_until": 1796256600,
+   "subagent": false,
+   "hold_exp": 1796256595
+  },
+  {
+   "what": "the shortest",
+   "waits_until": 1796256035,
+   "subagent": false,
+   "hold_exp": 1796256030
+  },
+  {
+   "what": "a second less",
+   "waits_until": 1796256034,
+   "subagent": false,
+   "hold_exp": null
+  },
+  {
+   "what": "over already",
+   "waits_until": 1796256000,
+   "subagent": false,
+   "hold_exp": null
+  },
+  {
+   "what": "24 hours and 5 seconds",
+   "waits_until": 1796342405,
+   "subagent": false,
+   "hold_exp": 1796342400
+  },
+  {
+   "what": "two days",
+   "waits_until": 1796428800,
+   "subagent": false,
+   "hold_exp": 1796342400
+  },
+  {
+   "what": "a subagent",
+   "waits_until": 1796342400,
+   "subagent": true,
+   "hold_exp": 1796256055
+  },
+  {
+   "what": "a subagent whose hook ends sooner",
+   "waits_until": 1796256040,
+   "subagent": true,
+   "hold_exp": 1796256035
+  },
+  {
+   "what": "a subagent, too short",
+   "waits_until": 1796256030,
+   "subagent": true,
+   "hold_exp": null
+  }
+ ]
+}

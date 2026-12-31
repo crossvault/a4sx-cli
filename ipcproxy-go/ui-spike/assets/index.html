@@ -1,0 +1,2820 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' wails: http://wails.localhost:*; object-src 'none'; base-uri 'none'">
+<title>a4sx Mesh</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/sidebar.css">
+<link rel="stylesheet" href="/reconnect_banner.css">
+</head>
+<body>
+<a id="skip-to-main" class="skip-link" href="#main-canvas">Skip to main content</a>
+<div id="sr-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+<div id="app-shell" class="app-shell">
+  <!-- UNIFIED 40px INTEGRATED TITLEBAR -->
+  <header id="titlebar" class="titlebar">
+    <div class="tb-left">
+      <span class="tb-brand" title="a4sx Mesh" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"/>
+          <line x1="12" y1="22" x2="12" y2="12"/>
+          <line x1="21" y1="7" x2="12" y2="12"/>
+          <line x1="3" y1="7" x2="12" y2="12"/>
+        </svg>
+      </span>
+      <button id="sidebar-toggle" class="tb-btn" type="button" title="Toggle sidebar" aria-label="Toggle sidebar" aria-expanded="true" aria-controls="sidebar">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="2"/>
+          <line x1="9" y1="3" x2="9" y2="21"/>
+        </svg>
+      </button>
+      <button id="nav-back" class="tb-btn" type="button" title="Back" aria-label="Back" disabled>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <button id="nav-forward" class="tb-btn" type="button" title="Forward" aria-label="Forward" disabled>
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+      <button id="tb-search-btn" class="tb-btn" type="button" title="Search meshes &amp; cells" aria-label="Search meshes and cells">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      </button>
+    </div>
+
+    <div class="tb-center">
+      <h1 id="topbar-title" class="tb-title">This computer</h1>
+      <span class="tb-host-chip">
+        <span id="topbar-host-dot" class="dot"></span>
+        <span id="topbar-host-summary" class="tb-summary" role="status" aria-live="polite">Checking a4sx…</span>
+      </span>
+      <span id="tb-test-build" class="pill pill-warn" hidden>TEST BUILD</span>
+    </div>
+
+    <div class="tb-right">
+      <span id="updated" class="tb-updated"></span>
+      <button id="tb-attention" class="btn-attention tb-nodrag" type="button" hidden></button>
+      <button id="header-signin" class="btn btn-primary btn-xs tb-nodrag" data-signin type="button" hidden>Sign in</button>
+      <button id="header-update" class="btn-update tb-nodrag" type="button" hidden>Update</button>
+      <button id="tb-saved-btn" class="tb-btn nav-item-topbar tb-nodrag" type="button" data-view="saved" title="Saved chats" aria-label="Saved chats" hidden>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+        <span class="tb-saved-label">Saved chats</span>
+        <span id="nav-saved-badge" class="nav-badge" hidden>0</span>
+      </button>
+      <button id="refresh" class="tb-btn" type="button" title="Refresh" aria-label="Refresh">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+          <path d="M3 3v5h5"/>
+          <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+          <path d="M16 16h5v5"/>
+        </svg>
+      </button>
+      <button id="header-website" class="tb-btn" type="button" title="Open web console (↗)" aria-label="Open web console">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+          <polyline points="15 3 21 3 21 9"/>
+          <line x1="10" y1="14" x2="21" y2="3"/>
+        </svg>
+      </button>
+      <button id="inspector-toggle" class="tb-btn on" type="button" title="Toggle right inspector" aria-label="Toggle right inspector" aria-expanded="true" aria-controls="inspector">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="2"/>
+          <line x1="15" y1="3" x2="15" y2="21"/>
+        </svg>
+      </button>
+      <div id="win-controls" class="win-controls" hidden>
+        <span class="tb-sep" aria-hidden="true"></span>
+        <button id="win-min" class="win-btn" type="button" title="Minimize" aria-label="Minimize">
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><line x1="1.5" y1="6" x2="10.5" y2="6"/></svg>
+        </button>
+        <button id="win-max" class="win-btn" type="button" title="Maximize / Restore" aria-label="Maximize or restore">
+          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><rect x="1.75" y="1.75" width="8.5" height="8.5" rx="1"/></svg>
+        </button>
+        <button id="win-close" class="win-btn win-close" type="button" title="Close" aria-label="Close">
+          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" aria-hidden="true"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="login-banner" class="login-banner" role="status" aria-live="polite" hidden>
+    <div class="login-banner-main">
+      <span class="pill pill-accent">Signing in</span>
+      <span id="login-banner-msg">Waiting for you to approve sign-in in your browser…</span>
+      <span id="login-code-wrap" class="code-wrap" hidden>Confirmation code: <code id="login-code" class="pairing-code"></code></span>
+    </div>
+    <div class="btn-group">
+      <button id="login-cancel" class="btn btn-sm" type="button">Cancel</button>
+    </div>
+  </div>
+
+  <div id="main-cli-warning" class="cli-warning-box cli-warning-box-global" role="alert" hidden>
+    <div id="main-cli-warning-text" class="cli-warning-text"></div>
+    <button id="main-cli-warning-link" class="btn btn-sm" type="button" hidden>Download again (session-exchange.com)</button>
+  </div>
+
+  <!-- 3-PANE BODY -->
+  <div class="app-body">
+    <div id="pane-backdrop" class="pane-backdrop" hidden></div>
+    <!-- LEFT SIDEBAR -->
+    <aside id="sidebar" class="sidebar" aria-label="Navigation">
+      <nav id="primary-nav" class="primary-nav cs-primary-nav-grid" aria-label="Primary views" hidden>
+      <button type="button" class="nav-item on" data-view="home" title="This computer">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        <span>This computer</span>
+      </button>
+      <button type="button" class="nav-item" data-view="traffic" title="Traffic">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span>Traffic</span>
+      </button>
+      <button type="button" class="nav-item" data-view="mesh" title="Meshes">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+        <span>Meshes</span>
+        <span id="nav-meshes-badge" class="nav-badge" hidden>0</span>
+      </button>
+      <button type="button" class="nav-item" data-view="accounts" title="Account">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>Account</span>
+      </button>
+    </nav>
+
+    <nav id="l4-primary-nav" class="l4-primary-nav" aria-label="Primary navigation" hidden>
+      <button type="button" class="l4-rail-btn" data-l4-view="home" title="This computer">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        <span>This computer</span>
+      </button>
+      <button type="button" class="l4-rail-btn" data-l4-view="traffic" title="Traffic">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span>Traffic</span>
+      </button>
+      <button type="button" class="l4-rail-btn" data-l4-view="mesh" title="Meshes">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+        <span>Meshes</span>
+        <span id="l4-nav-meshes-badge" class="nav-badge" hidden>0</span>
+      </button>
+      <button type="button" class="l4-rail-btn" data-l4-view="accounts" title="Account">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        <span>Account</span>
+      </button>
+      <button type="button" class="l4-rail-btn" data-l4-view="chat" title="Chat">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>Chat</span>
+      </button>
+      <button type="button" class="l4-rail-btn" data-l4-view="more" title="More">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+        <span>More</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-search-wrap cs-unified-search">
+      <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+      </svg>
+      <input id="sidebar-search" class="search-input" type="search" placeholder="Find a mesh, cell or chat" aria-label="Find a mesh, cell or chat" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+    </div>
+
+    <div class="sidebar-divider"></div>
+
+    <div id="sidebar-scopes" class="sidebar-scopes" role="group" aria-label="Places"></div>
+    <div id="sidebar-kind-tabs" class="sidebar-kind-tabs" role="tablist" aria-label="Sidebar list">
+      <button type="button" id="sidebar-tab-cells" class="sidebar-kind-tab on" role="tab" data-sidebar-kind="cells" aria-selected="true" aria-pressed="true" aria-controls="sidebar-tree" tabindex="0">Cells</button>
+      <button type="button" id="sidebar-tab-chats" class="sidebar-kind-tab" role="tab" data-sidebar-kind="chats" aria-selected="false" aria-pressed="false" aria-controls="chat-sidebar-tree" tabindex="-1">Chats</button>
+    </div>
+
+    <div id="cs-sidebar-scroll" class="cs-sidebar-scroll">
+      <div id="l4-rail-cells-head" class="l4-rail-section-head" hidden>
+        <span id="l4-rail-cells-title" class="l4-rail-section-title">MESH CELLS</span>
+        <span class="l4-rail-section-right">
+          <span id="l4-rail-cells-online" class="l4-rail-section-meta"></span>
+          <button id="l4-rail-add-cell" class="l4-rail-add-btn" type="button" title="Add cell" aria-label="Add cell">+</button>
+        </span>
+      </div>
+      <div id="sidebar-tree" class="sidebar-tree" role="tree" aria-label="Meshes and cells"></div>
+
+      <div id="l4-rail-chats-head" class="l4-rail-section-head" hidden>
+        <span class="l4-rail-section-title">CHATS · THIS COMPUTER</span>
+        <button id="l4-rail-add-chat" class="l4-rail-add-btn" type="button" title="Add chat" aria-label="Add chat">+</button>
+      </div>
+      <div id="cs-chats-divider" class="cs-chats-divider" hidden></div>
+      <div id="cs-sidebar-bar" class="cs-sidebar-bar" hidden>
+        <div class="cs-sidebar-head-row">
+          <button id="cs-chats-toggle" type="button" class="cs-group-toggle" aria-expanded="true" aria-controls="chat-sidebar-tree">
+            <span class="cs-sidebar-heading">Chats</span>
+            <span id="cs-chats-total" class="sr-only">0</span>
+          </button>
+          <select id="cs-chat-filter" class="cs-chat-filter" aria-label="Filter local chats">
+            <option value="unattached" selected>Not in a mesh</option>
+            <option value="in_mesh">In a mesh</option>
+            <option value="all">All chats</option>
+          </select>
+        </div>
+      </div>
+      <div id="chat-sidebar-tree" class="chat-sidebar-tree" role="tree" aria-label="All chats" hidden></div>
+    </div>
+    <div id="cs-sidebar-keyline" class="cs-sidebar-keyline" aria-label="Chat status legend"></div>
+
+    <div class="sidebar-footer">
+      <div id="account-popover" class="account-popover" role="menu" aria-label="Account menu" hidden>
+        <div id="popover-email" class="popover-email">Not signed in</div>
+        <button type="button" class="popover-item" data-pop="settings" role="menuitem">
+          <span class="popover-item-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Settings</span>
+          </span>
+          <span id="popover-settings-hint" class="popover-hint">Ctrl+,</span>
+        </button>
+        <button type="button" class="popover-item" data-pop="accounts" role="menuitem">
+          <span class="popover-item-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            <span>AI usage</span>
+          </span>
+          <span id="popover-usage-hint" class="popover-hint"></span>
+        </button>
+        <button type="button" class="popover-item" data-pop="check-update" role="menuitem">
+          <span class="popover-item-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            <span>Check for updates</span>
+          </span>
+          <span id="popover-update-hint" class="popover-hint"></span>
+        </button>
+        <button type="button" class="popover-item" data-pop="restart" role="menuitem">
+          <span class="popover-item-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>Restart app</span>
+          </span>
+        </button>
+        <div class="popover-sep"></div>
+        <button type="button" class="popover-item" data-pop="web-console" role="menuitem">
+          <span class="popover-item-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            <span>Open web console</span>
+          </span>
+          <span class="popover-hint">↗</span>
+        </button>
+        <button id="popover-auth-btn" type="button" class="popover-item" data-pop="auth" role="menuitem">
+          <span class="popover-item-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            <span id="popover-auth-label">Sign out</span>
+          </span>
+        </button>
+      </div>
+
+      <div class="account-pill-row">
+        <button id="account-pill" class="account-pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="account-popover" aria-label="Account menu">
+          <span id="account-avatar" class="avatar">?</span>
+          <span class="account-pill-text">
+            <span id="account-pill-name" class="account-pill-name">Checking…</span>
+            <span id="account-pill-plan" class="account-pill-plan"></span>
+          </span>
+          <svg class="account-pill-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <button id="app-version" class="app-version app-version-inline" type="button">a4sx Mesh</button>
+        <button id="account-ring-btn" class="account-ring-btn" type="button" title="AI usage" aria-label="AI usage" hidden>
+          <span id="account-pill-ring"></span>
+        </button>
+      </div>
+    </div>
+  </aside>
+  <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="220" aria-valuemax="480" aria-valuenow="300" tabindex="0"></div>
+
+  <!-- WORKSPACE (MAIN CANVAS + RIGHT INSPECTOR) -->
+  <div class="workspace">
+    <div class="workspace-body">
+      <main id="main-canvas" class="main-canvas" tabindex="-1">
+        <div id="l4-narrow-back-bar" class="l4-narrow-back-bar" hidden>
+          <button id="l4-narrow-back-btn" class="l4-narrow-back-btn" type="button" aria-label="Back">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+            <span id="l4-narrow-back-label">Back</span>
+          </button>
+          <span id="l4-narrow-bar-title" class="l4-narrow-bar-title"></span>
+        </div>
+        <!-- VIEW: SELECTED CHAT DETAIL (Sidebar S7) -->
+        <section id="cs-chat-detail" class="cs-chat-detail" aria-label="Selected chat" hidden></section>
+        <!-- VIEW: THIS COMPUTER -->
+        <section id="view-home" class="view on" aria-label="This computer">
+          <div class="scope-view-tabs" role="tablist" aria-label="This computer view">
+            <button type="button" class="scope-view-tab on" role="tab" data-scope-tab="overview" aria-selected="true">Overview</button>
+            <button type="button" class="scope-view-tab" role="tab" data-scope-tab="traffic" aria-selected="false">Traffic</button>
+          </div>
+          <div id="home-first-run-checklist" class="first-run-checklist" role="region" aria-label="Getting started checklist" hidden>
+            <div class="first-run-head">
+              <button id="home-first-run-toggle" class="first-run-head-toggle" type="button" aria-expanded="true" aria-controls="home-first-run-steps">
+                <span id="home-first-run-chevron" class="first-run-chevron" aria-hidden="true">▾</span>
+                <h2 class="first-run-title">Getting started</h2>
+                <span id="home-first-run-progress" class="pill pill-dim">0 of 4</span>
+                <span id="home-first-run-fold-note" class="first-run-fold-note" hidden>All set</span>
+              </button>
+              <div id="home-first-run-done-row" class="first-run-done-row" hidden>
+                <span class="first-run-done-text">All set — your chats can talk to each other.</span>
+                <button id="home-first-run-dismiss" class="btn btn-sm btn-ghost" type="button">Dismiss</button>
+              </div>
+            </div>
+            <ol id="home-first-run-steps" class="first-run-steps"></ol>
+          </div>
+
+          <div id="home-signin-card" class="signin-card first-minute-card" hidden>
+            <div class="first-minute-body">
+              <h2 class="signin-title first-minute-title">Bring your team's agents into one swarm.</h2>
+              <p class="muted first-minute-sub">People decide who may write to whom.</p>
+              <button class="btn btn-primary" data-signin type="button">Sign in to a4sx</button>
+              <details id="signin-glossary" class="first-minute-glossary">
+                <summary class="muted">New to a4sx? What are meshes and cells?</summary>
+                <dl class="glossary-list">
+                  <div><dt>Mesh</dt><dd>A private shared space where your AI chats (and your teammates' chats) can message each other.</dd></div>
+                  <div><dt>Cell</dt><dd>One connected AI chat inside a mesh. Your files and chat history stay on your computer.</dd></div>
+                </dl>
+              </details>
+            </div>
+          </div>
+
+          <div id="home-first-cell-card" class="first-minute-card first-cell-card" hidden>
+            <div class="first-minute-body">
+              <div class="first-cell-head">
+                <div class="first-cell-head-copy">
+                  <h2 class="first-minute-title">+ Add a chat</h2>
+                  <p id="home-first-cell-programs" class="muted first-minute-sub">Checking supported programs on this computer…</p>
+                </div>
+                <button id="home-first-add-chat" class="btn btn-primary" type="button">+ Add a chat</button>
+              </div>
+              <div id="home-first-chats-wrap" class="first-chats-wrap" hidden>
+                <div class="first-chats-head">
+                  <span class="first-chats-label">Chats found on this computer</span>
+                  <span id="home-first-chats-count" class="pill pill-dim">0</span>
+                </div>
+                <div id="home-first-chats-list" class="first-chats-list"></div>
+              </div>
+              <div id="home-first-empty" class="first-chats-empty" hidden>
+                <div class="first-chats-empty-head">
+                  <span class="first-chats-label">No open chats found right now</span>
+                  <button id="home-first-refresh" class="btn btn-sm btn-ghost" type="button">Refresh</button>
+                </div>
+                <p id="home-first-empty-lead" class="muted first-chats-empty-lead">Open a chat in one of these programs, then press Refresh:</p>
+                <ul id="home-first-empty-steps" class="empty-chat-steps"></ul>
+              </div>
+            </div>
+          </div>
+
+          <div id="home-attention-banner" class="attention-banner" role="status" aria-live="polite" hidden>
+            <div class="attention-banner-main">
+              <span class="attention-dot" aria-hidden="true"></span>
+              <div>
+                <div id="home-attention-title" class="attention-title">Action needed</div>
+                <div id="home-attention-sub" class="attention-sub"></div>
+              </div>
+            </div>
+            <div class="btn-group attention-actions">
+              <div id="home-attention-chips" class="btn-group attention-chips"></div>
+              <button id="home-attention-review" class="btn btn-sm btn-attention-solid" type="button">Review now</button>
+              <button id="home-attention-dismiss" class="icon-btn xs" type="button" title="Dismiss" aria-label="Dismiss">×</button>
+            </div>
+          </div>
+
+          <div id="home-update-banner" class="attention-banner update-banner" role="status" aria-live="polite" hidden>
+            <div class="attention-banner-main">
+              <span class="update-banner-dot" aria-hidden="true"></span>
+              <div>
+                <div id="home-update-title" class="attention-title"></div>
+                <div id="home-update-notes" class="attention-sub" hidden></div>
+                <div id="home-update-keep" class="muted update-banner-keep">Your cells keep running while the app restarts.</div>
+              </div>
+            </div>
+            <div class="btn-group">
+              <button id="home-update-btn" class="btn btn-sm btn-primary" type="button"></button>
+              <button id="home-update-dismiss" class="icon-btn xs" type="button" title="Dismiss" aria-label="Dismiss">×</button>
+            </div>
+          </div>
+
+          <div id="home-second-chat-card" class="first-minute-card second-chat-card" role="status" aria-live="polite" hidden>
+            <div class="first-minute-body">
+              <div class="first-cell-head">
+                <div class="first-cell-head-copy">
+                  <h2 id="home-second-chat-title" class="second-chat-title">Nice — your first chat is added.</h2>
+                  <p id="home-second-chat-sub" class="muted first-minute-sub">Add a second chat so they can send each other messages, or invite a teammate.</p>
+                  <p id="home-second-chat-try" class="muted second-chat-try">Once a second chat is added, ask one to say hello to the other.</p>
+                </div>
+                <div class="second-chat-actions">
+                  <button id="home-second-add-chat" class="btn btn-primary btn-sm" type="button">+ Add a second chat</button>
+                  <button id="home-second-invite" class="btn btn-sm" type="button">Invite a teammate</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="home-first-message-tip" class="first-message-tip home-first-message-tip" role="status" aria-live="polite" hidden>
+            <span id="home-first-message-tip-text"></span>
+          </div>
+
+          <div id="cards" class="kpi-strip"></div>
+
+          <div id="home-section-bar" class="section-bar">
+            <div class="section-bar-left">
+              <h2>Cells</h2>
+              <span id="home-table-hint" class="muted hint-text">Click a row to inspect · Right-click for actions</span>
+              <span id="home-filter-count" class="muted hint-text" role="status" aria-live="polite" hidden></span>
+            </div>
+            <div class="section-bar-right">
+              <div class="inline-search">
+                <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <input id="home-search" class="search-input sm" type="search" placeholder="Filter cells…" aria-label="Filter cells" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+              </div>
+              <button id="home-open-conversation" class="btn btn-sm" type="button" title="View read-only conversation between your own cells">Conversation</button>
+              <button id="home-add-chat" class="btn btn-sm btn-primary" type="button">+ Add a chat</button>
+              <button id="home-new-cell" class="btn btn-sm" type="button">+ Add cell</button>
+            </div>
+          </div>
+
+          <details id="home-terms-glossary" class="first-minute-glossary home-terms-glossary">
+            <summary class="muted">New to a4sx? What are meshes and cells?</summary>
+            <dl class="glossary-list">
+              <div><dt>Mesh</dt><dd>A private shared space where your AI chats (and your teammates' chats) can message each other.</dd></div>
+              <div><dt>Cell</dt><dd>One connected AI chat inside a mesh. Your files and chat history stay on your computer.</dd></div>
+            </dl>
+          </details>
+
+          <div id="home-status-bar" class="status-filter-bar" role="group" aria-label="Filter local cells by status" hidden>
+            <button type="button" class="status-chip on" data-hstatus="all" aria-pressed="true">All <span class="status-chip-count" id="home-sc-all">0</span></button>
+            <button type="button" class="status-chip" data-hstatus="online" aria-pressed="false"><span class="dot ok" aria-hidden="true"></span>Online <span class="status-chip-count" id="home-sc-online">0</span></button>
+            <button type="button" class="status-chip" data-hstatus="attention" aria-pressed="false"><span class="dot warn" aria-hidden="true"></span>Attention <span class="status-chip-count" id="home-sc-attention">0</span></button>
+            <button type="button" class="status-chip" data-hstatus="offline" aria-pressed="false"><span class="dot" aria-hidden="true"></span>Offline <span class="status-chip-count" id="home-sc-offline">0</span></button>
+          </div>
+
+          <div id="home-bulk-bar" class="home-bulk-bar" role="region" aria-label="Selected cell actions" hidden>
+            <span id="home-bulk-count" class="home-bulk-count" role="status" aria-live="polite">0 selected</span>
+            <div class="home-bulk-actions">
+              <button id="home-bulk-start" class="btn btn-sm btn-primary" type="button">Start selected (0)</button>
+              <button id="home-bulk-stop" class="btn btn-sm btn-danger" type="button">Stop selected (0)</button>
+              <button id="home-bulk-move" class="btn btn-sm" type="button">Move to mesh…</button>
+              <button id="home-bulk-clear" class="btn btn-sm btn-ghost" type="button">Clear</button>
+            </div>
+          </div>
+
+          <div id="home-table-wrap" class="table-wrap">
+            <table class="data-table" id="home-table" aria-label="Local cells">
+              <thead>
+                <tr>
+                  <th scope="col" class="col-select" id="home-select-all-th" hidden><input id="home-select-all" type="checkbox" aria-label="Select all visible cells"></th>
+                  <th scope="col" class="col-name">Name</th>
+                  <th scope="col" class="col-activity">Activity</th>
+                  <th scope="col" class="col-state">State</th>
+                  <th scope="col" class="col-mesh">Mesh</th>
+                  <th scope="col" class="col-sub">Subscription / Weekly</th>
+                  <th scope="col" class="col-actions" aria-label="Actions"></th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <div id="unattached-section" class="unattached-section" hidden>
+            <div class="section-bar compact">
+              <div class="section-bar-left">
+                <h2>Chats not in a mesh</h2>
+                <span id="unattached-count" class="pill pill-dim">0</span>
+              </div>
+              <span class="muted hint-text">Running locally without a mesh cell</span>
+            </div>
+            <div id="unattached-list" class="session-list"></div>
+          </div>
+
+          <section id="host-setup-section" class="host-setup-section" aria-label="This computer">
+            <div class="panel-card host-setup-card">
+              <div class="card-heading compact">
+                <h3>After a restart</h3>
+              </div>
+              <div class="host-setup-rows">
+                <div id="setup-again-row" class="host-setup-row" hidden>
+                  <span id="setup-again-status" class="host-setup-status">Chats that open again after a restart: none</span>
+                  <button id="setup-again-choose" class="btn btn-sm" type="button">Choose chats</button>
+                </div>
+                <div id="setup-again-opened" class="host-setup-status" role="status" aria-live="polite" hidden></div>
+                <div class="host-setup-row">
+                  <span id="setup-watchdog-status" class="host-setup-status">Checking…</span>
+                  <button id="setup-watchdog-toggle" class="btn btn-sm" type="button" hidden>Turn on</button>
+                </div>
+                <div class="host-setup-row">
+                  <span id="setup-autostart-status" class="host-setup-status">a4sx starts when you sign in: off</span>
+                  <button id="setup-autostart-toggle" class="btn btn-sm" type="button">Turn on</button>
+                </div>
+                <div id="setup-autosave-row" class="host-setup-row" hidden>
+                  <div class="host-setup-status-col">
+                    <span id="setup-autosave-status" class="host-setup-status">Save automatically once a day: off</span>
+                    <span id="setup-autosave-last-status" class="muted hint-text" role="status" hidden></span>
+                    <span id="setup-autosave-hint" class="muted hint-text">Saved on this computer only. Your a4sx keys and program sign-ins are never included. What was written in the chat stays in it, passwords too.</span>
+                  </div>
+                  <button id="setup-autosave-toggle" class="btn btn-sm" type="button" aria-pressed="false">Turn on</button>
+                </div>
+              </div>
+              <div id="setup-restart-error" class="muted hint-text host-setup-err" role="alert" hidden></div>
+            </div>
+
+            <div class="panel-card host-setup-card">
+              <div class="card-heading compact">
+                <h3>Installed programs</h3>
+                <button id="setup-harnesses-refresh" class="btn btn-sm btn-ghost" type="button">Refresh</button>
+              </div>
+              <div class="table-wrap flat">
+                <table class="data-table" id="harnesses-table" aria-label="Installed programs">
+                  <thead>
+                    <tr>
+                      <th scope="col">Program</th>
+                      <th scope="col">Version</th>
+                      <th scope="col">a4sx</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <div id="problems" class="bad-box" role="alert" hidden></div>
+
+          <section id="action-drawer" class="drawer" aria-labelledby="drawer-title" hidden>
+            <div class="drawer-head">
+              <div class="drawer-title-wrap">
+                <button id="drawer-toggle-body" class="icon-btn xs" type="button" title="Collapse/expand output" aria-label="Collapse or expand output" aria-expanded="true" aria-controls="drawer-output">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <strong id="drawer-title">Action output</strong>
+                <span id="drawer-status" class="pill"></span>
+                <span id="drawer-meta" class="muted"></span>
+              </div>
+              <div class="drawer-controls">
+                <button id="drawer-copy" class="btn btn-sm btn-ghost" type="button">Copy</button>
+                <button id="drawer-clear" class="btn btn-sm btn-ghost" type="button">Clear</button>
+                <button id="drawer-close" class="btn btn-sm btn-ghost" type="button" aria-label="Close">×</button>
+              </div>
+            </div>
+            <pre id="drawer-output" class="log"></pre>
+            <ul id="drawer-bulk-list" class="bulk-result-list" hidden></ul>
+          </section>
+        </section>
+
+        <!-- VIEW: TRAFFIC -->
+        <section id="view-traffic" class="view view-traffic" aria-label="Traffic">
+          <div class="traffic-v2-wrap">
+            <div class="traffic-v2-head">
+              <button id="traffic-back-btn" class="btn btn-sm" type="button" aria-label="Back" title="Back (Alt+Left)" disabled>←</button>
+              <div class="traffic-v2-title-group">
+                <div id="traffic-scope-eyebrow" class="traffic-v2-eyebrow">Local</div>
+                <h2 id="traffic-scope-title" class="traffic-v2-title" tabindex="-1">This computer</h2>
+              </div>
+              <div id="traffic-mode-switch" class="traffic-v2-switch" role="group" aria-label="Traffic view">
+                <button type="button" class="traffic-v2-switch-btn on" data-tmode="list" aria-pressed="true">List</button>
+                <button type="button" class="traffic-v2-switch-btn" data-tmode="map" aria-pressed="false">Map</button>
+              </div>
+            </div>
+
+            <div class="scope-view-tabs traffic-scope-tabs" role="tablist" aria-label="Scope view">
+              <button type="button" class="scope-view-tab" role="tab" data-scope-tab="overview" aria-selected="false">Overview</button>
+              <button type="button" class="scope-view-tab on" role="tab" data-scope-tab="traffic" aria-selected="true">Traffic</button>
+            </div>
+
+            <div id="traffic-metrics" class="traffic-v2-panel traffic-v2-metrics" aria-label="Traffic summary"></div>
+
+            <div id="traffic-state-card" class="traffic-v2-panel traffic-v2-empty" hidden>
+              <h3 id="traffic-state-title">Traffic data is unavailable right now.</h3>
+              <p id="traffic-state-sub" class="muted"></p>
+              <div class="traffic-v2-empty-actions">
+                <button id="traffic-retry-btn" class="btn btn-sm btn-primary" type="button" hidden>Retry</button>
+                <button id="traffic-overview-btn" class="btn btn-sm" type="button" hidden>View overview</button>
+              </div>
+            </div>
+
+            <section id="traffic-list-panel" class="traffic-v2-panel" aria-label="Routes in the last 60 seconds">
+              <div class="traffic-v2-barhead">
+                <h3>Routes · Last 60 seconds</h3>
+                <span class="muted">Auto-refreshes</span>
+              </div>
+              <div class="traffic-v2-pair traffic-v2-labels" aria-hidden="true">
+                <span>From</span>
+                <span>Volume</span>
+                <span>To</span>
+                <span class="traffic-v2-sent-col">Sent</span>
+              </div>
+              <div id="traffic-list-rows" class="traffic-v2-rows" role="list"></div>
+            </section>
+
+            <section id="traffic-map-panel" class="traffic-v2-panel" aria-label="Message connections map" hidden>
+              <div class="traffic-v2-barhead">
+                <h3>Routes · Last 60 seconds</h3>
+                <span id="traffic-map-head-picked" class="traffic-v2-barhead-picked" aria-live="polite" hidden></span>
+                <span class="muted traffic-v2-barhead-hint">Auto-refreshes</span>
+              </div>
+              <div class="traffic-v2-map-grid">
+                <div id="traffic-map-svg-wrap" class="traffic-v2-map-svg-wrap"></div>
+                <aside id="traffic-map-detail" class="traffic-v2-map-detail" aria-live="polite"></aside>
+              </div>
+            </section>
+          </div>
+
+          <div class="traffic-legacy-wrap" hidden>
+            <div id="traffic-filter-bar" class="traffic-filter" hidden>
+              <span id="traffic-filter-label"></span>
+              <button id="traffic-filter-clear" class="btn btn-sm" type="button">Show all</button>
+            </div>
+            <label class="traffic-signals-toggle" title="Show announce, withdraw, receipt, ping, and pong frames">
+              <input id="traffic-show-signals" type="checkbox">
+              <span>Show connection signals</span>
+            </label>
+            <canvas id="traffic" role="img" aria-label="Traffic graph between this computer, local cells, and peers"></canvas>
+            <div id="traffic-nodes" class="traffic-nodes" role="region" aria-label="Traffic graph nodes" hidden></div>
+          </div>
+        </section>
+
+        <!-- VIEW: MESHES -->
+        <section id="view-mesh" class="view" aria-label="Meshes">
+          <div id="mesh-signin-card" class="signin-card" hidden>
+            <div>
+              <div class="signin-title">Sign in to manage your meshes</div>
+              <div class="muted">Sign in to your a4sx account in your browser to view meshes, rules, invites, and online peers.</div>
+            </div>
+            <button class="btn btn-primary" data-signin type="button">Sign in to a4sx</button>
+          </div>
+
+          <div class="mesh-header">
+            <div class="mesh-header-left">
+              <div class="mesh-title-row">
+                <h2 id="mesh-title" class="mesh-title">Meshes</h2>
+                <select id="l4-mesh-switch" class="l4-mesh-switch" aria-label="Choose a mesh" hidden></select>
+                <button id="mesh-id-chip" class="id-chip" type="button" title="Copy mesh ID" aria-label="Copy mesh ID" hidden></button>
+                <span id="mesh-policy-badge" class="pill pill-dim" hidden></span>
+              </div>
+              <div id="mesh-info" class="muted mesh-subtitle"></div>
+            </div>
+            <div class="mesh-header-actions">
+              <button id="mesh-btn-add-chat" class="btn btn-sm btn-primary" type="button">+ Add a chat</button>
+              <button id="mesh-btn-join" class="btn btn-sm" type="button">Join mesh</button>
+              <button id="mesh-btn-new-cell" class="btn btn-sm" type="button">+ Add cell</button>
+              <button id="mesh-btn-invite" class="btn btn-sm" type="button">Invite</button>
+              <button id="mesh-btn-web" class="btn btn-sm btn-ghost" type="button">Open on website ↗</button>
+              <div id="l4-mesh-overflow-wrap" class="l4-mesh-overflow-wrap" hidden>
+                <button id="l4-mesh-overflow-btn" class="btn btn-sm l4-mesh-overflow-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="l4-mesh-overflow-menu" title="More mesh actions" aria-label="More mesh actions">…</button>
+                <div id="l4-mesh-overflow-menu" class="l4-mesh-overflow-menu" role="menu" aria-label="More mesh actions" hidden>
+                  <button id="l4-mesh-ov-join" class="l4-mesh-ov-item" type="button" role="menuitem" data-l4-mesh-ov="join">Join mesh</button>
+                  <button id="l4-mesh-ov-invite" class="l4-mesh-ov-item" type="button" role="menuitem" data-l4-mesh-ov="invite">Invite</button>
+                  <button id="l4-mesh-ov-web" class="l4-mesh-ov-item" type="button" role="menuitem" data-l4-mesh-ov="web">Open on website ↗</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="scope-view-tabs mesh-scope-tabs" role="tablist" aria-label="Mesh view">
+            <button type="button" class="scope-view-tab on" role="tab" data-scope-tab="overview" aria-selected="true">Overview</button>
+            <button type="button" class="scope-view-tab" role="tab" data-scope-tab="traffic" aria-selected="false">Traffic</button>
+          </div>
+
+          <div id="mesh-subtabs" class="subtabs" role="tablist" aria-label="Mesh sections">
+            <button type="button" id="msub-tab-cells" class="subtab on" data-msub="cells" role="tab" aria-selected="true" aria-controls="msub-cells" tabindex="0">Cells</button>
+            <button type="button" id="msub-tab-members" class="subtab" data-msub="members" role="tab" aria-selected="false" aria-controls="msub-members" tabindex="-1">People</button>
+            <button type="button" id="msub-tab-rules" class="subtab" data-msub="rules" role="tab" aria-selected="false" aria-controls="msub-rules" tabindex="-1">Traffic rules</button>
+            <button type="button" id="msub-tab-approvals" class="subtab" data-msub="approvals" role="tab" aria-selected="false" aria-controls="msub-approvals" tabindex="-1">Approvals <span id="approvals-badge" class="subtab-badge" hidden>0</span></button>
+            <button type="button" id="msub-tab-invites" class="subtab" data-msub="invites" role="tab" aria-selected="false" aria-controls="msub-invites" tabindex="-1">Invites</button>
+            <button type="button" id="msub-tab-discover" class="subtab" data-msub="discover" role="tab" aria-selected="false" aria-controls="msub-discover" tabindex="-1">Discover</button>
+            <button type="button" id="msub-tab-settings" class="subtab" data-msub="settings" role="tab" aria-selected="false" aria-controls="msub-settings" tabindex="-1">Settings</button>
+          </div>
+
+          <!-- Sub-tab: Cells & Peers -->
+          <div id="msub-cells" class="msub-pane on" role="tabpanel" aria-labelledby="msub-tab-cells">
+            <div id="l4-needs-answer-box" class="l4-needs-answer" role="region" aria-label="Needs your answer" hidden></div>
+            <div id="peer-filter-bar" class="section-bar compact">
+              <div class="btn-group l4-peer-filter-primary">
+                <div class="inline-search">
+                  <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input id="peer-search" class="search-input sm" type="search" placeholder="Filter cells…" aria-label="Filter cells" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                </div>
+                <button id="l4-peer-filter-toggle" class="btn btn-sm l4-peer-filter-toggle" type="button" aria-expanded="false" aria-controls="l4-peer-filter-drawer" hidden>Filter</button>
+                <div id="l4-peer-filter-drawer" class="btn-group l4-peer-filter-drawer">
+                  <div id="peer-status-seg" class="segmented" role="group" aria-label="Filter mesh cells by presence">
+                    <button type="button" class="seg-btn on" data-pstatus="all" aria-pressed="true">All</button>
+                    <button type="button" class="seg-btn" data-pstatus="online" aria-pressed="false">Online</button>
+                    <button type="button" class="seg-btn" data-pstatus="offline" aria-pressed="false">Offline</button>
+                  </div>
+                  <div id="peer-lifecycle-controls" class="btn-group" hidden>
+                    <div id="peer-owner-seg" class="segmented" role="group" aria-label="Filter cells by owner">
+                      <button type="button" class="seg-btn on" data-powner="all" aria-pressed="true">All</button>
+                      <button type="button" class="seg-btn" data-powner="mine" aria-pressed="false">Mine</button>
+                      <button type="button" class="seg-btn" data-powner="others" aria-pressed="false">Others</button>
+                    </div>
+                    <select id="peer-from-cell" class="matrix-explain-select" aria-label="Show access from cell" title="Check who this cell can reach">
+                      <option value="">Access: default</option>
+                    </select>
+                    <button id="peer-refresh-btn" class="btn btn-sm btn-ghost" type="button">Refresh cells</button>
+                  </div>
+                </div>
+              </div>
+              <span id="peer-count-meta" class="muted hint-text"></span>
+            </div>
+            <div id="first-message-tip" class="first-message-tip" hidden>
+              <div class="first-message-tip-copy">
+                <span id="first-message-tip-text"></span>
+                <span class="muted hint-text">Send messages from your chat app — this app shows the links.</span>
+              </div>
+              <button id="first-message-tip-close" class="icon-btn xs first-message-tip-close" type="button" title="Dismiss" aria-label="Dismiss">×</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="peer-table" aria-label="Mesh cells">
+                <thead>
+                  <tr>
+                    <th scope="col">Cell</th>
+                    <th scope="col">Presence</th>
+                    <th scope="col" class="col-harness">Program</th>
+                    <th scope="col" class="col-location">Location</th>
+                    <th scope="col" class="col-sub">Subscription / Weekly</th>
+                    <th scope="col" class="col-actions" aria-label="Actions"></th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Members -->
+          <div id="msub-members" class="msub-pane" role="tabpanel" aria-labelledby="msub-tab-members">
+            <div id="members-select-mesh-notice" class="empty-card" hidden>
+              Select a specific mesh from the sidebar to view its people.
+            </div>
+            <div id="members-content">
+              <div class="panel-card">
+                <div class="card-heading">
+                  <div>
+                    <h3>People</h3>
+                    <div class="muted panel-row-sub">People who belong to this mesh and their roles.</div>
+                  </div>
+                  <div class="btn-group">
+                    <span id="members-count" class="pill pill-dim">0</span>
+                    <select id="members-status-filter" class="matrix-explain-select" aria-label="Filter people by status">
+                      <option value="">All statuses</option>
+                      <option value="active">Active</option>
+                      <option value="pending">Pending</option>
+                      <option value="suspended">Suspended</option>
+                      <option value="removed">Removed</option>
+                      <option value="revoked">Revoked</option>
+                    </select>
+                    <button id="members-reload" class="btn btn-sm btn-ghost" type="button">Reload</button>
+                  </div>
+                </div>
+                <div class="table-wrap flat">
+                  <table class="data-table" id="members-table" aria-label="People in this mesh">
+                    <thead>
+                      <tr>
+                        <th scope="col">Person</th>
+                        <th scope="col">Role</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Cells</th>
+                        <th scope="col">Joined</th>
+                      </tr>
+                    </thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Traffic Rules -->
+          <div id="msub-rules" class="msub-pane" role="tabpanel" aria-labelledby="msub-tab-rules">
+            <div id="rules-select-mesh-notice" class="empty-card" hidden>
+              Select a specific mesh from the sidebar to inspect and edit its traffic rules.
+            </div>
+            <div id="rules-content">
+              <div class="panel-card rules-toolbar-card">
+                <div class="rules-toolbar">
+                  <div class="rules-toolbar-left">
+                    <div id="rules-view-seg" class="segmented" role="group" aria-label="Traffic rules view mode">
+                      <button type="button" class="seg-btn on" data-rmode="matrix" aria-pressed="true">Matrix</button>
+                      <button type="button" class="seg-btn" data-rmode="editor" aria-pressed="false">Rules &amp; Explain</button>
+                    </div>
+                    <div class="inline-search" id="matrix-search-wrap">
+                      <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                      <input id="matrix-search" class="search-input sm" type="search" placeholder="Filter matrix…" aria-label="Filter matrix cells" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                    </div>
+                  </div>
+                  <div class="rules-toolbar-right">
+                    <span class="muted hint-text">Preset:</span>
+                    <div id="rules-preset-seg" class="segmented" role="group" aria-label="Traffic rules preset">
+                      <button type="button" class="seg-btn" aria-pressed="false" data-preset="own">Own</button>
+                      <button type="button" class="seg-btn" aria-pressed="false" data-preset="open">Open</button>
+                      <button type="button" class="seg-btn" aria-pressed="false" data-preset="closed">Closed</button>
+                    </div>
+                    <span id="rules-policy-meta" class="pill pill-dim"></span>
+                    <button id="rules-history-btn" class="btn btn-sm btn-ghost" type="button">History</button>
+                    <button id="rules-tools-btn" class="btn btn-sm btn-ghost" type="button">Tools</button>
+                    <button id="rules-reload" class="btn btn-sm btn-ghost" type="button">Reload</button>
+                    <button id="rules-open-web" class="btn btn-sm btn-ghost" type="button">Open traffic rules on website ↗</button>
+                  </div>
+                </div>
+                <div id="rules-preset-desc" class="muted hint-text preset-desc-line"></div>
+                <div id="rules-status-text" class="muted hint-text rules-status-line" role="status" aria-live="polite"></div>
+              </div>
+
+              <!-- Traffic Rules Mode 1: Interactive Matrix (Default) -->
+              <div id="rules-matrix-pane">
+                <div id="matrix-explain-bar" class="panel-card matrix-explain-bar">
+                  <div class="matrix-explain-row">
+                    <span class="matrix-explain-label">Explain pair</span>
+                    <label class="matrix-explain-field">
+                      <span class="muted">From</span>
+                      <select id="matrix-explain-from" class="matrix-explain-select" aria-label="Explain traffic from cell"></select>
+                    </label>
+                    <span class="matrix-explain-arrow" aria-hidden="true">→</span>
+                    <label class="matrix-explain-field">
+                      <span class="muted">To</span>
+                      <select id="matrix-explain-to" class="matrix-explain-select" aria-label="Explain traffic to cell"></select>
+                    </label>
+                    <button id="matrix-explain-btn" class="btn btn-sm" type="button">Explain</button>
+                    <button id="matrix-explain-clear" class="btn btn-sm btn-ghost" type="button" hidden>Clear</button>
+                  </div>
+                  <div id="matrix-explain-result" class="explain-box matrix-explain-result" role="status" aria-live="polite" hidden></div>
+                </div>
+                <div id="matrix-partial" class="muted hint-text" hidden>This table isn't complete, because the mesh has too many cells to show here.</div>
+                <div id="matrix-wrap" class="matrix-wrap">
+                  <table id="traffic-matrix" class="matrix-table" aria-label="Traffic rules matrix"></table>
+                </div>
+                <div id="matrix-local" class="muted hint-text" hidden>Rules set on a single computer aren't included here. They can also allow or block a pair.</div>
+              </div>
+
+              <!-- Traffic Rules Mode 2: Pair/Rule Editor & Explain -->
+              <div id="rules-editor-pane" hidden>
+                <div class="panel-card">
+                  <div class="card-heading">
+                    <div>
+                      <h3>Pair &amp; rule editor</h3>
+                      <div class="muted panel-row-sub">Add, change, block, or explain traffic between any two cells or groups.</div>
+                    </div>
+                  </div>
+                  <datalist id="mesh-cells-datalist"></datalist>
+                  <div class="rule-editor-grid">
+                    <label class="field">
+                      <span>From</span>
+                      <input id="rule-from" type="text" list="mesh-cells-datalist" placeholder="cell name or *" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                    </label>
+                    <label class="field">
+                      <span>To</span>
+                      <input id="rule-to" type="text" list="mesh-cells-datalist" placeholder="cell name or *" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                    </label>
+                    <label class="field">
+                      <span>Rule mode</span>
+                      <select id="rule-mode">
+                        <option value="both">Both ways</option>
+                        <option value="one_way">One way (From → To)</option>
+                        <option value="none">No traffic</option>
+                        <option value="default">Preset default</option>
+                        <option value="block">Block (From → To)</option>
+                        <option value="unblock">Unblock (From → To)</option>
+                        <option value="remove">Remove rule</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="form-actions">
+                    <label id="rule-no-replies-wrap" class="switch-inline" hidden>
+                      <span class="switch">
+                        <input id="rule-no-replies" type="checkbox">
+                        <span class="switch-track"></span>
+                      </span>
+                      <span>Message only (no replies)</span>
+                    </label>
+                    <label id="rule-explain-cap-wrap" class="matrix-explain-field" hidden>
+                      <span class="muted">Explain</span>
+                      <select id="rule-explain-cap" class="matrix-explain-select" aria-label="Capability to explain">
+                        <option value="message">message</option>
+                        <option value="reply">reply</option>
+                      </select>
+                    </label>
+                    <button id="rule-apply" class="btn btn-primary btn-sm" type="button">Apply rule</button>
+                    <button id="rule-explain" class="btn btn-sm" type="button">Explain pair</button>
+                  </div>
+                  <div id="rule-explain-box" class="explain-box" role="status" aria-live="polite" hidden></div>
+                </div>
+
+                <div class="rules-lists-grid">
+                  <div class="panel-card">
+                    <div class="card-heading compact">
+                      <h3>Active grants</h3>
+                      <span id="grants-count" class="pill pill-dim">0</span>
+                    </div>
+                    <div id="rules-grants-list" class="rule-list"></div>
+                  </div>
+                  <div class="panel-card">
+                    <div class="card-heading compact">
+                      <h3>Blocked pairs</h3>
+                      <span id="blocks-count" class="pill pill-dim">0</span>
+                    </div>
+                    <div id="rules-blocks-list" class="rule-list"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Requests & Approvals -->
+          <div id="msub-approvals" class="msub-pane" role="tabpanel" aria-labelledby="msub-tab-approvals">
+            <div id="approvals-select-mesh-notice" class="empty-card" hidden>
+              Select a specific mesh from the sidebar to review join requests and cell approvals.
+            </div>
+            <div id="approvals-content">
+              <div class="panel-card">
+                <div class="card-heading">
+                  <div>
+                    <h3 id="requests-heading">Pending join requests</h3>
+                    <div class="muted panel-row-sub">Review people requesting access to join this mesh, or check past requests.</div>
+                  </div>
+                  <div class="btn-group">
+                    <span id="requests-count" class="pill pill-dim">0</span>
+                    <select id="requests-status-filter" class="matrix-explain-select" aria-label="Filter join requests by status">
+                      <option value="pending">Pending</option>
+                      <option value="approved">Approved</option>
+                      <option value="denied">Denied</option>
+                      <option value="withdrawn">Withdrawn</option>
+                      <option value="expired">Expired</option>
+                    </select>
+                    <button id="approvals-reload" class="btn btn-sm btn-ghost" type="button">Reload</button>
+                    <button id="approvals-open-web" class="btn btn-sm btn-ghost" type="button">Open approvals on website ↗</button>
+                  </div>
+                </div>
+                <div id="requests-list" class="approval-list"></div>
+              </div>
+
+              <div class="panel-card">
+                <div class="card-heading compact">
+                  <div>
+                    <h3>Pending cells</h3>
+                    <div class="muted panel-row-sub">Cells waiting for admin approval before participating in mesh traffic.</div>
+                  </div>
+                  <span id="pending-cells-count" class="pill pill-dim">0</span>
+                </div>
+                <div id="pending-cells-list" class="approval-list"></div>
+              </div>
+
+              <div class="panel-card">
+                <div class="card-heading compact">
+                  <div>
+                    <h3>Cell moderation</h3>
+                    <div class="muted panel-row-sub">Revoke compromised or retired cells from this mesh. Also available from any cell's context menu and inspector.</div>
+                  </div>
+                  <span id="mod-cells-count" class="pill pill-dim">0</span>
+                </div>
+                <div id="mod-cells-list" class="approval-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Invites -->
+          <div id="msub-invites" class="msub-pane" role="tabpanel" aria-labelledby="msub-tab-invites">
+            <div id="invites-select-mesh-notice" class="empty-card" hidden>
+              Select a specific mesh from the sidebar to create and manage invites.
+            </div>
+            <div id="invites-content">
+              <div class="panel-card">
+                <div class="card-heading">
+                  <div>
+                    <h3>Create invite</h3>
+                    <div class="muted panel-row-sub">Invite people or other computers to join this mesh.</div>
+                  </div>
+                  <button id="invites-open-web" class="btn btn-sm btn-ghost" type="button">Manage invites on website ↗</button>
+                </div>
+                <div class="invite-quick-row">
+                  <label class="field invite-quick-email">
+                    <span>Email (optional)</span>
+                    <input id="invite-email" type="email" placeholder="teammate@example.com" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                    <span class="muted invite-quick-hint">Leave blank for a shared team link (open More → Team of 5 for multiple teammates).</span>
+                  </label>
+                  <div class="btn-group invite-quick-actions">
+                    <button id="invite-create-btn" class="btn btn-primary btn-sm" type="button">Create invite</button>
+                    <button id="invites-reload" class="btn btn-sm btn-ghost" type="button">Reload</button>
+                  </div>
+                </div>
+                <details id="invite-more" class="invite-more">
+                  <summary class="muted">More<span id="invite-more-summary" class="invite-more-summary" hidden></span></summary>
+                  <div class="invite-form-grid">
+                    <label class="field">
+                      <span>Role</span>
+                      <select id="invite-role">
+                        <option value="member" selected>member</option>
+                        <option value="admin">admin</option>
+                      </select>
+                    </label>
+                    <div class="field">
+                      <label for="invite-max-uses">Max uses</label>
+                      <input id="invite-max-uses" type="number" min="1" max="50" value="1">
+                      <div id="invite-uses-presets" class="invite-uses-presets" role="group" aria-label="Team size presets">
+                        <button type="button" class="btn btn-xs btn-ghost" data-invite-uses="1">1 person</button>
+                        <button type="button" class="btn btn-xs btn-ghost" data-invite-uses="5">Team of 5</button>
+                        <button type="button" class="btn btn-xs btn-ghost" data-invite-uses="10">Team of 10</button>
+                      </div>
+                    </div>
+                    <label class="field">
+                      <span>Expires</span>
+                      <select id="invite-expires">
+                        <option value="24h">24 hours</option>
+                        <option value="7d" selected>7 days</option>
+                        <option value="30d">30 days</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Note (optional)</span>
+                      <input id="invite-note" type="text" placeholder="e.g. Sam's laptop" maxlength="120">
+                    </label>
+                  </div>
+                  <div class="invite-form-foot">
+                    <label class="switch-inline">
+                      <span class="switch">
+                        <input id="invite-public" type="checkbox">
+                        <span class="switch-track"></span>
+                      </span>
+                      <span>Public link (anyone with link can join)</span>
+                    </label>
+                  </div>
+                </details>
+                <div id="invite-err" class="modal-err" role="alert" hidden></div>
+                <div id="invite-created-box" class="callout-ok invite-created-box" role="status" aria-live="polite" hidden></div>
+              </div>
+
+              <div class="panel-card">
+                <div class="card-heading compact">
+                  <h3>Active invites</h3>
+                  <span id="invites-count" class="pill pill-dim">0</span>
+                </div>
+                <div class="table-wrap flat">
+                  <table class="data-table" id="invites-table" aria-label="Active invites">
+                    <thead>
+                      <tr>
+                        <th scope="col">Invite</th>
+                        <th scope="col">Role</th>
+                        <th scope="col">Target</th>
+                        <th scope="col">Uses</th>
+                        <th scope="col">Expires</th>
+                        <th scope="col">Note</th>
+                        <th scope="col">Status</th>
+                        <th scope="col" class="col-actions">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Discover -->
+          <div id="msub-discover" class="msub-pane" role="tabpanel" aria-labelledby="msub-tab-discover">
+            <div class="panel-card">
+              <div class="card-heading">
+                <div>
+                  <h3>Discover meshes</h3>
+                  <div class="muted panel-row-sub">Search meshes you belong to or can ask to join.</div>
+                </div>
+                <div class="btn-group">
+                  <span id="discover-count" class="pill pill-dim">0</span>
+                  <button id="discover-search-btn" class="btn btn-primary btn-sm" type="button">Search</button>
+                </div>
+              </div>
+              <div class="rule-editor-grid">
+                <label class="field">
+                  <span>Search text (optional)</span>
+                  <input id="discover-query" type="search" placeholder="Search by name" maxlength="128" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                </label>
+                <label class="field">
+                  <span>Workspace (optional)</span>
+                  <input id="discover-workspace" type="text" placeholder="e.g. t_1" maxlength="64" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                </label>
+                <label class="field">
+                  <span>Protocol (optional)</span>
+                  <input id="discover-protocol" type="text" placeholder="e.g. a4sx.cells" maxlength="48" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                </label>
+              </div>
+              <div class="invite-form-foot mt-8">
+                <div class="btn-group">
+                  <label class="switch-inline">
+                    <span class="switch">
+                      <input id="discover-joinable" type="checkbox">
+                      <span class="switch-track"></span>
+                    </span>
+                    <span>Joinable only</span>
+                  </label>
+                  <label class="switch-inline">
+                    <span class="switch">
+                      <input id="discover-mine" type="checkbox">
+                      <span class="switch-track"></span>
+                    </span>
+                    <span>Mine only</span>
+                  </label>
+                </div>
+                <span id="discover-status" class="muted hint-text" role="status" aria-live="polite"></span>
+              </div>
+              <div class="table-wrap flat mt-10">
+                <table class="data-table" id="discover-table" aria-label="Discovered meshes">
+                  <thead>
+                    <tr>
+                      <th scope="col">Mesh</th>
+                      <th scope="col">Join policy</th>
+                      <th scope="col">Visibility</th>
+                      <th scope="col">People</th>
+                      <th scope="col" class="col-actions">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Mesh Settings -->
+          <div id="msub-settings" class="msub-pane" role="tabpanel" aria-labelledby="msub-tab-settings">
+            <div id="mset-select-mesh-notice" class="empty-card" hidden>
+              Select a specific mesh from the sidebar to configure its settings.
+            </div>
+            <div id="mset-content">
+              <div class="panel-card">
+                <div class="card-heading">
+                  <div>
+                    <h3>Delivery &amp; offline policy</h3>
+                    <div class="muted panel-row-sub">Configure how long messages wait and how offline cells are handled.</div>
+                  </div>
+                  <div class="btn-group">
+                    <button id="mset-reload" class="btn btn-sm btn-ghost" type="button">Reload</button>
+                    <button id="mset-open-web" class="btn btn-sm btn-ghost" type="button">Open mesh settings on website ↗</button>
+                  </div>
+                </div>
+                <div class="settings-rows">
+                  <div class="setting-row">
+                    <div class="setting-row-info">
+                      <div class="setting-row-title">Message lifetime</div>
+                      <div class="muted setting-row-sub">How long undelivered messages wait before expiring (e.g. 1h, 24h).</div>
+                    </div>
+                    <div class="setting-row-ctrl">
+                      <input id="mset-ttl" class="text-input compact" type="text" placeholder="e.g. 24h" aria-label="Delivery TTL" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                    </div>
+                  </div>
+                  <div class="setting-row">
+                    <div class="setting-row-info">
+                      <div class="setting-row-title">Offline policy</div>
+                      <div class="muted setting-row-sub">Behavior when sending to a cell that is currently offline.</div>
+                    </div>
+                    <div class="setting-row-ctrl">
+                      <div id="mset-offline-seg" class="segmented" role="group" aria-label="Offline delivery mode">
+                        <button type="button" class="seg-btn" data-offline="queue" aria-pressed="false">Queue</button>
+                        <button type="button" class="seg-btn" data-offline="drop" aria-pressed="false">Drop</button>
+                      </div>
+                      <input id="mset-offline-custom" class="text-input compact" type="text" placeholder="mode" aria-label="Custom offline policy mode" hidden autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                    </div>
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <button id="mset-save" class="btn btn-primary btn-sm" type="button">Save settings</button>
+                  <button id="mset-copy-json" class="btn btn-sm" type="button">Copy mesh JSON</button>
+                  <span id="mset-status-text" class="muted hint-text" role="status" aria-live="polite"></span>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <div class="card-heading compact">
+                  <div>
+                    <h3>Mesh details</h3>
+                    <div class="muted panel-row-sub">Details for this mesh.</div>
+                  </div>
+                  <button id="mshow-reload" class="btn btn-sm btn-ghost" type="button">Reload</button>
+                </div>
+                <div id="mshow-body" class="insp-kv">
+                  <div class="muted hint-text">Loading mesh details…</div>
+                </div>
+              </div>
+
+              <div id="mset-advanced-card" class="panel-card">
+                <details id="mset-advanced-details" class="settings-advanced">
+                  <summary class="settings-advanced-summary">Advanced — offline queue &amp; per-cell delivery</summary>
+                  <div class="settings-advanced-body">
+                    <div class="muted panel-row-sub mb-6">Configure queue limits (when offline policy is Queue) or override delivery time for a single cell.</div>
+                    <div class="rule-editor-grid">
+                      <label class="field">
+                        <span>Queue max (20–200)</span>
+                        <input id="mset-queue-max" type="number" min="20" max="200" placeholder="e.g. 100">
+                      </label>
+                      <label class="field">
+                        <span>When queue is full</span>
+                        <select id="mset-overflow">
+                          <option value="">Default</option>
+                          <option value="drop_newest">Drop newest</option>
+                          <option value="drop_oldest">Drop oldest</option>
+                        </select>
+                      </label>
+                      <div class="field field-end">
+                        <button id="mset-queue-save" class="btn btn-sm" type="button">Save queue settings</button>
+                      </div>
+                    </div>
+                    <div class="rule-editor-grid mt-10">
+                      <label class="field">
+                        <span>Cell override (name)</span>
+                        <input id="mset-cell-name" type="text" placeholder="cell name" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                      </label>
+                      <label class="field">
+                        <span>Message lifetime for this cell (or "mesh" to reset)</span>
+                        <input id="mset-cell-ttl" type="text" placeholder="e.g. 1h or mesh" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+                      </label>
+                      <div class="field field-end">
+                        <button id="mset-cell-save" class="btn btn-sm" type="button">Save cell lifetime</button>
+                      </div>
+                    </div>
+                    <div id="mset-adv-status" class="muted hint-text mt-6" role="status" aria-live="polite"></div>
+                  </div>
+                </details>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: ACCOUNTS -->
+        <section id="view-accounts" class="view" aria-label="AI usage">
+          <div id="l4-account-inline" class="l4-account-inline" hidden>
+            <div class="section-bar">
+              <div class="section-bar-left">
+                <h2>Account</h2>
+                <span class="muted hint-text">Sign-in &amp; security, AI usage, and plan</span>
+              </div>
+            </div>
+            <div id="l4-acct-security-card" class="panel-card l4-acct-card">
+              <div class="card-heading compact">
+                <div>
+                  <h3>Sign-in &amp; security</h3>
+                  <div id="l4-acct-plan-sub" class="muted panel-row-sub">Checking a4sx…</div>
+                </div>
+                <span id="l4-acct-status-pill" class="pill pill-dim">Checking…</span>
+              </div>
+              <div class="l4-acct-row">
+                <div class="l4-acct-row-info">
+                  <div id="l4-acct-identity" class="l4-acct-row-title">Checking…</div>
+                  <div class="muted hint-text">Sign-in methods &amp; Signed-in devices</div>
+                </div>
+                <div id="l4-acct-auth-actions" class="btn-group"></div>
+              </div>
+              <div class="l4-acct-row">
+                <div class="l4-acct-row-info">
+                  <div class="l4-acct-row-title">Remove saved credentials on this computer</div>
+                  <div class="muted hint-text">Deletes saved sign-in, API key / router token, and old config copies. Mesh keys are kept.</div>
+                </div>
+                <button id="l4-acct-logout-all" class="btn btn-sm btn-danger-outline" data-acct="logout-all" type="button">Sign out &amp; remove keys…</button>
+              </div>
+              <div class="l4-acct-row">
+                <div class="l4-acct-row-info">
+                  <div class="l4-acct-row-title">Agent keys &amp; router usage</div>
+                  <div class="muted hint-text">Manage agent keys and sign-in security in Account › Sign-in &amp; security › Agent keys.</div>
+                </div>
+                <button id="l4-acct-keys-web" class="btn btn-sm" type="button">Open on website ↗</button>
+              </div>
+            </div>
+
+            <div id="l4-acct-billing-card" class="panel-card l4-acct-card">
+              <div class="card-heading compact">
+                <div>
+                  <h3>Billing &amp; plan</h3>
+                  <div id="l4-acct-billing-summary" class="muted panel-row-sub">Sign in to view your current plan.</div>
+                </div>
+                <button id="l4-acct-billing-web" class="btn btn-sm" type="button">Account › Billing &amp; receipts ↗</button>
+              </div>
+            </div>
+
+            <div id="l4-acct-saved-card" class="panel-card l4-acct-card" hidden>
+              <div class="card-heading compact">
+                <div>
+                  <h3>Saved chats</h3>
+                  <div class="muted panel-row-sub">Saved on this computer only. Your a4sx keys and program sign-ins are never included.</div>
+                </div>
+                <button id="l4-acct-open-saved" class="btn btn-sm" type="button">Open Saved chats</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="section-bar">
+            <div class="section-bar-left">
+              <h2>AI usage</h2>
+              <span id="accounts-meta" class="muted hint-text">Refreshes every 5 min</span>
+            </div>
+            <div class="section-bar-right">
+              <button id="accounts-refresh" class="btn btn-sm" type="button">Refresh</button>
+            </div>
+          </div>
+          <div id="accounts-router-banner" class="panel-card router-banner" hidden></div>
+          <div id="accounts-list" class="acct-grid"></div>
+        </section>
+        <section id="view-marketplace" class="view" aria-label="Marketplace">
+          <div class="section-bar">
+            <div class="section-bar-left">
+              <h2>Marketplace</h2>
+              <span id="mp-meta" class="muted hint-text" role="status" aria-live="polite">Only public, free skills are shown.</span>
+            </div>
+            <div class="section-bar-right">
+              <span id="mp-installed-pill" class="pill" hidden>0 installed</span>
+              <button id="mp-refresh" class="btn btn-sm" type="button">Refresh</button>
+            </div>
+          </div>
+          <div id="mp-privacy-banner" class="panel-card mp-privacy-banner">
+            Only public, free skills are shown. No buying, selling, or sharing of sessions.
+          </div>
+          <div class="mp-toolbar">
+            <input id="mp-search" class="search-input sm mp-search" type="search" placeholder="Search free public skills…" aria-label="Search free public skills" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+            <select id="mp-category" class="select-input sm mp-category" aria-label="Filter skills by category">
+              <option value="">All categories</option>
+            </select>
+            <label class="mp-toggle-label">
+              <input id="mp-installed-only" type="checkbox" aria-label="Show installed skills only">
+              <span>Installed only</span>
+            </label>
+          </div>
+          <div id="mp-status" class="muted hint-text mp-status" role="status" aria-live="polite" hidden></div>
+          <div class="mp-layout">
+            <div id="mp-list" class="mp-list" aria-label="Available free public skills"></div>
+            <aside id="mp-preview" class="panel-card mp-preview" aria-label="Skill preview">
+              <div class="mp-preview-empty muted">Select a skill to preview its description, files, and permissions before installing.</div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- VIEW: SAVED -->
+        <section id="view-saved" class="view" aria-label="Saved chats" hidden>
+          <div class="section-bar saved-v2-head">
+            <div class="section-bar-left">
+              <h2>Saved chats</h2>
+              <span id="saved-meta" class="muted hint-text"></span>
+            </div>
+            <div class="section-bar-right">
+              <label class="switch-inline saved-autosave-switch" for="saved-autosave-toggle" title="Save your own cells privately once a day">
+                <span class="saved-autosave-label">Save every day</span>
+                <span class="switch">
+                  <input id="saved-autosave-toggle" type="checkbox" role="switch" aria-checked="false" aria-label="Save every day">
+                  <span class="switch-track"></span>
+                </span>
+              </label>
+              <button id="saved-from-file" class="btn btn-sm" type="button">Bring back from file</button>
+            </div>
+          </div>
+          <p id="saved-privacy-note" class="saved-privacy-note">Saved on this computer only. Your a4sx keys and program sign-ins are never included. What was written in the chat stays in it, passwords too.</p>
+          <div class="saved-scope-bar">
+            <div class="segmented" role="group" aria-label="Filter saved copies by location">
+              <button id="saved-scope-local" class="seg-btn on" type="button" data-saved-scope="local" aria-pressed="true">On this computer <span id="saved-count-local" class="saved-tab-count">0</span></button>
+              <button id="saved-scope-all" class="seg-btn" type="button" data-saved-scope="all" aria-pressed="false">All <span id="saved-count-all" class="saved-tab-count">0</span></button>
+              <button id="saved-scope-library" class="seg-btn" type="button" data-saved-scope="library" aria-pressed="false" hidden>In your account <span id="saved-count-library" class="saved-tab-count">0</span></button>
+            </div>
+          </div>
+          <div class="saved-toolbar">
+            <div class="saved-search-wrap">
+              <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+              <input id="saved-search" class="search-input" type="search" placeholder="Search names or words inside saved chats…" title="Searches names and chats saved on this computer only. Nothing is sent." aria-label="Search saved chats and cells" aria-describedby="saved-search-note" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+            </div>
+            <select id="saved-type-filter" class="saved-type-select" aria-label="Filter by type">
+              <option value="all">All types</option>
+              <option value="chat">Chats</option>
+              <option value="cell">Cells</option>
+            </select>
+          </div>
+          <p id="saved-search-note" class="saved-search-note">Searches names and chats saved on this computer only. Nothing is sent.</p>
+          <div class="saved-list-head" aria-hidden="true">
+            <span id="saved-list-count" class="saved-cap"></span>
+            <span id="saved-last-saved-col" class="saved-cap">Last saved</span>
+          </div>
+          <div id="saved-offline-banner" class="saved-v2-note is-warn saved-offline-banner" role="status" aria-live="polite" hidden>
+            <span id="saved-offline-msg"></span>
+            <button id="saved-offline-retry" class="btn btn-sm" type="button">Check again</button>
+          </div>
+          <div id="saved-error" class="modal-err saved-error-banner" role="alert" hidden></div>
+          <div id="saved-list" class="saved-list"></div>
+          <div id="saved-live-status" class="saved-live-status" role="status" aria-live="polite" aria-atomic="true"></div>
+          <div id="saved-retention-bar" class="saved-retention-bar">
+            <span id="saved-retention-line" class="saved-retention-line">Copies saved on this computer don't expire.</span>
+            <button id="saved-retention-toggle" class="saved-how-btn" type="button" aria-expanded="false" aria-controls="saved-retention-details">How it works</button>
+          </div>
+          <div id="saved-retention-details" class="saved-retention-details" hidden>Copies saved on this computer don't expire. Bringing a saved copy back creates a separate copy on this computer without overwriting running chats or moving local project files.</div>
+        </section>
+
+        <!-- VIEW: CHAT (Layout 4) -->
+        <section id="view-chat" class="view l4-only-view" aria-label="Chat" hidden>
+          <div class="section-bar">
+            <div class="section-bar-left">
+              <h2>Chat</h2>
+              <span id="l4-chat-meta" class="muted hint-text">Chats · This computer</span>
+            </div>
+            <div class="section-bar-right">
+              <button id="l4-chat-saved-btn" class="btn btn-sm" type="button" hidden>Saved chats</button>
+              <button id="l4-chat-add-btn" class="btn btn-sm btn-primary" type="button">+ Add a chat</button>
+            </div>
+          </div>
+          <div id="l4-chat-keypage-card" class="panel-card" hidden></div>
+          <div id="l4-chat-list" class="l4-chat-list" role="list" aria-label="Chats on this computer"></div>
+        </section>
+
+        <!-- VIEW: MORE (Layout 4) -->
+        <section id="view-more" class="view l4-only-view" aria-label="More" hidden>
+          <div class="section-bar">
+            <div class="section-bar-left">
+              <h2>More</h2>
+              <span class="muted hint-text">Settings, diagnostics, and this computer</span>
+            </div>
+          </div>
+
+          <div id="l4-more-narrow-shortcuts" class="l4-more-shortcuts" aria-label="Desktop views">
+            <button id="l4-more-go-home" class="l4-more-row" type="button">
+              <span class="l4-more-row-main">
+                <strong>This computer</strong>
+                <span class="muted hint-text">Local cells, open chats, and installed programs</span>
+              </span>
+              <span class="l4-more-chevron" aria-hidden="true">›</span>
+            </button>
+            <button id="l4-more-go-traffic" class="l4-more-row" type="button">
+              <span class="l4-more-row-main">
+                <strong>Traffic</strong>
+                <span class="muted hint-text">Live routes and connections across meshes</span>
+              </span>
+              <span class="l4-more-chevron" aria-hidden="true">›</span>
+            </button>
+          </div>
+
+          <div class="panel-card l4-more-settings-card">
+            <div class="card-heading compact">
+              <div>
+                <h3>Settings</h3>
+                <div class="muted panel-row-sub">Programs, general preferences, diagnostics, and after a restart.</div>
+              </div>
+              <div id="l4-more-settings-tabs" class="segmented" role="tablist" aria-label="More settings sections">
+                <button type="button" class="seg-btn on" role="tab" data-l4-ssec="programs" aria-selected="true">Programs</button>
+                <button type="button" class="seg-btn" role="tab" data-l4-ssec="general" aria-selected="false">General</button>
+                <button type="button" class="seg-btn" role="tab" data-l4-ssec="diagnostics" aria-selected="false">Diagnostics</button>
+                <button type="button" class="seg-btn" role="tab" data-l4-ssec="restart" aria-selected="false">After a restart</button>
+              </div>
+            </div>
+            <div id="l4-more-settings-host" class="l4-more-settings-host"></div>
+            <div id="l4-more-restart-panel" class="l4-more-restart-panel" hidden>
+              <div id="l4-more-restart-rows" class="l4-more-restart-rows"></div>
+            </div>
+          </div>
+
+          <div class="panel-card l4-more-about-card">
+            <div class="card-heading compact">
+              <div>
+                <h3>About &amp; help</h3>
+                <div id="l4-more-about-meta" class="muted panel-row-sub">a4sx Mesh</div>
+              </div>
+              <div class="btn-group">
+                <button id="l4-more-open-web" class="btn btn-sm" type="button">Open web console ↗</button>
+                <button id="l4-more-open-guide" class="btn btn-sm btn-ghost" type="button">Help &amp; guides ↗</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- RIGHT INSPECTOR PANEL -->
+      <aside id="inspector" class="inspector" aria-label="Inspector">
+        <div id="inspector-body" class="inspector-body"></div>
+      </aside>
+    </div>
+  </div>
+  </div>
+
+  <!-- NARROW 300px BOTTOM NAVIGATION BAR (Layout 4 only) -->
+  <nav id="l4-bottom-nav" class="l4-bottom-nav" aria-label="Primary destinations" hidden>
+    <button type="button" class="l4-bnav-btn" data-l4-view="mesh">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+      <span>Meshes</span>
+      <span id="l4-bnav-meshes-badge" class="l4-bnav-badge" hidden>0</span>
+    </button>
+    <button type="button" class="l4-bnav-btn" data-l4-view="chat">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <span>Chat</span>
+    </button>
+    <button type="button" class="l4-bnav-btn" data-l4-view="accounts">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <span>Account</span>
+    </button>
+    <button type="button" class="l4-bnav-btn" data-l4-view="more">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+      <span>More</span>
+    </button>
+  </nav>
+</div>
+
+<!-- 2-COLUMN SETTINGS OVERLAY (Ctrl+,) -->
+<div id="settings-overlay" class="settings-overlay" role="dialog" aria-modal="true" aria-label="Settings" hidden>
+  <div class="settings-shell">
+    <header class="settings-topbar">
+      <h2>Settings</h2>
+      <button id="settings-close" class="icon-btn" type="button" title="Close settings (Esc)" aria-label="Close settings">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </header>
+    <div class="settings-body">
+      <aside class="settings-nav-col">
+        <div class="settings-search-wrap">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="settings-search" class="search-input" type="search" placeholder="Search" aria-label="Search settings" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+        </div>
+        <nav id="settings-nav" class="settings-nav" aria-label="Settings sections">
+          <button type="button" class="snav-item on" data-ssec="account" aria-current="page">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span>Account</span>
+          </button>
+          <button type="button" class="snav-item" data-ssec="programs">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span>Programs</span>
+          </button>
+          <button type="button" class="snav-item" data-ssec="host">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+            <span>Host &amp; Updates</span>
+          </button>
+          <button type="button" class="snav-item" data-ssec="appearance">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <span>Appearance &amp; Startup</span>
+          </button>
+          <button type="button" class="snav-item" data-ssec="details">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <span>Details</span>
+          </button>
+        </nav>
+        <div class="settings-nav-foot">
+          <button id="settings-web-console" class="snav-ext" type="button">
+            <span>Web console</span>
+            <span>↗</span>
+          </button>
+        </div>
+      </aside>
+
+      <div id="settings-content" class="settings-content">
+        <!-- Section: Account -->
+        <section class="ssec on" data-ssec="account">
+          <h3 class="ssec-heading">Account</h3>
+          <div class="setting-row" data-search="account sign in sign out login plan">
+            <div class="setting-row-info">
+              <div class="setting-row-title">
+                <span id="settings-account-label">Checking…</span>
+                <span id="settings-account-pill" class="pill pill-dim">Checking…</span>
+              </div>
+              <div id="settings-account-sub" class="muted setting-row-sub"></div>
+            </div>
+            <div id="settings-account-actions" class="setting-row-ctrl"></div>
+          </div>
+          <div class="setting-row" data-search="sign out everywhere remove saved api key router token credentials logout all">
+            <div class="setting-row-info">
+              <div class="setting-row-title">Remove saved credentials on this computer</div>
+              <div class="muted setting-row-sub">Signs out and deletes saved session, API key / router token, and legacy config copies on this computer. Mesh keys are kept.</div>
+            </div>
+            <div class="setting-row-ctrl">
+              <button id="settings-logout-all-btn" class="btn btn-sm btn-danger-outline" data-acct="logout-all" type="button">Sign out &amp; remove keys…</button>
+            </div>
+          </div>
+          <details id="settings-account-advanced" class="settings-advanced">
+            <summary class="settings-advanced-summary">Advanced</summary>
+            <div class="setting-row" data-search="accounts usage quota limits">
+              <div class="setting-row-info">
+                <div class="setting-row-title">AI usage</div>
+                <div class="muted setting-row-sub">Inspect detected local subscriptions, weekly &amp; 5h limits, and router usage.</div>
+              </div>
+              <div class="setting-row-ctrl">
+                <button id="settings-open-accounts" class="btn btn-sm" type="button">Open AI usage</button>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- Section: Programs -->
+        <section class="ssec" data-ssec="programs">
+          <div class="programs-head">
+            <h3 class="ssec-heading">Programs on this computer</h3>
+            <button id="programs-look-again" class="btn btn-sm" type="button">Look again</button>
+          </div>
+          <p class="muted programs-sub">What a4sx found, and whether it&#39;s connected. a4sx doesn&#39;t install or update anything without asking.</p>
+          <div id="programs-list" class="programs-list" role="list" aria-label="Programs on this computer"></div>
+          <div id="programs-feedback" class="programs-feedback" role="status" aria-live="polite" hidden></div>
+          <div id="programs-hand-form" class="programs-hand-form" hidden>
+            <div class="programs-hand-row">
+              <label for="programs-hand-select" class="muted">Program</label>
+              <select id="programs-hand-select" class="matrix-explain-select" aria-label="Program to locate"></select>
+            </div>
+            <div class="programs-hand-row">
+              <label for="programs-hand-path" class="muted">Folder</label>
+              <input id="programs-hand-path" class="field-input" type="text" placeholder="Enter the folder where it is installed" aria-label="Program folder path" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="programs-hand-actions">
+              <button id="programs-hand-save" class="btn btn-sm btn-primary" type="button">Save folder</button>
+              <button id="programs-hand-cancel" class="btn btn-sm btn-ghost" type="button">Cancel</button>
+            </div>
+          </div>
+          <div class="programs-foot">
+            <span class="muted">Installed somewhere else?</span>
+            <button id="programs-add-by-hand" class="btn btn-sm" type="button">Add by hand...</button>
+          </div>
+        </section>
+
+        <!-- Section: Host & Updates -->
+        <section class="ssec" data-ssec="host">
+          <h3 class="ssec-heading">Host &amp; Updates</h3>
+          <div id="host-running-versions" class="muted setting-row-sub host-meta-line">Running: app dev · CLI unknown</div>
+          <div id="host-cli-path" class="muted setting-row-sub selectable host-cli-path" hidden></div>
+          <div id="host-cli-note" class="muted setting-row-sub host-cli-note" hidden></div>
+          <div id="host-cli-warning" class="cli-warning-box" role="alert" hidden>
+            <div id="host-cli-warning-text" class="cli-warning-text"></div>
+            <button id="host-cli-warning-link" class="btn btn-sm" type="button" hidden>Download again (session-exchange.com)</button>
+          </div>
+          <div class="setting-row" data-search="check updates update and restart version restart app download">
+            <div class="setting-row-info">
+              <div class="setting-row-title">
+                <span>Software updates</span>
+                <span id="update-status-pill" class="pill pill-dim">Not checked yet</span>
+              </div>
+              <div id="update-status-summary" class="muted setting-row-sub" role="status" aria-live="polite">Not checked yet</div>
+              <div id="update-whats-new" class="muted setting-row-sub" hidden></div>
+              <div id="update-restart-note" class="muted setting-row-sub">Your cells keep running while the app restarts.</div>
+            </div>
+            <div class="setting-row-ctrl btn-group">
+              <button id="check-update" class="btn btn-sm" type="button">Check for updates</button>
+              <button id="open-download-page" class="btn btn-sm btn-ghost" type="button" hidden>Open download page</button>
+              <button id="update-restart" class="btn btn-sm btn-primary" type="button" hidden title="Installs the signed update and restarts the app. Your cells keep running.">Update and restart</button>
+              <button id="restart-app" class="btn btn-sm" type="button" title="Restarts the app. Your cells keep running.">Restart app</button>
+            </div>
+          </div>
+
+          <div class="setting-row" id="setting-experimental-updates-row" hidden data-search="experimental versions updates early access channel opt-in signed list">
+            <div class="setting-row-info">
+              <div class="setting-row-title">
+                <span>Experimental versions</span>
+                <span class="badge-local">Local only</span>
+              </div>
+              <div class="muted setting-row-sub">Get new versions before everyone else. They're less tested and can have faults. If you switch this off, you keep the version you have until a newer regular one comes out.</div>
+            </div>
+            <div class="setting-row-ctrl">
+              <label class="switch">
+                <input type="checkbox" id="setting-experimental-updates" aria-label="Experimental versions">
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+
+          <details id="settings-host-advanced" class="settings-advanced">
+            <summary class="settings-advanced-summary">Advanced</summary>
+            <div class="setting-row" data-search="background service host orchestrator status local daemon">
+              <div class="setting-row-info">
+                <div class="setting-row-title">
+                  <span>Background service</span>
+                  <span class="badge-local">Local only</span>
+                  <span id="host-status-pill" class="pill pill-dim">Checking…</span>
+                </div>
+                <div id="host-status-summary" class="muted setting-row-sub" role="status" aria-live="polite"></div>
+                <div id="host-status-facts" class="facts"></div>
+              </div>
+              <div class="setting-row-ctrl">
+                <button id="host-status-refresh" class="btn btn-sm" type="button">Refresh status</button>
+              </div>
+            </div>
+          </details>
+
+          <div id="host-log-wrap" class="setting-log-wrap" hidden>
+            <div class="setting-log-head">
+              <span class="muted">Update &amp; host log</span>
+              <button id="host-log-clear" class="btn btn-sm btn-ghost" type="button">Clear log</button>
+            </div>
+            <pre id="host-update-log" class="log"></pre>
+          </div>
+        </section>
+
+        <!-- Section: Appearance & Startup -->
+        <section class="ssec" data-ssec="appearance">
+          <h3 class="ssec-heading">Appearance &amp; Startup</h3>
+          <div class="setting-row" data-search="theme light dark system appearance color mode">
+            <div class="setting-row-info">
+              <div class="setting-row-title">
+                <span>Theme</span>
+                <span class="badge-local">Local only</span>
+              </div>
+              <div class="muted setting-row-sub">Follow your system appearance, or pick Light or Dark inside this app.</div>
+            </div>
+            <div class="setting-row-ctrl">
+              <select id="setting-theme" class="matrix-explain-select" aria-label="Theme">
+                <option value="system">System</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="setting-row" data-search="old view new layout back appearance">
+            <div class="setting-row-info">
+              <div class="setting-row-title">
+                <span>Back to the old view</span>
+                <span class="badge-local">Local only</span>
+              </div>
+              <div class="muted setting-row-sub">Shows the app the way it looked before. Counts from the next start of the app. The old view goes away in a later version.</div>
+            </div>
+            <div class="setting-row-ctrl">
+              <label class="switch">
+                <input type="checkbox" id="setting-old-layout" aria-label="Back to the old view">
+                <span class="switch-track"></span>
+              </label>
+            </div>
+          </div>
+
+          <details id="settings-appearance-advanced" class="settings-advanced">
+            <summary class="settings-advanced-summary">Advanced</summary>
+            <div class="setting-row" data-search="inspector right panel sidebar layout appearance">
+              <div class="setting-row-info">
+                <div class="setting-row-title">
+                  <span>Show right inspector panel</span>
+                  <span class="badge-local">Local only</span>
+                </div>
+                <div class="muted setting-row-sub">Keep quick details and one-click actions visible for the selected cell, session, or mesh.</div>
+              </div>
+              <div class="setting-row-ctrl">
+                <label class="switch">
+                  <input type="checkbox" id="setting-show-inspector" aria-label="Show right inspector panel" checked>
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="setting-row" data-search="sidebar navigation left panel layout">
+              <div class="setting-row-info">
+                <div class="setting-row-title">
+                  <span>Show left sidebar</span>
+                  <span class="badge-local">Local only</span>
+                </div>
+                <div class="muted setting-row-sub">Display the meshes &amp; cells tree and quick navigation sidebar.</div>
+              </div>
+              <div class="setting-row-ctrl">
+                <label class="switch">
+                  <input type="checkbox" id="setting-show-sidebar" aria-label="Show left sidebar" checked>
+                  <span class="switch-track"></span>
+                </label>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <!-- Section: Details -->
+        <section class="ssec" data-ssec="details">
+          <h3 class="ssec-heading">Details</h3>
+          <div class="setting-row" data-search="details runtime cli webview snapshot latency diagnostics">
+            <div class="setting-row-info">
+              <div class="setting-row-title">
+                <span>App &amp; helper details</span>
+                <span class="badge-local">Local only</span>
+              </div>
+              <div id="data-info" class="muted setting-row-sub selectable">Loading…</div>
+            </div>
+            <div class="setting-row-ctrl">
+              <button id="copy-details-btn" class="btn btn-sm" type="button">Copy</button>
+            </div>
+          </div>
+
+          <div id="setting-uninstall-row" class="setting-row" data-search="uninstall remove a4sx" hidden>
+            <div class="setting-row-info">
+              <div class="setting-row-title">
+                <span>Uninstall a4sx</span>
+                <span class="pill pill-dim">Keys kept</span>
+              </div>
+              <div class="muted setting-row-sub">This removes a4sx and its plugins from this computer. Your cells' keys and your memberships stay.</div>
+            </div>
+            <div class="setting-row-ctrl">
+              <button id="settings-uninstall-btn" class="btn btn-sm btn-danger-outline" type="button">Uninstall…</button>
+            </div>
+          </div>
+
+          <details id="settings-details-advanced" class="settings-advanced">
+            <summary class="settings-advanced-summary">Advanced</summary>
+            <div class="setting-row" data-search="diagnose cell diagnostics health report peer">
+              <div class="setting-row-info">
+                <div class="setting-row-title">
+                  <span>Cell diagnostics</span>
+                  <span class="badge-local">Local only</span>
+                </div>
+                <div class="muted setting-row-sub">Run read-only connectivity and delivery diagnostics for any local cell.</div>
+              </div>
+              <div class="setting-row-ctrl">
+                <button id="settings-open-diagnose" class="btn btn-sm" type="button">Diagnose cell…</button>
+              </div>
+            </div>
+
+            <div class="setting-row" data-search="conversation messages replies history own cells read only">
+              <div class="setting-row-info">
+                <div class="setting-row-title">
+                  <span>Cell conversation</span>
+                  <span class="badge-local">Read-only</span>
+                </div>
+                <div class="muted setting-row-sub">View who asked whom what and what came back between your own cells. Read-only, no new storage.</div>
+              </div>
+              <div class="setting-row-ctrl">
+                <button id="settings-open-conversation" class="btn btn-sm" type="button">View conversation…</button>
+              </div>
+            </div>
+
+            <div id="setting-help-me-row" class="setting-row" data-search="help me support bundle report redacted diagnostics" hidden>
+              <div class="setting-row-info">
+                <div class="setting-row-title">
+                  <span>Support report</span>
+                  <span class="badge-local">Preview first</span>
+                </div>
+                <div class="muted setting-row-sub">Create a privacy-safe support summary (secrets removed) to preview before saving or copying. Nothing is sent automatically.</div>
+              </div>
+              <div class="setting-row-ctrl">
+                <button id="settings-open-help-me" class="btn btn-sm" type="button">Help me…</button>
+              </div>
+            </div>
+
+            <div id="setting-self-repair-row" class="setting-row" data-search="repair fix permissions corrupt cells self repair" hidden>
+              <div class="setting-row-info">
+                <div class="setting-row-title">
+                  <span>Self-repair checks</span>
+                  <span class="badge-local">Local only</span>
+                </div>
+                <div class="muted setting-row-sub">Review detected local issues and run safe repairs or open the matching system settings.</div>
+              </div>
+              <div class="setting-row-ctrl">
+                <button id="settings-refresh-repair" class="btn btn-sm" type="button">Check issues</button>
+              </div>
+              <div id="repair-cards-panel" class="mt-6" hidden></div>
+            </div>
+          </details>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- CONTEXT MENU -->
+<div id="ctx-menu" class="ctx-menu" role="menu" aria-label="Actions" hidden></div>
+
+<!-- MATRIX CELL INLINE POPOVER -->
+<div id="matrix-popover" class="matrix-popover" role="dialog" aria-modal="true" aria-labelledby="mpop-title" aria-label="Edit traffic rule" hidden>
+  <div class="mpop-head">
+    <div id="mpop-title" class="mpop-title"></div>
+    <button id="mpop-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+  </div>
+  <div id="mpop-current" class="muted mpop-sub"></div>
+  <div class="mpop-actions">
+    <button type="button" class="mpop-item" data-mpop="both"><span class="mpop-dot good"></span><span>Allowed both ways (↔)</span></button>
+    <button type="button" class="mpop-item" data-mpop="one_way"><span class="mpop-dot accent"></span><span>One way (From → To)</span></button>
+    <button type="button" class="mpop-item" data-mpop="none"><span class="mpop-dot dim"></span><span>No traffic (None)</span></button>
+    <button type="button" class="mpop-item danger" data-mpop="block_pair"><span class="mpop-dot bad"></span><span>Block pair (✕)</span></button>
+    <button type="button" class="mpop-item" data-mpop="unblock_pair"><span class="mpop-dot good"></span><span>Unblock pair</span></button>
+    <button type="button" class="mpop-item" data-mpop="remove"><span class="mpop-dot dim"></span><span>Remove rule</span></button>
+    <button type="button" class="mpop-item" data-mpop="default"><span class="mpop-dot muted"></span><span>Use preset default</span></button>
+    <div class="ctx-sep"></div>
+    <button type="button" class="mpop-item" data-mpop="explain"><span>Explain rule</span></button>
+  </div>
+  <div id="mpop-explain" class="explain-box mpop-explain" role="status" aria-live="polite" hidden></div>
+</div>
+
+<!-- MODAL: JOIN MESH -->
+<div id="modal-join-mesh" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="jmesh-title">
+    <div class="modal-head">
+      <strong id="jmesh-title">Join a mesh</strong>
+      <button id="jmesh-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="muted modal-sub">Paste an invite code or link, or ask to join a mesh by ID or name.</div>
+    <div class="field">
+      <div id="jmesh-mode-seg" class="segmented full" role="group" aria-label="Join method">
+        <button type="button" class="seg-btn on" data-jmode="invite" aria-pressed="true">Invite code or link</button>
+        <button type="button" class="seg-btn" data-jmode="request" aria-pressed="false">Request access</button>
+        <button type="button" class="seg-btn" data-jmode="workspace" aria-pressed="false">Workspace</button>
+      </div>
+    </div>
+    <div id="jmesh-invite-pane">
+      <div class="field">
+        <label for="jmesh-code">Invite code or link</label>
+        <div class="jmesh-code-row">
+          <input id="jmesh-code" type="password" placeholder="a4sx_minv_... or https://.../meshes/invite#..." maxlength="4096" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+          <button id="jmesh-code-toggle" class="btn btn-sm btn-ghost" type="button" aria-label="Show invite code or link" aria-pressed="false">Show</button>
+        </div>
+      </div>
+      <div id="jmesh-preview-box" class="callout-ok jmesh-preview" role="status" aria-live="polite" hidden></div>
+    </div>
+    <div id="jmesh-request-pane" hidden>
+      <label class="field">
+        <span>Mesh ID or name</span>
+        <input id="jmesh-req-mesh" type="text" placeholder="e.g. msh_... or team-mesh" maxlength="64" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field">
+        <span>Message (optional)</span>
+        <input id="jmesh-req-msg" type="text" placeholder="Why you'd like to join" maxlength="280" autocomplete="off">
+      </label>
+    </div>
+    <div id="jmesh-workspace-pane" hidden>
+      <label class="field">
+        <span>Mesh ID or name</span>
+        <input id="jmesh-ws-mesh" type="text" placeholder="e.g. msh_... or team-mesh" maxlength="64" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field">
+        <span>Workspace ID or name</span>
+        <input id="jmesh-ws-name" type="text" placeholder="e.g. t_1" maxlength="64" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+      </label>
+    </div>
+    <div id="jmesh-err" class="modal-err" role="alert" hidden></div>
+    <div class="modal-foot">
+      <button id="jmesh-cancel" class="btn" type="button">Cancel</button>
+      <button id="jmesh-preview-btn" class="btn" type="button">Preview invite</button>
+      <button id="jmesh-submit" class="btn btn-primary" type="button">Join mesh</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: CREATE MESH -->
+<div id="modal-create-mesh" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cmesh-title">
+    <div class="modal-head">
+      <strong id="cmesh-title">Create mesh</strong>
+      <button id="cmesh-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="muted modal-sub">Create a private group where your AI chats can message each other.</div>
+    <label class="field">
+      <span>Mesh name</span>
+      <input id="cmesh-name" type="text" placeholder="e.g. team-mesh" maxlength="64" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+      <span class="muted hint-text">Lowercase letters, numbers, and hyphens (for example, team-mesh).</span>
+    </label>
+    <label class="field">
+      <span>Description (optional)</span>
+      <input id="cmesh-desc" type="text" placeholder="Short description of this mesh" maxlength="160" autocomplete="off">
+    </label>
+    <div class="field">
+      <span>Traffic rules</span>
+      <div id="cmesh-policy-seg" class="segmented full" role="group" aria-label="Initial traffic rules">
+        <button type="button" class="seg-btn on" aria-pressed="true" data-val="own">Own</button>
+        <button type="button" class="seg-btn" aria-pressed="false" data-val="open">Open</button>
+        <button type="button" class="seg-btn" aria-pressed="false" data-val="closed">Closed</button>
+      </div>
+      <span id="cmesh-policy-desc" class="muted hint-text preset-desc-line">Each person's cells can message each other. Cells of different people can't, until an admin allows it.</span>
+    </div>
+    <div class="field">
+      <span>Join policy</span>
+      <div id="cmesh-join-policy-seg" class="segmented full" role="group" aria-label="Join policy">
+        <button type="button" class="seg-btn on" data-jpol="invite" aria-pressed="true">Invite only</button>
+        <button type="button" class="seg-btn" data-jpol="request" aria-pressed="false">Request access</button>
+      </div>
+    </div>
+    <label class="field">
+      <span>Visibility</span>
+      <select id="cmesh-visibility">
+        <option value="private">Private (only invited or approved people)</option>
+      </select>
+      <span class="muted hint-text">Unlisted meshes aren't available yet.</span>
+    </label>
+    <details id="cmesh-advanced">
+      <summary class="muted">Advanced</summary>
+      <div class="rule-editor-grid">
+        <label class="field">
+          <span>Protocol (optional)</span>
+          <input id="cmesh-protocol" type="text" placeholder="a4sx.cells" maxlength="48" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+        </label>
+        <label class="field">
+          <span>Protocol version (optional)</span>
+          <input id="cmesh-protocol-ver" type="text" placeholder="0.1" maxlength="16" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+      <label class="field">
+        <span>Manifest digest (optional)</span>
+        <input id="cmesh-manifest-digest" type="text" placeholder="sha256:…" maxlength="71" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+        <span class="muted hint-text">Pin a protocol manifest SHA-256 digest (<code>sha256:</code> followed by 64 lowercase hex characters).</span>
+      </label>
+      <label class="field">
+        <span>Manifest reference (optional)</span>
+        <input id="cmesh-manifest-ref" type="text" placeholder="https://example.org/manifest.json" maxlength="512" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+        <span class="muted hint-text">HTTPS link to the protocol manifest (max 512 characters, no spaces).</span>
+      </label>
+    </details>
+    <div id="cmesh-err" class="modal-err" role="alert" hidden></div>
+    <div class="modal-foot">
+      <button id="cmesh-cancel" class="btn" type="button">Cancel</button>
+      <button id="cmesh-submit" class="btn btn-primary" type="button">Create mesh</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: CREATE CELL -->
+<div id="modal-create-cell" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ccell-title">
+    <div class="modal-head">
+      <strong id="ccell-title">Add cell</strong>
+      <button id="ccell-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="muted modal-sub">Create a new cell slot in one of your meshes. Confirm in your browser to get a one-time code and command to start it on this computer or another one.</div>
+    <div id="ccell-no-mesh-box" class="empty-card ccell-empty-step" hidden>
+      <div id="ccell-no-mesh-msg" class="muted"></div>
+      <button id="ccell-no-mesh-cta" class="btn btn-primary btn-sm" type="button"></button>
+    </div>
+    <div id="ccell-fields">
+      <label id="ccell-mesh-field" class="field">
+        <span>Mesh</span>
+        <select id="ccell-mesh-select"></select>
+        <input id="ccell-mesh-input" type="text" placeholder="msh_..." hidden autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field">
+        <span>Cell name</span>
+        <input id="ccell-name" type="text" placeholder="e.g. dev-laptop" maxlength="48" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+      </label>
+      <label id="ccell-ttl-wrap" class="field" hidden>
+        <span>Code lifetime in minutes (optional, 5–60)</span>
+        <input id="ccell-ttl" type="number" min="5" max="60" placeholder="15">
+      </label>
+      <label id="ccell-program-wrap" class="field">
+        <span>Program (optional)</span>
+        <select id="ccell-program-select">
+          <option value="">Decide later</option>
+          <option value="cursor">Cursor</option>
+        </select>
+      </label>
+      <div id="ccell-wake-ask" hidden></div>
+    </div>
+    <div id="ccell-hint" class="modal-hint" role="status" aria-live="polite" hidden></div>
+    <div id="ccell-err" class="modal-err" role="alert" hidden></div>
+    <div class="modal-foot">
+      <button id="ccell-cancel" class="btn" type="button">Cancel</button>
+      <button id="ccell-submit" class="btn btn-primary" type="button">Add cell</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: ATTACH SESSION TO MESH -->
+<div id="attach-modal" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="attach-modal-title">
+    <div class="modal-head">
+      <strong id="attach-modal-title">Make this session a cell</strong>
+      <button id="attach-modal-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div id="attach-modal-sub" class="muted modal-sub"></div>
+    <label id="attach-mesh-field" class="field">
+      <span>Mesh</span>
+      <select id="attach-mesh-select"></select>
+      <input id="attach-mesh-input" type="text" placeholder="msh_..." hidden autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+    </label>
+    <label id="attach-cell-field" class="field">
+      <span>Cell name (optional)</span>
+      <input id="attach-cell-name" type="text" placeholder="e.g. work-cell" maxlength="48" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+    </label>
+    <div id="attach-prompt-wrap" class="field" hidden>
+      <span>Prompt to paste in session</span>
+      <pre id="attach-prompt-preview" class="explain-box selectable prompt-preview"></pre>
+    </div>
+    <div id="attach-approve-wrap" class="attach-approve-box" hidden>
+      <div class="attach-approve-label">Confirm this code in your browser</div>
+      <div class="attach-approve-code-row">
+        <code id="attach-approve-code" class="pairing-code attach-approve-code"></code>
+        <button id="attach-approve-copy" class="btn btn-sm" type="button">Copy code</button>
+      </div>
+      <div class="attach-approve-actions">
+        <button id="attach-approve-open" class="btn btn-primary btn-sm" type="button">Open approval page</button>
+      </div>
+      <div id="attach-approve-hint" class="modal-hint"></div>
+    </div>
+    <div id="attach-modal-hint" class="modal-hint" role="status" aria-live="polite" hidden></div>
+    <div id="attach-modal-err" class="modal-err" role="alert" hidden></div>
+    <div class="modal-foot">
+      <button id="attach-modal-copy" class="btn btn-sm btn-ghost" type="button" hidden>Copy prompt only</button>
+      <button id="attach-modal-cancel" class="btn" type="button">Cancel</button>
+      <button id="attach-modal-submit" class="btn btn-primary" type="button">Make cell</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: RENAME CELL -->
+<div id="modal-rename-cell" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="rcell-title" aria-describedby="rcell-sub">
+    <div class="modal-head">
+      <strong id="rcell-title">Rename cell</strong>
+      <button id="rcell-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div id="rcell-sub" class="muted modal-sub"></div>
+    <label class="field">
+      <span>New cell name</span>
+      <input id="rcell-name" type="text" placeholder="new-cell-name" maxlength="48" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+    </label>
+    <div id="rcell-hint" class="modal-hint" role="status" aria-live="polite" hidden></div>
+    <div id="rcell-err" class="modal-err" role="alert" hidden></div>
+    <div class="modal-foot">
+      <button id="rcell-stop-first" class="btn" type="button" hidden>Stop cell first</button>
+      <button id="rcell-cancel" class="btn" type="button">Cancel</button>
+      <button id="rcell-submit" class="btn btn-primary" type="button">Rename cell</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: MOVE CELL TO MESH (Option A honest guard) -->
+<div id="modal-move-cell" class="modal-backdrop" hidden>
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="mcell-title" aria-describedby="mcell-desc">
+    <div class="modal-head">
+      <strong id="mcell-title">Move to mesh</strong>
+      <button id="mcell-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="move-cell-body">
+      <p id="mcell-desc" class="muted modal-sub"></p>
+      <label id="mcell-dest-wrap" class="field">
+        <span>Destination mesh</span>
+        <select id="mcell-dest"></select>
+      </label>
+      <label id="mcell-forget-wrap" class="insp-wake-toggle" hidden>
+        <input id="mcell-forget-source" type="checkbox">
+        <span id="mcell-forget-label"></span>
+      </label>
+      <p id="mcell-note" class="modal-hint" role="status" aria-live="polite" hidden></p>
+      <div id="mcell-err" class="modal-err" role="alert" hidden></div>
+    </div>
+    <div class="modal-foot">
+      <button id="mcell-create-mesh" class="btn" type="button" hidden>Create another mesh</button>
+      <button id="mcell-cancel" class="btn" type="button">Cancel</button>
+      <button id="mcell-submit" class="btn btn-primary" type="button">Continue</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: OPEN CHATS AGAIN AFTER A RESTART -->
+<div id="modal-again" class="modal-backdrop" hidden>
+  <div class="modal again-modal" role="dialog" aria-modal="true" aria-labelledby="again-title" aria-describedby="again-sub">
+    <div class="modal-head">
+      <strong id="again-title">Open chats again after a restart</strong>
+      <button id="again-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div id="again-sub" class="muted modal-sub">Choose the chats a4sx should bring back after you sign in to this computer.</div>
+    <div class="again-bar">
+      <span id="again-count" class="muted" role="status" aria-live="polite"></span>
+      <button id="again-all" class="btn btn-sm btn-ghost" type="button">Select all</button>
+    </div>
+    <div id="again-list" class="again-list"></div>
+    <div id="again-notes" class="modal-hint"></div>
+    <div id="again-err" class="modal-err" role="alert" hidden></div>
+    <div class="modal-foot">
+      <button id="again-cancel" class="btn" type="button">Cancel</button>
+      <button id="again-save" class="btn btn-primary" type="button">Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: GROK WAKE & TOOL PERMISSIONS (one-time combined confirmation; zero global config wording) -->
+<div id="modal-grok-perm" class="modal-backdrop" hidden>
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="grok-perm-title" aria-describedby="grok-perm-wake-text">
+    <div class="modal-head">
+      <strong id="grok-perm-title">Let Grok handle new messages?</strong>
+      <button id="grok-perm-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="grok-perm-body">
+      <p id="grok-perm-wake-text" class="grok-perm-lead">New messages from other cells can start work in this chat by themselves. That uses your Grok plan or credit. You can turn this off at any time in the cell's settings.</p>
+      <p id="grok-perm-wake-warn" class="grok-perm-warn">Grok can read files of this account without asking you, and its answer can contain what they say. A message from another cell can start that, even while nobody is here.</p>
+      <label class="insp-wake-toggle grok-perm-check">
+        <input id="grok-perm-read" type="checkbox" checked>
+        <span>Let Grok read mesh messages without asking you.</span>
+      </label>
+      <label class="insp-wake-toggle grok-perm-check">
+        <input id="grok-perm-send" type="checkbox">
+        <span>Let Grok answer and send mesh messages without asking you. Anyone who can write to this chat can then get it to read files of your account and send back what's in them and what's in this chat, even while nobody is here.</span>
+      </label>
+      <p id="grok-perm-writers" class="grok-perm-writers" hidden></p>
+      <p class="grok-perm-footer">Nothing else changes.</p>
+    </div>
+    <div class="modal-foot">
+      <button id="grok-perm-cancel" class="btn" type="button">Cancel</button>
+      <button id="grok-perm-submit" class="btn btn-primary" type="button">Turn on</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: CONFIRM ACTION (Stop / Forget / Revoke / Sign out) -->
+<div id="modal-confirm" class="modal-backdrop" hidden>
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+    <div class="modal-head">
+      <strong id="confirm-title">Confirm action</strong>
+      <button id="confirm-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div id="confirm-body" class="confirm-body"></div>
+    <label id="confirm-reason-wrap" class="field" hidden>
+      <span id="confirm-reason-label">Reason (optional)</span>
+      <input id="confirm-reason-input" type="text" placeholder="Optional reason…" maxlength="160" autocomplete="off">
+    </label>
+    <div class="modal-foot">
+      <button id="confirm-cancel" class="btn" type="button">Cancel</button>
+      <button id="confirm-submit" class="btn btn-danger" type="button">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<!-- TOAST -->
+<div class="toasts">
+  <div id="toasts-staying" class="toasts-staying" role="status" aria-live="polite"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <div class="toast-body">
+      <div id="toast-msg" class="toast-msg"></div>
+      <div id="toast-sub" class="muted toast-sub"></div>
+    </div>
+    <div class="toast-actions">
+      <button id="toast-action" class="btn btn-sm" type="button" hidden></button>
+      <button id="toast-details" class="btn btn-sm" type="button" hidden>Output</button>
+      <button id="toast-close" class="icon-btn xs" type="button" aria-label="Dismiss">×</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: ADD A CHAT -->
+<div id="modal-add-chat" class="modal-backdrop" hidden>
+  <div class="modal addchat-modal" role="dialog" aria-modal="true" aria-labelledby="addchat-title">
+    <div class="modal-head">
+      <strong id="addchat-title">Add a chat</strong>
+      <button id="addchat-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div id="addchat-sub" class="muted modal-sub">Connect your AI chats so they can send each other messages.</div>
+    <label id="addchat-mesh-wrap" class="field">
+      <span>Mesh</span>
+      <select id="addchat-mesh-select"></select>
+    </label>
+    <div class="addchat-section-head">
+      <h3 id="addchat-open-heading" class="addchat-heading">a4sx found these open chats</h3>
+      <button id="addchat-refresh" class="btn btn-sm btn-ghost" type="button">Refresh</button>
+    </div>
+    <div id="addchat-list" class="addchat-list"></div>
+    <div id="addchat-empty" class="empty-state addchat-empty" hidden>No open chats found right now. Open a chat in a supported program, then press Refresh.</div>
+    <ul id="addchat-empty-steps" class="empty-chat-steps addchat-empty-steps" hidden></ul>
+    <details id="addchat-tool-guide" class="addchat-tool-guide">
+      <summary class="muted">Using Claude Code, Cursor, Codex, OpenCode, or Antigravity?</summary>
+      <div class="addchat-tool-guide-body">
+        <p class="muted">a4sx keeps your existing MCP servers and settings intact. How each tool connects:</p>
+        <ul class="addchat-tool-list">
+          <li><strong>Claude Code</strong> — Auto-wakes on new messages. Open a Claude Code chat and click Add.</li>
+          <li><strong>Antigravity</strong> — Auto-wakes on Windows (and Linux from 1.1.0 on); check inbox on macOS.</li>
+          <li><strong>Cursor / Codex</strong> — Check inbox on demand. Install the plugin once, then open a chat.</li>
+          <li><strong>OpenCode</strong> — Check inbox by default.</li>
+        </ul>
+      </div>
+    </details>
+    <div id="addchat-privacy" class="muted addchat-privacy">The cell's name, whether it's online, and the messages this chat sends through the mesh leave this computer. Your chat history and files stay here unless the chat sends them.</div>
+    <div id="addchat-wake-consent" class="muted addchat-privacy" data-template="New messages from other cells can start work in this chat by themselves. That uses your {program} plan or credit. You can turn this off at any time in the cell's settings." hidden></div>
+    <div id="addchat-approve-wrap" class="attach-approve-box" hidden>
+      <div class="attach-approve-label">Confirm this code in your browser</div>
+      <div class="attach-approve-code-row">
+        <code id="addchat-approve-code" class="pairing-code attach-approve-code"></code>
+        <button id="addchat-approve-copy" class="btn btn-sm" type="button">Copy code</button>
+      </div>
+      <div class="attach-approve-actions">
+        <button id="addchat-approve-open" class="btn btn-primary btn-sm" type="button">Open approval page</button>
+      </div>
+      <div id="addchat-approve-hint" class="modal-hint"></div>
+    </div>
+    <div id="addchat-err" class="modal-err" role="alert" hidden></div>
+    <div id="addchat-done" class="addchat-done" hidden>
+      <div id="addchat-done-msg" class="addchat-done-msg" role="status" aria-live="polite"></div>
+      <div id="addchat-done-try" class="muted addchat-done-try" hidden></div>
+    </div>
+    <div class="modal-foot addchat-foot">
+      <button id="addchat-other-computer" class="btn btn-sm btn-ghost link-quiet" type="button">Add a chat on another computer</button>
+      <button id="addchat-close-foot" class="btn" type="button">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: WAKE CONSENT (existing cell "Turn on") -->
+<div id="modal-wake-ask" class="modal-backdrop" hidden>
+  <div class="modal wake-ask-modal" role="dialog" aria-modal="true" aria-labelledby="wake-ask-title">
+    <div class="modal-head">
+      <strong id="wake-ask-title">New messages can start this chat by themselves.</strong>
+      <button id="wake-ask-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div id="wake-ask-body"></div>
+    <div id="wake-ask-err" class="modal-err" role="alert" hidden></div>
+    <div class="modal-foot">
+      <button id="wake-ask-cancel" class="btn" type="button">Cancel</button>
+      <button id="wake-ask-confirm" class="btn btn-primary" type="button">Turn on</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: CELL DIAGNOSTICS REPORT -->
+<div id="modal-diagnose" class="modal-backdrop" hidden>
+  <div class="modal again-modal" role="dialog" aria-modal="true" aria-labelledby="diag-title">
+    <div class="modal-head">
+      <strong id="diag-title">Cell diagnostics</strong>
+      <button id="diag-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="muted modal-sub">Read-only check of a local cell's state and recent delivery outcomes.</div>
+    <div class="rule-editor-grid">
+      <label class="field">
+        <span>Cell</span>
+        <select id="diag-cell-select"></select>
+        <input id="diag-cell-input" type="text" placeholder="cell name" hidden autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field">
+        <span>Peer (optional)</span>
+        <input id="diag-peer-input" type="text" placeholder="peer cell name" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="field field-end">
+        <button id="diag-run-btn" class="btn btn-primary" type="button">Run diagnostics</button>
+      </div>
+    </div>
+    <div id="diag-summary-bar" class="facts mt-8" role="status" aria-live="polite" hidden></div>
+    <pre id="diag-output" class="log selectable scroll-lg mt-8" hidden></pre>
+    <div class="modal-foot">
+      <button id="diag-copy-btn" class="btn btn-sm btn-ghost" type="button" hidden>Copy report</button>
+      <button id="diag-done-btn" class="btn" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: READ-ONLY CELL-TO-CELL CONVERSATION -->
+<div id="modal-conversation" class="modal-backdrop" hidden>
+  <div class="modal again-modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="conv-title">
+    <div class="modal-head">
+      <div class="btn-group">
+        <strong id="conv-title">Cell conversation</strong>
+        <span class="badge-local">Read-only</span>
+      </div>
+      <button id="conv-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="muted modal-sub">See who asked whom what, and what came back. Only your own cells are shown — read-only, no new storage.</div>
+    <div class="rule-editor-grid conv-controls">
+      <label class="field">
+        <span>Cell</span>
+        <select id="conv-cell-a" aria-label="First cell"></select>
+      </label>
+      <label class="field">
+        <span>With</span>
+        <select id="conv-cell-b" aria-label="Second cell"></select>
+      </label>
+      <div class="field field-end">
+        <button id="conv-refresh-btn" class="btn btn-sm" type="button">Refresh</button>
+      </div>
+    </div>
+    <div id="conv-status" class="muted hint-text mt-6 conv-status-bar" role="status" aria-live="polite"></div>
+    <div id="conv-err" class="modal-err" role="alert" hidden></div>
+    <div id="conv-thread" class="conv-thread scroll-xl mt-8" role="log" aria-live="polite"></div>
+    <div class="modal-foot">
+      <button id="conv-done-btn" class="btn" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: POLICY HISTORY & ROLLBACK -->
+<div id="modal-policy-history" class="modal-backdrop" hidden>
+  <div class="modal again-modal" role="dialog" aria-modal="true" aria-labelledby="phist-title">
+    <div class="modal-head">
+      <strong id="phist-title">Traffic rules history</strong>
+      <button id="phist-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="muted modal-sub">Inspect previous traffic rules versions, restore an earlier version, or choose who can loosen rules.</div>
+    <div class="setting-row setting-row-tight">
+      <div class="setting-row-info">
+        <div class="setting-row-title">Who can loosen rules</div>
+        <div class="muted setting-row-sub">Owners only, or owners and admins.</div>
+      </div>
+      <div class="setting-row-ctrl">
+        <div id="phist-loosen-seg" class="segmented" role="group" aria-label="Who can loosen rules">
+          <button type="button" class="seg-btn" data-loosen="owner">Only me</button>
+          <button type="button" class="seg-btn" data-loosen="admins">Admins</button>
+        </div>
+      </div>
+    </div>
+    <div id="phist-status" class="muted hint-text mb-6" role="status" aria-live="polite"></div>
+    <div id="phist-list" class="approval-list scroll-lg"></div>
+    <div class="modal-foot">
+      <button id="phist-reload-btn" class="btn btn-sm btn-ghost" type="button">Reload</button>
+      <button id="phist-done-btn" class="btn" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: POLICY TOOLS (W1e) -->
+<div id="modal-policy-tools" class="modal-backdrop" hidden>
+  <div class="modal again-modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="ptools-title">
+    <div class="modal-head">
+      <strong id="ptools-title">Advanced traffic rules tools</strong>
+      <button id="ptools-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="muted modal-sub">Test rules safely without saving changes, inspect effective traffic rules, export rules, or change rule mode.</div>
+
+    <div id="ptools-tabs" class="segmented mb-10" role="tablist" aria-label="Traffic rules tool sections">
+      <button type="button" id="ptools-tab-test" class="seg-btn on" role="tab" aria-selected="true" aria-controls="ptools-pane-test" tabindex="0" data-ptab="test">Dry-run &amp; Test</button>
+      <button type="button" id="ptools-tab-effective" class="seg-btn" role="tab" aria-selected="false" aria-controls="ptools-pane-effective" tabindex="-1" data-ptab="effective">Effective &amp; Cell</button>
+      <button type="button" id="ptools-tab-export" class="seg-btn" role="tab" aria-selected="false" aria-controls="ptools-pane-export" tabindex="-1" data-ptab="export">Export, Mode &amp; Reset</button>
+    </div>
+
+    <div id="ptools-pane-test" role="tabpanel" aria-labelledby="ptools-tab-test">
+      <div class="panel-card mb-10">
+        <div class="card-heading compact">
+          <div>
+            <h3>Would X be allowed to message Y?</h3>
+            <div class="muted panel-row-sub">Check without making changes.</div>
+          </div>
+        </div>
+        <div class="rule-editor-grid">
+          <label class="field">
+            <span>From</span>
+            <input id="ptools-exp-from" type="text" list="mesh-cells-datalist" placeholder="cell name" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field">
+            <span>To</span>
+            <input id="ptools-exp-to" type="text" list="mesh-cells-datalist" placeholder="cell name" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field">
+            <span>Action</span>
+            <select id="ptools-exp-cap">
+              <option value="message">Message</option>
+              <option value="reply">Reply</option>
+            </select>
+          </label>
+        </div>
+        <div class="form-actions">
+          <button id="ptools-exp-btn" class="btn btn-primary" type="button">Check permission</button>
+        </div>
+        <div id="ptools-exp-status" class="muted hint-text mt-6" role="status" aria-live="polite"></div>
+        <pre id="ptools-exp-out" class="log selectable scroll-sm mt-6" hidden></pre>
+      </div>
+
+      <div class="panel-card">
+        <div class="card-heading compact">
+          <div>
+            <h3>Run traffic rules test suite</h3>
+            <div class="muted panel-row-sub">Validate the current traffic rules (or paste a draft JSON rules document below) without applying changes.</div>
+          </div>
+        </div>
+        <label class="field">
+          <span>Draft policy JSON (optional)</span>
+          <textarea id="ptools-test-doc" rows="4" placeholder='{"grants":[],"deny":[],"groups":{},"tests":[]}'></textarea>
+        </label>
+        <div class="form-actions">
+          <button id="ptools-test-btn" class="btn btn-sm" type="button">Run test (no changes saved)</button>
+          <button id="ptools-test-clear" class="btn btn-sm btn-ghost" type="button">Clear draft</button>
+        </div>
+        <div id="ptools-test-status" class="muted hint-text mt-6" role="status" aria-live="polite"></div>
+        <pre id="ptools-test-out" class="log selectable scroll-sm mt-6" hidden></pre>
+      </div>
+    </div>
+
+    <div id="ptools-pane-effective" role="tabpanel" aria-labelledby="ptools-tab-effective" hidden>
+      <div class="panel-card mb-10">
+        <div class="card-heading compact">
+          <div>
+            <h3>Who can reach whom</h3>
+            <div class="muted panel-row-sub">See how many other cells each cell can message in this mesh.</div>
+          </div>
+          <button id="ptools-eff-btn" class="btn btn-sm" type="button">Load summary</button>
+        </div>
+        <div id="ptools-eff-status" class="muted hint-text" role="status" aria-live="polite"></div>
+        <pre id="ptools-eff-out" class="log selectable scroll-md mt-6" hidden></pre>
+      </div>
+
+      <div class="panel-card">
+        <div class="card-heading compact">
+          <div>
+            <h3>Matrix for one cell</h3>
+            <div class="muted panel-row-sub">Check who can message one specific cell.</div>
+          </div>
+        </div>
+        <div class="rule-editor-grid">
+          <label class="field">
+            <span>Cell</span>
+            <input id="ptools-cell-ref" type="text" list="mesh-cells-datalist" placeholder="cell name or ins_..." autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">
+          </label>
+          <div class="field field-end">
+            <button id="ptools-cell-btn" class="btn btn-sm" type="button">Show cell matrix</button>
+          </div>
+        </div>
+        <div id="ptools-cell-status" class="muted hint-text mt-6" role="status" aria-live="polite"></div>
+        <pre id="ptools-cell-out" class="log selectable scroll-md mt-6" hidden></pre>
+      </div>
+    </div>
+
+    <div id="ptools-pane-export" role="tabpanel" aria-labelledby="ptools-tab-export" hidden>
+      <div class="panel-card mb-10">
+        <div class="card-heading compact">
+          <div>
+            <h3>Export policy JSON</h3>
+            <div class="muted panel-row-sub">Load the current policy document in memory to copy or save locally.</div>
+          </div>
+          <div class="btn-group">
+            <button id="ptools-export-btn" class="btn btn-sm" type="button">Export</button>
+            <button id="ptools-export-copy" class="btn btn-sm btn-ghost" type="button" hidden>Copy</button>
+            <button id="ptools-export-dl" class="btn btn-sm btn-ghost" type="button" hidden>Download</button>
+          </div>
+        </div>
+        <div id="ptools-export-status" class="muted hint-text" role="status" aria-live="polite"></div>
+        <pre id="ptools-export-out" class="log selectable scroll-md mt-6" hidden></pre>
+      </div>
+
+      <div class="panel-card mb-10">
+        <div class="card-heading compact">
+          <div>
+            <h3>Policy evaluation mode</h3>
+            <div class="muted panel-row-sub">Switch between preset mode and grants mode (confirmation required).</div>
+          </div>
+        </div>
+        <div class="rule-editor-grid">
+          <label class="field">
+            <span>Mode</span>
+            <select id="ptools-mode-sel">
+              <option value="preset">Preset</option>
+              <option value="grants">Grants</option>
+            </select>
+          </label>
+          <label class="field" id="ptools-mode-preset-wrap">
+            <span>Preset (for Preset mode)</span>
+            <select id="ptools-mode-preset">
+              <option value="own">Own</option>
+              <option value="open">Open</option>
+              <option value="closed">Closed</option>
+            </select>
+          </label>
+          <div class="field field-end">
+            <button id="ptools-mode-apply" class="btn btn-sm" type="button">Switch mode…</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-card mb-10">
+        <div class="card-heading compact">
+          <div>
+            <h3>Apply policy JSON</h3>
+            <div class="muted panel-row-sub">Save a JSON policy document directly (up to 512 KB, confirmation required). Optionally pass an expected version to prevent overwriting newer edits.</div>
+          </div>
+          <button id="ptools-apply-from-test" class="btn btn-sm btn-ghost" type="button">Use draft from Test</button>
+        </div>
+        <label class="field">
+          <span>Policy JSON document</span>
+          <textarea id="ptools-apply-doc" rows="4" placeholder='{"grants":[],"deny":[],"groups":{},"tests":[]}'></textarea>
+        </label>
+        <div class="rule-editor-grid mt-6">
+          <label class="field">
+            <span>If version (optional)</span>
+            <input id="ptools-apply-ifver" type="number" min="1" max="1000000" step="1" placeholder="latest">
+          </label>
+          <div class="field field-end">
+            <button id="ptools-apply-btn" class="btn btn-sm" type="button">Apply policy…</button>
+          </div>
+        </div>
+        <div id="ptools-apply-status" class="muted hint-text mt-6" role="status" aria-live="polite"></div>
+        <pre id="ptools-apply-out" class="log selectable scroll-sm mt-6" hidden></pre>
+      </div>
+
+      <div id="ptools-import-flows-card" class="panel-card mb-10" hidden>
+        <div class="card-heading compact">
+          <div>
+            <h3>Import observed flows</h3>
+            <div class="muted panel-row-sub">Runs <code>mesh policy --import-flows</code> for this mesh (confirmation required). Requires a newer version of a4sx that supports <code>--import-flows</code>; otherwise no changes are made.</div>
+          </div>
+          <button id="ptools-import-flows-btn" class="btn btn-sm" type="button">Import flows…</button>
+        </div>
+        <div id="ptools-import-flows-status" class="muted hint-text" role="status" aria-live="polite"></div>
+        <pre id="ptools-import-flows-out" class="log selectable scroll-sm mt-6" hidden></pre>
+      </div>
+
+      <div class="panel-card">
+        <div class="card-heading compact">
+          <div>
+            <h3>Reset custom rules</h3>
+            <div class="muted panel-row-sub">Remove all custom allow/block rules and groups, and return to the mesh default.</div>
+          </div>
+          <button id="ptools-reset-btn" class="btn btn-sm btn-danger-outline" type="button">Reset custom rules…</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-foot">
+      <button id="ptools-done-btn" class="btn" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-help-me" class="modal-backdrop" hidden>
+  <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="helpme-title">
+    <div class="modal-head">
+      <h2 id="helpme-title">Help me…</h2>
+      <button id="helpme-close" class="icon-btn" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="muted">Create a privacy-safe support report (secrets removed). Nothing is sent automatically — preview it first before saving or copying.</p>
+      <label class="field mt-6">
+        <span><input id="helpme-probe-chk" type="checkbox"> Include a one-time connection test to session-exchange.com</span>
+      </label>
+      <div class="btn-group mt-6">
+        <button id="helpme-build-btn" class="btn btn-sm btn-primary" type="button">Create report</button>
+        <button id="helpme-save-btn" class="btn btn-sm" type="button" hidden>Save ZIP…</button>
+        <button id="helpme-copy-btn" class="btn btn-sm btn-ghost" type="button" hidden>Copy summary</button>
+      </div>
+      <div id="helpme-status" class="muted hint-text mt-6" role="status" aria-live="polite"></div>
+      <pre id="helpme-preview" class="log selectable scroll-md mt-6" hidden></pre>
+    </div>
+    <div class="modal-foot">
+      <button id="helpme-done-btn" class="btn" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: OPEN SAVED ITEM (DETAILS & PREVIEW) -->
+<div id="modal-saved-open" class="modal-backdrop" hidden>
+  <div class="modal modal-wide saved-v2-modal" role="dialog" aria-modal="true" aria-labelledby="saved-open-title" aria-describedby="saved-open-meta">
+    <div class="modal-head">
+      <div class="saved-modal-title-group">
+        <span id="saved-open-tag" class="saved-cap">On this computer</span>
+        <strong id="saved-open-title" tabindex="-1">Saved copy</strong>
+      </div>
+      <button id="saved-open-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div id="saved-open-status" class="sr-only" role="status" aria-live="polite"></div>
+    <div id="saved-open-meta" class="muted modal-sub"></div>
+    <div id="saved-open-hosts" class="saved-host-row" hidden></div>
+    <div id="saved-open-version-warn" class="saved-warn-box" role="status" aria-live="polite" hidden></div>
+    <div id="saved-open-retention" class="saved-open-retention" hidden></div>
+    <p id="saved-open-files-note" class="saved-safety-note">Restoring creates a separate chat copy on this computer and does not move or change local project files.</p>
+    <div id="saved-open-note" class="saved-v2-note" role="status" aria-live="polite" hidden></div>
+    <div id="saved-open-turns" class="saved-preview-turns"></div>
+    <div class="modal-foot saved-v2-foot">
+      <button id="saved-open-delete" class="btn btn-ghost saved-foot-link-danger" type="button" hidden>Delete saved copy…</button>
+      <button id="saved-open-rename" class="btn" type="button" hidden>Rename</button>
+      <button id="saved-open-done" class="btn" type="button">Close</button>
+      <button id="saved-open-bring-back" class="btn btn-primary" type="button">Bring back</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: RENAME SAVED ITEM -->
+<div id="modal-saved-rename" class="modal-backdrop" hidden>
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="saved-rename-title" aria-describedby="saved-rename-sub">
+    <div class="modal-head">
+      <strong id="saved-rename-title">Rename saved copy</strong>
+      <button id="saved-rename-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div id="saved-rename-sub" class="muted modal-sub"></div>
+    <label class="field">
+      <span>New name</span>
+      <input id="saved-rename-input" type="text" placeholder="Enter a name" maxlength="120" autocomplete="off">
+    </label>
+    <div id="saved-rename-err" class="modal-err" role="alert" hidden></div>
+    <div class="modal-foot">
+      <button id="saved-rename-cancel" class="btn" type="button">Cancel</button>
+      <button id="saved-rename-submit" class="btn btn-primary" type="button">Save name</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: BRING BACK SAVED ITEM -->
+<div id="modal-saved-bring-back" class="modal-backdrop" hidden>
+  <div class="modal modal-sm saved-v2-modal" role="dialog" aria-modal="true" aria-labelledby="saved-bb-title" aria-describedby="saved-bb-sub">
+    <div class="modal-head">
+      <div class="saved-modal-title-group">
+        <span id="saved-bb-tag" class="saved-cap">On this computer</span>
+        <strong id="saved-bb-title" tabindex="-1">Bring back saved copy</strong>
+      </div>
+      <button id="saved-bb-close" class="icon-btn xs" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body saved-bb-body">
+      <div id="saved-bb-sub" class="muted modal-sub"></div>
+      <div id="saved-bb-hosts" class="saved-host-row" hidden></div>
+      <div id="saved-bb-versions" class="saved-bb-versions" hidden></div>
+      <div id="saved-bb-version-warn" class="saved-warn-box" role="status" aria-live="polite" hidden></div>
+      <div id="saved-bb-preflight-box" class="saved-v2-note is-warn" role="status" aria-live="polite" hidden>
+        <div id="saved-bb-preflight-msg"></div>
+        <div class="saved-folder-actions">
+          <button id="saved-bb-recheck" class="btn btn-sm" type="button" hidden>Check again</button>
+        </div>
+      </div>
+      <div id="saved-bb-folder-box" class="saved-folder-box" role="region" aria-label="Missing project folder" hidden>
+        <p id="saved-bb-folder-msg" class="saved-folder-msg"></p>
+        <div class="saved-folder-actions">
+          <button id="saved-bb-folder-create" class="btn btn-sm" type="button" aria-pressed="false">Create folder</button>
+          <button id="saved-bb-folder-pick" class="btn btn-sm" type="button" aria-pressed="false">Pick another folder</button>
+          <button id="saved-bb-folder-cancel" class="btn btn-sm btn-ghost" type="button">Cancel</button>
+        </div>
+        <div id="saved-bb-alt-folder-wrap" class="saved-alt-folder-wrap" hidden>
+          <label class="field">
+            <span>Target folder</span>
+            <input id="saved-bb-alt-folder" type="text" placeholder="Choose or enter an existing folder path" autocomplete="off">
+          </label>
+        </div>
+        <div id="saved-bb-folder-choice-note" class="muted hint-text" hidden></div>
+      </div>
+      <div id="saved-bb-form-fields">
+        <label class="field">
+          <span>Program</span>
+          <select id="saved-bb-program" aria-label="Target program">
+            <option value="Claude Code">Claude Code</option>
+            <option value="Codex">Codex</option>
+            <option value="OpenCode">OpenCode</option>
+            <option value="Grok">Grok</option>
+            <option value="Antigravity">Antigravity</option>
+          </select>
+        </label>
+        <p id="saved-bb-limitation" class="muted modal-sub" hidden></p>
+        <fieldset class="saved-bb-modes">
+          <legend class="saved-bb-legend">How do you want to bring this back?</legend>
+          <label class="saved-bb-option">
+            <input id="saved-bb-mode-cell" type="radio" name="saved-bb-mode" value="cell" checked>
+            <span>
+              <strong>Bring back as a cell</strong>
+              <small class="muted">Starts a cell you can connect to a group, with fresh keys.</small>
+            </span>
+          </label>
+          <label class="saved-bb-option">
+            <input id="saved-bb-mode-program" type="radio" name="saved-bb-mode" value="program">
+            <span>
+              <strong id="saved-bb-program-label">Open plainly in the program</strong>
+              <small class="muted">Opens the conversation directly in that program without joining a group.</small>
+            </span>
+          </label>
+        </fieldset>
+        <p id="saved-bb-safety" class="saved-safety-note">Bringing this back will not touch any chat that is currently running. Nothing on this computer will be overwritten without asking you first.</p>
+        <p id="saved-bb-files-note" class="saved-safety-note">Restoring creates a separate chat copy on this computer and does not move or change local project files.</p>
+      </div>
+      <div id="saved-bb-stop-box" class="saved-v2-note is-warn" role="region" aria-label="Stop running cell confirmation" hidden>
+        <strong id="saved-bb-stop-title">Stop the other copy first?</strong>
+        <p id="saved-bb-stop-msg" class="saved-stop-msg"></p>
+        <p id="saved-bb-stop-sub" class="muted hint-text">Stopping it interrupts its work. The old chat stays on that computer.</p>
+        <div class="saved-folder-actions">
+          <button id="saved-bb-detach-unreachable" class="btn btn-sm" type="button" hidden>Detach unreachable cell</button>
+        </div>
+      </div>
+      <div id="saved-bb-recovery-box" class="saved-v2-note is-warn" role="status" aria-live="polite" hidden>
+        <strong>Your old chat stays untouched.</strong>
+        <p id="saved-bb-recovery-msg" class="saved-stop-msg"></p>
+      </div>
+      <div id="saved-bb-status" class="saved-bb-status" role="status" aria-live="polite" hidden></div>
+      <div id="saved-bb-err" class="modal-err" role="alert" hidden></div>
+    </div>
+    <div class="modal-foot saved-v2-foot">
+      <button id="saved-bb-cancel" class="btn" type="button">Cancel</button>
+      <button id="saved-bb-submit" class="btn btn-primary" type="button">Bring back</button>
+      <button id="saved-bb-keep-running" class="btn" type="button" hidden>Keep it running</button>
+      <button id="saved-bb-stop-confirm" class="btn btn-primary" type="button" hidden>Stop and continue</button>
+      <button id="saved-bb-check-again" class="btn btn-primary" type="button" hidden>Check again</button>
+    </div>
+  </div>
+</div>
+
+<div id="modal-save-session" class="modal-backdrop" hidden>
+  <div class="modal saved-v2-modal" role="dialog" aria-modal="true" aria-labelledby="save-session-title">
+    <div class="modal-head">
+      <div class="saved-modal-title-group">
+        <span id="save-session-tag" class="saved-cap">Saved chats</span>
+        <h2 id="save-session-title" tabindex="-1">Save chat</h2>
+      </div>
+      <button id="save-session-close" class="icon-btn" type="button" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="save-session-target" class="save-session-target"></div>
+      <fieldset id="save-session-dest-fieldset" class="saved-bb-modes save-dest-fieldset">
+        <legend class="saved-bb-legend">Where to save</legend>
+        <label class="saved-bb-option" for="save-session-dest-library">
+          <input id="save-session-dest-library" type="radio" name="save-session-dest" value="library" checked>
+          <span>
+            <strong>On this computer</strong>
+            <small class="muted">Saved on this computer only.</small>
+          </span>
+        </label>
+        <label class="saved-bb-option" for="save-session-dest-file" hidden>
+          <input id="save-session-dest-file" type="radio" name="save-session-dest" value="file" disabled>
+          <span>
+            <strong>Protected file</strong>
+            <small class="muted">Exact copy on this computer with original names and paths, locked with your password.</small>
+          </span>
+        </label>
+      </fieldset>
+      <div id="save-session-library-note" class="saved-v2-note">
+        <strong>On this computer · Only you</strong>
+        <p id="save-session-privacy" class="muted save-session-privacy">Saved on this computer only. Your a4sx keys and program sign-ins are never included. What was written in the chat stays in it, passwords too. We remove keys and tokens we recognise from this copy. Check it before you rely on that.</p>
+      </div>
+      <div id="save-session-redaction-cue" class="save-redaction-cue" role="status" aria-live="polite">Pre-save check: Recognised keys and tokens are blacked out before saving. Check before you rely on that.</div>
+      <div id="save-session-version-warn" class="saved-v2-note is-warn" role="status" aria-live="polite" hidden></div>
+      <p id="save-session-file-hint" class="muted hint-text save-file-hint" hidden>For names and paths intact, keep an exact copy as a password-protected file.</p>
+      <div id="save-session-file-panel" class="save-file-panel" hidden>
+        <div class="saved-v2-note is-warn">
+          <strong>Only your password opens this file</strong>
+          <p class="muted save-session-privacy">We cannot open it or recover your password. If you lose it, you lose access to this file. Your a4sx keys and program sign-ins are never included. What was written in the chat stays in it, passwords too.</p>
+        </div>
+        <label class="field" for="save-session-file-pass">
+          <span>New password</span>
+          <div class="save-pass-row">
+            <input id="save-session-file-pass" type="password" autocomplete="new-password" placeholder="Enter a password for this file">
+            <button id="save-session-file-pass-toggle" class="btn btn-sm" type="button" aria-pressed="false">Show</button>
+          </div>
+        </label>
+        <label class="field" for="save-session-file-pass-repeat">
+          <span>Repeat password</span>
+          <input id="save-session-file-pass-repeat" type="password" autocomplete="new-password" placeholder="Repeat password">
+        </label>
+        <label class="save-autosave-toggle save-file-ack" for="save-session-file-ack">
+          <input id="save-session-file-ack" type="checkbox">
+          <span>I’ll keep my password somewhere safe.</span>
+        </label>
+      </div>
+      <div id="save-session-last-saved" class="muted hint-text saved-last-saved-meta">Last saved · Never</div>
+      <div id="save-session-status" class="save-session-status" role="status" aria-live="polite" hidden></div>
+      <progress id="save-session-progress" class="saved-progress" aria-label="Saving" hidden></progress>
+      <div id="save-session-err" class="bad-box" role="alert" hidden></div>
+      <label id="save-session-autosave-wrap" class="save-autosave-toggle" for="save-session-autosave">
+        <input id="save-session-autosave" type="checkbox">
+        <span class="save-autosave-copy">
+          <strong>Save automatically once a day</strong>
+          <span class="muted hint-text">Off by default. Saves your own cells privately on this computer once a day without disturbing running chats.</span>
+        </span>
+      </label>
+    </div>
+    <div class="modal-foot saved-v2-foot">
+      <button id="save-session-cancel" class="btn" type="button">Close</button>
+      <button id="save-session-file-btn" class="btn" type="button" hidden>Save file…</button>
+      <button id="save-session-confirm" class="btn btn-primary" type="button">Save now</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="/app.js"></script>
+<script type="module" src="/sidebar.js"></script>
+<script type="module" src="/reconnect_banner.js"></script>
+<script type="module" src="/programs_live.js"></script>
+</body>
+</html>

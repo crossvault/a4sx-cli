@@ -1,0 +1,7 @@
+# Generated at build time by `go run ./cmd/genwinres` (or `go generate .`).
+# Never commit opaque .syso COFF binaries.
+rsrc_windows_*.syso
+# what `go build` leaves here
+/ui-spike
+/ui-spike.exe
+/a4sx-ui-spike*

@@ -1,0 +1,1061 @@
+{
+  "name": "a4sx",
+  "displayName": "a4sx",
+  "description": "Connect your Claude Code sessions across computers and people. Use a4sx from VS Code: sign in, browse and resume your saved sessions or run them as mesh cells, sort them into folders, manage your launch profiles, start and manage the mesh cells on this computer, see your meshes, search the marketplace, and add the a4sx MCP servers for agent mode. Protocol: github.com/crossvault/a4sx-protocol (Draft).",
+  "version": "0.9.6",
+  "publisher": "crossvaultGmbH",
+  "license": "Apache-2.0",
+  "homepage": "https://session-exchange.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/crossvault/a4sx-cli.git",
+    "directory": "vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/crossvault/a4sx-cli/issues"
+  },
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#1e1e1e",
+    "theme": "dark"
+  },
+  "pricing": "Free",
+  "engines": {
+    "vscode": "^1.101.0"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Other"
+  ],
+  "keywords": [
+    "a4sx",
+    "mcp",
+    "agent sessions",
+    "claude code",
+    "copilot",
+    "mesh",
+    "multi-agent",
+    "agents",
+    "team"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": {
+      "supported": "limited",
+      "description": "Saving a session runs the a4sx CLI in a local terminal, which needs a local workspace."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "a4sx.saveSession",
+        "title": "Save this session",
+        "category": "a4sx",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "a4sx.openLibrary",
+        "title": "Open my library",
+        "category": "a4sx",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "a4sx.signIn",
+        "title": "Sign in",
+        "category": "a4sx"
+      },
+      {
+        "command": "a4sx.signOut",
+        "title": "Sign out",
+        "category": "a4sx"
+      },
+      {
+        "command": "a4sx.refreshSessions",
+        "title": "Refresh",
+        "category": "a4sx",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "a4sx.resumeSession",
+        "title": "Resume in terminal",
+        "category": "a4sx",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "a4sx.resumeInClaude",
+        "title": "Resume in Claude Code",
+        "category": "a4sx",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "a4sx.openSessionOnWeb",
+        "title": "Open on the web",
+        "category": "a4sx",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "a4sx.copySessionId",
+        "title": "Copy session id",
+        "category": "a4sx"
+      },
+      {
+        "command": "a4sx.searchMarketplace",
+        "title": "Search the marketplace",
+        "category": "a4sx",
+        "icon": "$(search)"
+      },
+      {
+        "command": "a4sx.openListing",
+        "title": "Open on the web",
+        "category": "a4sx",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "a4sx.filterSessions",
+        "title": "Filter",
+        "category": "a4sx",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "a4sx.clearSessionFilter",
+        "title": "Clear filter",
+        "category": "a4sx",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "a4sx.moveToFolder",
+        "title": "Move to folder…",
+        "category": "a4sx"
+      },
+      {
+        "command": "a4sx.removeFromFolder",
+        "title": "Remove from folder",
+        "category": "a4sx"
+      },
+      {
+        "command": "a4sx.refreshProfiles",
+        "title": "Refresh launch profiles",
+        "category": "a4sx",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "a4sx.createProfile",
+        "title": "Create launch profile",
+        "category": "a4sx",
+        "icon": "$(add)"
+      },
+      {
+        "command": "a4sx.editProfile",
+        "title": "Edit",
+        "category": "a4sx",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "a4sx.changeDefaultElsewhere",
+        "title": "Change default with the a4sx CLI or on the website",
+        "category": "a4sx",
+        "icon": "$(star-empty)"
+      },
+      {
+        "command": "a4sx.deleteProfile",
+        "title": "Delete",
+        "category": "a4sx",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "a4sx.allowScope",
+        "title": "Allow a permission",
+        "category": "a4sx"
+      },
+      {
+        "command": "a4sx.refreshMeshes",
+        "title": "Refresh meshes",
+        "category": "a4sx",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "a4sx.createMesh",
+        "title": "Create a mesh in the browser",
+        "category": "a4sx",
+        "icon": "$(add)"
+      },
+      {
+        "command": "a4sx.redeemMeshInvite",
+        "title": "Redeem a mesh invite in the browser",
+        "category": "a4sx",
+        "icon": "$(mail)"
+      },
+      {
+        "command": "a4sx.openMeshesOnWeb",
+        "title": "Open meshes in the browser",
+        "category": "a4sx",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "a4sx.openMeshOnWeb",
+        "title": "Open in browser",
+        "category": "a4sx",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "a4sx.startSessionInMesh",
+        "title": "Start session in mesh",
+        "category": "a4sx",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "a4sx.refreshCells",
+        "title": "Refresh cells",
+        "category": "a4sx",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "a4sx.newCell",
+        "title": "New cell",
+        "category": "a4sx",
+        "icon": "$(add)"
+      },
+      {
+        "command": "a4sx.openDeck",
+        "title": "Open deck",
+        "category": "a4sx",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "a4sx.startCell",
+        "title": "Start in terminal",
+        "category": "a4sx",
+        "icon": "$(play)"
+      },
+      {
+        "command": "a4sx.startCellHere",
+        "title": "Start on this computer",
+        "category": "a4sx",
+        "icon": "$(play)"
+      },
+      {
+        "command": "a4sx.cellLastMessages",
+        "title": "Last messages",
+        "category": "a4sx",
+        "icon": "$(mail)"
+      },
+      {
+        "command": "a4sx.cellWhyMessage",
+        "title": "Why can or can't I message it",
+        "category": "a4sx",
+        "icon": "$(question)"
+      },
+      {
+        "command": "a4sx.saveCellConversation",
+        "title": "Save its conversation…",
+        "category": "a4sx",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "a4sx.openCellInAgentsWindow",
+        "title": "Open in Agents window",
+        "category": "a4sx",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "a4sx.startCellFromSaved",
+        "title": "Start from a saved session…",
+        "category": "a4sx",
+        "icon": "$(history)"
+      },
+      {
+        "command": "a4sx.startAgentHost",
+        "title": "Start agent host",
+        "category": "a4sx",
+        "icon": "$(play)"
+      },
+      {
+        "command": "a4sx.stopAgentHost",
+        "title": "Stop agent host",
+        "category": "a4sx",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "a4sx.setupAgentsWindow",
+        "title": "Set up the Agents window",
+        "category": "a4sx"
+      },
+      {
+        "command": "a4sx.setDefaultCell",
+        "title": "Set as default",
+        "category": "a4sx",
+        "icon": "$(star-empty)"
+      },
+      {
+        "command": "a4sx.forgetCell",
+        "title": "Forget on this computer",
+        "category": "a4sx",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "a4sx.openCellOnWeb",
+        "title": "Open mesh in browser",
+        "category": "a4sx",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "a4sx.installCli",
+        "title": "Install a4sx CLI",
+        "category": "a4sx",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "a4sx.updateCli",
+        "title": "Update a4sx CLI",
+        "category": "a4sx",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "a4sx.runAsCell",
+        "title": "Run as cell in terminal",
+        "category": "a4sx",
+        "icon": "$(server-process)"
+      },
+      {
+        "command": "a4sx.stopCell",
+        "title": "Stop",
+        "category": "a4sx",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "a4sx.renameCell",
+        "title": "Rename…",
+        "category": "a4sx"
+      },
+      {
+        "command": "a4sx.setCellProfile",
+        "title": "Set launch profile…",
+        "category": "a4sx"
+      },
+      {
+        "command": "a4sx.copyCellLaunch",
+        "title": "Copy launch command",
+        "category": "a4sx",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "a4sx.openCellPolicy",
+        "title": "Open policy in browser",
+        "category": "a4sx",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "a4sx.duplicateProfile",
+        "title": "Duplicate…",
+        "category": "a4sx",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "a4sx.setDefaultProfile",
+        "title": "Set as default",
+        "category": "a4sx",
+        "icon": "$(star-empty)"
+      },
+      {
+        "command": "a4sx.convertTabToCell",
+        "title": "Convert to cell…",
+        "category": "a4sx",
+        "icon": "$(server-process)"
+      },
+      {
+        "command": "a4sx.convertTabToCellInMesh",
+        "title": "Convert to cell in mesh…",
+        "category": "a4sx",
+        "icon": "$(server-process)"
+      },
+      {
+        "command": "a4sx.convertTabIntoCell",
+        "title": "Convert into an existing cell…",
+        "category": "a4sx",
+        "icon": "$(server-process)"
+      },
+      {
+        "command": "a4sx.convertAgentSessionToCell",
+        "title": "Convert an Agents-window session to a cell…",
+        "category": "a4sx",
+        "icon": "$(server-process)"
+      },
+      {
+        "command": "a4sx.saveTabSession",
+        "title": "Save session to a4sx",
+        "category": "a4sx",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "a4sx.previewTabSessionSave",
+        "title": "Preview save to a4sx (dry run)",
+        "category": "a4sx",
+        "icon": "$(eye)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "a4sx",
+          "title": "a4sx",
+          "icon": "media/icon.png"
+        }
+      ]
+    },
+    "views": {
+      "a4sx": [
+        {
+          "id": "a4sx.cells",
+          "name": "Cells",
+          "icon": "media/icon.png",
+          "visibility": "visible"
+        },
+        {
+          "id": "a4sx.meshes",
+          "name": "Meshes",
+          "icon": "media/icon.png",
+          "when": "a4sx.signedIn && a4sx.meshesAvailable"
+        },
+        {
+          "id": "a4sx.sessions",
+          "name": "My sessions",
+          "icon": "media/icon.png",
+          "visibility": "collapsed"
+        },
+        {
+          "id": "a4sx.profiles",
+          "name": "Launch profiles",
+          "icon": "media/icon.png",
+          "visibility": "visible"
+        },
+        {
+          "id": "a4sx.marketplace",
+          "name": "Marketplace",
+          "icon": "media/icon.png",
+          "visibility": "collapsed"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "a4sx.sessions",
+        "contents": "Sign in to a4sx to see the sessions in your library.\n[Sign in to a4sx](command:a4sx.signIn)",
+        "when": "!a4sx.signedIn"
+      },
+      {
+        "view": "a4sx.sessions",
+        "contents": "Your library has no sessions yet. Save your latest Claude Code session to add one.\n[Save this session](command:a4sx.saveSession)",
+        "when": "a4sx.signedIn && a4sx.sessionsEmpty"
+      },
+      {
+        "view": "a4sx.profiles",
+        "contents": "Sign in to a4sx to see your launch profiles.\n[Sign in to a4sx](command:a4sx.signIn)",
+        "when": "!a4sx.signedIn"
+      },
+      {
+        "view": "a4sx.marketplace",
+        "contents": "Find sessions that others publish on the a4sx marketplace.\n[Search the marketplace](command:a4sx.searchMarketplace)"
+      },
+      {
+        "view": "a4sx.cells",
+        "contents": "Cells are agent sessions that join a mesh from this computer. Starting one needs the a4sx command-line tool. The extension installs it into its own storage: no admin rights, no PATH change.\n[Install a4sx CLI](command:a4sx.installCli)",
+        "when": "a4sx.cellsNoCli"
+      },
+      {
+        "view": "a4sx.cells",
+        "contents": "No cells are stored on this computer yet. A new cell opens a terminal, you approve it in your browser, and it starts there.\n[New cell](command:a4sx.newCell)",
+        "when": "a4sx.cellsEmpty && !a4sx.cellsNoCli"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "a4sx.saveSession",
+          "when": "view == a4sx.sessions",
+          "group": "navigation@1"
+        },
+        {
+          "command": "a4sx.refreshSessions",
+          "when": "view == a4sx.sessions && (a4sx.signedIn || a4sx.sessionsViaCli)",
+          "group": "navigation@2"
+        },
+        {
+          "command": "a4sx.filterSessions",
+          "when": "view == a4sx.sessions && (a4sx.signedIn || a4sx.sessionsViaCli)",
+          "group": "navigation@3"
+        },
+        {
+          "command": "a4sx.clearSessionFilter",
+          "when": "view == a4sx.sessions && a4sx.sessionsFiltered",
+          "group": "navigation@4"
+        },
+        {
+          "command": "a4sx.openLibrary",
+          "when": "view == a4sx.sessions",
+          "group": "more@1"
+        },
+        {
+          "command": "a4sx.signOut",
+          "when": "view == a4sx.sessions && a4sx.signedIn",
+          "group": "more@2"
+        },
+        {
+          "command": "a4sx.createProfile",
+          "when": "view == a4sx.profiles && a4sx.signedIn && a4sx.profilesAvailable",
+          "group": "navigation@1"
+        },
+        {
+          "command": "a4sx.refreshProfiles",
+          "when": "view == a4sx.profiles && (a4sx.signedIn || a4sx.profilesFromCli)",
+          "group": "navigation@2"
+        },
+        {
+          "command": "a4sx.searchMarketplace",
+          "when": "view == a4sx.marketplace",
+          "group": "navigation@1"
+        },
+        {
+          "command": "a4sx.createMesh",
+          "when": "view == a4sx.meshes",
+          "group": "navigation@1"
+        },
+        {
+          "command": "a4sx.refreshMeshes",
+          "when": "view == a4sx.meshes",
+          "group": "navigation@2"
+        },
+        {
+          "command": "a4sx.openDeck",
+          "when": "view == a4sx.meshes",
+          "group": "navigation@3"
+        },
+        {
+          "command": "a4sx.redeemMeshInvite",
+          "when": "view == a4sx.meshes",
+          "group": "more@1"
+        },
+        {
+          "command": "a4sx.openMeshesOnWeb",
+          "when": "view == a4sx.meshes",
+          "group": "more@2"
+        },
+        {
+          "command": "a4sx.newCell",
+          "when": "view == a4sx.cells",
+          "group": "navigation@1"
+        },
+        {
+          "command": "a4sx.refreshCells",
+          "when": "view == a4sx.cells",
+          "group": "navigation@2"
+        },
+        {
+          "command": "a4sx.openDeck",
+          "when": "view == a4sx.cells",
+          "group": "navigation@3"
+        },
+        {
+          "command": "a4sx.installCli",
+          "when": "view == a4sx.cells",
+          "group": "more@1"
+        },
+        {
+          "command": "a4sx.updateCli",
+          "when": "view == a4sx.cells && !a4sx.cellsNoCli",
+          "group": "more@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "a4sx.startCellHere",
+          "when": "view == a4sx.cells && viewItem == a4sx.remoteCell.own",
+          "group": "inline@1"
+        },
+        {
+          "command": "a4sx.startCellHere",
+          "when": "view == a4sx.cells && viewItem == a4sx.remoteCell.own",
+          "group": "1_cell@1"
+        },
+        {
+          "command": "a4sx.cellLastMessages",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.remoteCell(\\.own)?$/",
+          "group": "1_cell_ask@1"
+        },
+        {
+          "command": "a4sx.cellWhyMessage",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.remoteCell(\\.own)?$/",
+          "group": "1_cell_ask@2"
+        },
+        {
+          "command": "a4sx.saveCellConversation",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.default)?(\\.running)?(\\.policy)?$/",
+          "group": "1_cell_saved@1"
+        },
+        {
+          "command": "a4sx.startCellFromSaved",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.default)?(\\.policy)?$/",
+          "group": "1_cell_saved@2"
+        },
+        {
+          "command": "a4sx.openCellInAgentsWindow",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.default)?(\\.running)?(\\.policy)?$/",
+          "group": "0_cell_open@1"
+        },
+        {
+          "command": "a4sx.resumeSession",
+          "when": "view == a4sx.sessions && viewItem =~ /^a4sx\\.session(\\.filed)?(\\.cli)?$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "a4sx.resumeInClaude",
+          "when": "view == a4sx.sessions && viewItem =~ /^a4sx\\.session(\\.filed)?$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "a4sx.openSessionOnWeb",
+          "when": "view == a4sx.sessions && viewItem =~ /^a4sx\\.session(\\.filed)?(\\.cli)?$/",
+          "group": "inline@3"
+        },
+        {
+          "command": "a4sx.resumeSession",
+          "when": "view == a4sx.sessions && viewItem =~ /^a4sx\\.session(\\.filed)?(\\.cli)?$/",
+          "group": "1_session@1"
+        },
+        {
+          "command": "a4sx.resumeInClaude",
+          "when": "view == a4sx.sessions && viewItem =~ /^a4sx\\.session(\\.filed)?$/",
+          "group": "1_session@2"
+        },
+        {
+          "command": "a4sx.runAsCell",
+          "when": "view == a4sx.sessions && viewItem =~ /^a4sx\\.session(\\.filed)?(\\.cli)?$/",
+          "group": "1_session@3"
+        },
+        {
+          "command": "a4sx.openSessionOnWeb",
+          "when": "view == a4sx.sessions && viewItem =~ /^a4sx\\.session(\\.filed)?(\\.cli)?$/",
+          "group": "1_session@4"
+        },
+        {
+          "command": "a4sx.copySessionId",
+          "when": "view == a4sx.sessions && viewItem =~ /^a4sx\\.session(\\.filed)?(\\.cli)?$/",
+          "group": "1_session@5"
+        },
+        {
+          "command": "a4sx.moveToFolder",
+          "when": "view == a4sx.sessions && viewItem =~ /^a4sx\\.session(\\.filed)?(\\.cli)?$/ && a4sx.foldersSupported",
+          "group": "2_folder@1"
+        },
+        {
+          "command": "a4sx.removeFromFolder",
+          "when": "view == a4sx.sessions && viewItem == a4sx.session.filed && a4sx.foldersSupported",
+          "group": "2_folder@2"
+        },
+        {
+          "command": "a4sx.changeDefaultElsewhere",
+          "when": "view == a4sx.profiles && viewItem =~ /^a4sx\\.profile(\\.default|\\.locked)?$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "a4sx.editProfile",
+          "when": "view == a4sx.profiles && viewItem =~ /^a4sx\\.(profile(\\.default|\\.locked)?|cliProfile(\\.default)?)$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "a4sx.editProfile",
+          "when": "view == a4sx.profiles && viewItem =~ /^a4sx\\.(profile(\\.default|\\.locked)?|cliProfile(\\.default)?)$/",
+          "group": "1_profile@1"
+        },
+        {
+          "command": "a4sx.changeDefaultElsewhere",
+          "when": "view == a4sx.profiles && viewItem =~ /^a4sx\\.profile(\\.default|\\.locked)?$/",
+          "group": "1_profile@2"
+        },
+        {
+          "command": "a4sx.setDefaultProfile",
+          "when": "view == a4sx.profiles && viewItem == a4sx.cliProfile",
+          "group": "inline@1"
+        },
+        {
+          "command": "a4sx.setDefaultProfile",
+          "when": "view == a4sx.profiles && viewItem == a4sx.cliProfile",
+          "group": "1_profile@2"
+        },
+        {
+          "command": "a4sx.duplicateProfile",
+          "when": "view == a4sx.profiles && viewItem =~ /^a4sx\\.cliProfile(\\.default)?$/",
+          "group": "1_profile@3"
+        },
+        {
+          "command": "a4sx.deleteProfile",
+          "when": "view == a4sx.profiles && viewItem =~ /^a4sx\\.(profile|cliProfile)$/",
+          "group": "2_danger@1"
+        },
+        {
+          "command": "a4sx.openListing",
+          "when": "view == a4sx.marketplace && viewItem == a4sx.listing",
+          "group": "inline@1"
+        },
+        {
+          "command": "a4sx.startSessionInMesh",
+          "when": "view == a4sx.meshes && viewItem == a4sx.mesh",
+          "group": "inline@1"
+        },
+        {
+          "command": "a4sx.openMeshOnWeb",
+          "when": "view == a4sx.meshes && viewItem =~ /^a4sx\\.mesh(\\.inactive)?$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "a4sx.startSessionInMesh",
+          "when": "view == a4sx.meshes && viewItem == a4sx.mesh",
+          "group": "1_mesh@1"
+        },
+        {
+          "command": "a4sx.openMeshOnWeb",
+          "when": "view == a4sx.meshes && viewItem =~ /^a4sx\\.mesh(\\.inactive)?$/",
+          "group": "1_mesh@2"
+        },
+        {
+          "command": "a4sx.startCell",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.default)?(\\.legacy)?(\\.policy)?$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "a4sx.stopCell",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.default)?\\.running(\\.policy)?$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "a4sx.openCellOnWeb",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.default)?(\\.running)?(\\.legacy)?(\\.policy)?$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "a4sx.openCellOnWeb",
+          "when": "view == a4sx.cells && viewItem == a4sx.cellMesh",
+          "group": "inline@1"
+        },
+        {
+          "command": "a4sx.startCell",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.default)?(\\.legacy)?(\\.policy)?$/",
+          "group": "1_cell@1"
+        },
+        {
+          "command": "a4sx.stopCell",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.default)?\\.running(\\.policy)?$/",
+          "group": "1_cell@1"
+        },
+        {
+          "command": "a4sx.copyCellLaunch",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.default)?(\\.running)?(\\.legacy)?(\\.policy)?$/",
+          "group": "1_cell@2"
+        },
+        {
+          "command": "a4sx.setDefaultCell",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.standalone)?(\\.running)?(\\.legacy)?(\\.policy)?$/",
+          "group": "1_cell@3"
+        },
+        {
+          "command": "a4sx.renameCell",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.default)?(\\.policy)?$/",
+          "group": "1_cell@4"
+        },
+        {
+          "command": "a4sx.setCellProfile",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.standalone)?(\\.default)?(\\.running)?(\\.policy)?$/",
+          "group": "1_cell@4"
+        },
+        {
+          "command": "a4sx.openCellOnWeb",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell/",
+          "group": "1_cell@5"
+        },
+        {
+          "command": "a4sx.openCellPolicy",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.[a-z]+)*\\.policy$/",
+          "group": "1_cell@6"
+        },
+        {
+          "command": "a4sx.openCellOnWeb",
+          "when": "view == a4sx.cells && viewItem == a4sx.cellMesh",
+          "group": "1_mesh@1"
+        },
+        {
+          "command": "a4sx.forgetCell",
+          "when": "view == a4sx.cells && viewItem =~ /^a4sx\\.localCell(\\.standalone)?(\\.default)?(\\.legacy)?(\\.policy)?$/",
+          "group": "2_danger@1"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "a4sx.convertTabToCell",
+          "when": "resourceScheme == 'webview-panel' && (resourceFilename =~ /^webview-claudeVSCodePanel-/ || activeWebviewPanelId == 'claudeVSCodePanel' && resourceFilename =~ /^webview-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)",
+          "group": "a4sx@1"
+        },
+        {
+          "command": "a4sx.convertTabIntoCell",
+          "when": "resourceScheme == 'webview-panel' && (resourceFilename =~ /^webview-claudeVSCodePanel-/ || activeWebviewPanelId == 'claudeVSCodePanel' && resourceFilename =~ /^webview-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)",
+          "group": "a4sx@2"
+        },
+        {
+          "command": "a4sx.saveTabSession",
+          "when": "resourceScheme == 'webview-panel' && (resourceFilename =~ /^webview-claudeVSCodePanel-/ || activeWebviewPanelId == 'claudeVSCodePanel' && resourceFilename =~ /^webview-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)",
+          "group": "a4sx@3"
+        },
+        {
+          "command": "a4sx.previewTabSessionSave",
+          "when": "resourceScheme == 'webview-panel' && (resourceFilename =~ /^webview-claudeVSCodePanel-/ || activeWebviewPanelId == 'claudeVSCodePanel' && resourceFilename =~ /^webview-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)",
+          "group": "a4sx@4"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "a4sx.signIn",
+          "when": "!a4sx.signedIn"
+        },
+        {
+          "command": "a4sx.signOut",
+          "when": "a4sx.signedIn"
+        },
+        {
+          "command": "a4sx.refreshSessions",
+          "when": "a4sx.signedIn || a4sx.sessionsViaCli"
+        },
+        {
+          "command": "a4sx.resumeSession",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.resumeInClaude",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.openSessionOnWeb",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.copySessionId",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.openListing",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.filterSessions",
+          "when": "a4sx.signedIn || a4sx.sessionsViaCli"
+        },
+        {
+          "command": "a4sx.clearSessionFilter",
+          "when": "a4sx.sessionsFiltered"
+        },
+        {
+          "command": "a4sx.moveToFolder",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.removeFromFolder",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.refreshProfiles",
+          "when": "a4sx.signedIn || a4sx.profilesFromCli"
+        },
+        {
+          "command": "a4sx.createProfile",
+          "when": "a4sx.signedIn && a4sx.profilesAvailable"
+        },
+        {
+          "command": "a4sx.editProfile",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.changeDefaultElsewhere",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.deleteProfile",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.allowScope",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.refreshMeshes",
+          "when": "a4sx.signedIn && a4sx.meshesAvailable"
+        },
+        {
+          "command": "a4sx.createMesh",
+          "when": "a4sx.signedIn && a4sx.meshesAvailable"
+        },
+        {
+          "command": "a4sx.redeemMeshInvite",
+          "when": "a4sx.signedIn && a4sx.meshesAvailable"
+        },
+        {
+          "command": "a4sx.openMeshesOnWeb",
+          "when": "a4sx.signedIn && a4sx.meshesAvailable"
+        },
+        {
+          "command": "a4sx.openMeshOnWeb",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.startSessionInMesh",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.startCell",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.startCellHere",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.cellLastMessages",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.cellWhyMessage",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.saveCellConversation",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.startCellFromSaved",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.openCellInAgentsWindow",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.setDefaultCell",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.forgetCell",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.openCellOnWeb",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.runAsCell",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.stopCell",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.renameCell",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.setCellProfile",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.copyCellLaunch",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.duplicateProfile",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.setDefaultProfile",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.openCellPolicy",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.convertTabToCell",
+          "when": "activeWebviewPanelId == 'claudeVSCodePanel'"
+        },
+        {
+          "command": "a4sx.convertTabToCellInMesh",
+          "when": "false"
+        },
+        {
+          "command": "a4sx.convertTabIntoCell",
+          "when": "activeWebviewPanelId == 'claudeVSCodePanel'"
+        },
+        {
+          "command": "a4sx.saveTabSession",
+          "when": "activeWebviewPanelId == 'claudeVSCodePanel'"
+        },
+        {
+          "command": "a4sx.previewTabSessionSave",
+          "when": "activeWebviewPanelId == 'claudeVSCodePanel'"
+        }
+      ]
+    },
+    "authentication": [
+      {
+        "id": "a4sx",
+        "label": "a4sx"
+      }
+    ],
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "a4sx.mcpServers",
+        "label": "a4sx"
+      }
+    ],
+    "configuration": {
+      "title": "a4sx",
+      "properties": {
+        "a4sx.cliPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "Full path to the `a4sx` command. Leave empty to find `a4sx` on your `PATH`, then in `~/.local/bin`, `/usr/local/bin` and `/opt/homebrew/bin` (on Windows: `%LOCALAPPDATA%\\Programs\\a4sx`)."
+        },
+        "a4sx.serverUrl": {
+          "type": "string",
+          "default": "https://session-exchange.com",
+          "scope": "application",
+          "markdownDescription": "The a4sx server the sidebar signs in to and lists sessions from. Change it only if you use a different a4sx server. It must be an HTTPS address."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "pretest": "npm run compile",
+    "test": "mocha --exit --require ./out/test/tmp.js --require ./out/test/fakeVscode.js \"out/test/unit/**/*.test.js\"",
+    "test:integration": "npm run compile && vscode-test",
+    "package": "vsce package --no-dependencies",
+    "ls": "vsce ls --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.18.0",
+    "@types/vscode": "1.101.0",
+    "@vscode/test-cli": "^0.0.12",
+    "@vscode/test-electron": "^2.5.2",
+    "@vscode/vsce": "^3.6.0",
+    "mocha": "^11.7.0",
+    "ovsx": "1.3.0",
+    "typescript": "^5.9.2"
+  }
+}

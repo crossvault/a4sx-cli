@@ -1,0 +1,38 @@
+{
+  "about": "When a held revocation list counts as expired because this computer's clock is behind (mesh-registry 4.7). Read by tests/test_ipc_proxy_clock_set_back.py and ipcproxy-go/internal/mesh/clock_test.go. `start`: the computer's clock and the counting clock when the list was stored. `iat`: when it was signed, in seconds after the computer's clock then; without `clocks` false the list keeps both clocks. Each step: how far the computer's clock went, how far the counting clock went, and whether the list counts as expired after it. `fresh`: the check of a list against one time in whole seconds: when it was signed and when it ends, in seconds after that time, and whether the time lies within it.",
+  "start": [1900000000, 5000],
+  "in_force": [
+    {"name": "nothing moved", "steps": [[0, 0, false]]},
+    {"name": "just below 5 s", "steps": [[895.001, 900, false]]},
+    {"name": "exactly 5 s", "steps": [[895, 900, true]]},
+    {"name": "just above 5 s", "steps": [[894.999, 900, true]]},
+    {"name": "exactly 5 s, clocks with fractions", "start": [1893456789.3, 1234567.9], "steps": [[0.1, 5.1, true]]},
+    {"name": "exactly 5 s, a little less after rounding", "start": [1893456789.1, 1234567.2], "steps": [[0.4, 5.4, true]]},
+    {"name": "just below 5 s, clocks with fractions", "start": [1893456789.3, 1234567.9], "steps": [[0.1, 5.099, false]]},
+    {"name": "many steps of 1 s add up", "steps": [[9, 10, false], [9, 10, false], [9, 10, false], [9, 10, false], [9, 10, true], [9, 10, true]]},
+    {"name": "4.9 s in all", "steps": [[899.5, 900, false], [-4.4, 0, false]]},
+    {"name": "500 ppm for as long as a list lasts", "steps": [[899.55, 900, false]]},
+    {"name": "a sleep both clocks count", "steps": [[28800, 28800, false]]},
+    {"name": "a sleep the counting clock missed", "steps": [[28800, 0, false]]},
+    {"name": "set back during a sleep", "steps": [[0, 600, true]]},
+    {"name": "forward and back again", "steps": [[3601, 1, false], [-3599, 1, false]]},
+    {"name": "back and forward again", "steps": [[-600, 1, true], [602, 1, false]]},
+    {"name": "10 min back", "steps": [[-599, 1, true]]},
+    {"name": "signed 30 s ahead", "iat": 30, "steps": [[0, 0, false]]},
+    {"name": "signed ahead, a sleep hid the step: just below 35 s", "iat": 30, "steps": [[-4.999, -4.999, false]]},
+    {"name": "signed ahead, a sleep hid the step: exactly 35 s", "iat": 30, "steps": [[-5, -5, true]]},
+    {"name": "signed ahead, a sleep hid the step: just above 35 s", "iat": 30, "steps": [[-5.001, -5.001, true]]},
+    {"name": "no clocks kept: just below 35 s", "clocks": false, "iat": 0, "steps": [[-34.999, 0, false]]},
+    {"name": "no clocks kept: exactly 35 s", "clocks": false, "iat": 0, "steps": [[-35, 0, true]]},
+    {"name": "no clocks kept: just above 35 s", "clocks": false, "iat": 0, "steps": [[-35.001, 0, true]]}
+  ],
+  "fresh": [
+    {"name": "signed now", "iat": 0, "exp": 900, "fresh": true},
+    {"name": "ends in 1 s", "iat": -899, "exp": 1, "fresh": true},
+    {"name": "ends now", "iat": -900, "exp": 0, "fresh": false},
+    {"name": "ended", "iat": -901, "exp": -1, "fresh": false},
+    {"name": "signed 34 s ahead", "iat": 34, "exp": 934, "fresh": true},
+    {"name": "signed 35 s ahead, the seconds rounded down", "iat": 35, "exp": 935, "fresh": true},
+    {"name": "signed 36 s ahead", "iat": 36, "exp": 936, "fresh": false}
+  ]
+}

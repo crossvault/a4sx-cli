@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  /Library/LaunchDaemons/com.a4sx.agy-proxy.CELLNAME.plist
+  Root-owned (chown root:wheel, chmod 0644) launchd daemon for the Option A
+  privileged proxy half on macOS (a4sx-protocol §8.8 (b), os_user_separate).
+
+  Status: SPECIFIED, NOT YET MEASURED ON A MACOS HOST (STATUS.md #15).
+  Linux (systemd) and Windows 11 (NT SERVICE) passed live two-user runs;
+  macOS launchd template and LOCAL_PEERCRED checks are unit-tested only and
+  remain open until verified end-to-end on a live macOS host.
+
+  One-time privileged setup (outside any agent session):
+    1. Create dedicated proxy user `_a4sx_cell_CELLNAME` with its OWN primary group
+       `_a4sx_cell_CELLNAME` (login shell /usr/bin/false; agent user MUST NOT be in this
+       primary group per §8.8 (b) Check 1), plus a separate shared socket group `_a4sx_mesh_sock`
+       containing ONLY `_a4sx_cell_CELLNAME` and the Antigravity person user.
+    2. Create directories:
+         /var/db/a4sx-proxy/CELLNAME            (0700, _a4sx_cell_CELLNAME:_a4sx_cell_CELLNAME)
+         /var/db/a4sx-proxy/CELLNAME/keys       (0700, _a4sx_cell_CELLNAME:_a4sx_cell_CELLNAME)
+         /var/run/a4sx-proxy/CELLNAME           (0750, _a4sx_cell_CELLNAME:_a4sx_mesh_sock; NOT group-writable)
+         /var/log/a4sx-proxy/CELLNAME           (0700, _a4sx_cell_CELLNAME:_a4sx_cell_CELLNAME)
+    3. Install split_bridge.py under /usr/local/libexec/a4sx/ (root:wheel, 0755).
+    4. Replace CELLNAME, MESH_ID, MESH_NAME, and AGENT_UID below.
+    5. Verify C-sudo (`sudo -n true` fails for the person user) and clean person-side
+       a4sx credentials (§8.8 (b) check 4).
+    6. Load daemon:
+         sudo launchctl bootstrap system /Library/LaunchDaemons/com.a4sx.agy-proxy.CELLNAME.plist
+    7. Run hap_isolation_check.py as the person user BEFORE declaring `os_user_separate`.
+
+  Authentication note: on macOS, split_bridge.py uses LOCAL_PEERCRED (fixed at connect)
+  for UID authorization; LOCAL_PEERPID is never used as an authorization boundary.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.a4sx.agy-proxy.CELLNAME</string>
+
+  <key>UserName</key>
+  <string>_a4sx_cell_CELLNAME</string>
+
+  <key>GroupName</key>
+  <string>_a4sx_cell_CELLNAME</string>
+
+  <key>Umask</key>
+  <integer>63</integer>
+
+  <key>WorkingDirectory</key>
+  <string>/var/db/a4sx-proxy/CELLNAME</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>-I</string>
+    <string>/usr/local/libexec/a4sx/split_bridge.py</string>
+    <string>--role</string>
+    <string>proxy</string>
+    <string>--cell</string>
+    <string>CELLNAME</string>
+    <string>--mesh-id</string>
+    <string>MESH_ID</string>
+    <string>--mesh-name</string>
+    <string>MESH_NAME</string>
+    <string>--endpoint</string>
+    <string>/var/run/a4sx-proxy/CELLNAME/control.sock</string>
+    <string>--key-path</string>
+    <string>/var/db/a4sx-proxy/CELLNAME/keys/cell.key</string>
+    <string>--agent-uid</string>
+    <string>AGENT_UID</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PYTHONNOUSERSITE</key>
+    <string>1</string>
+    <key>PYTHONDONTWRITEBYTECODE</key>
+    <string>1</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/var/log/a4sx-proxy/CELLNAME/stdout.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/var/log/a4sx-proxy/CELLNAME/stderr.log</string>
+</dict>
+</plist>

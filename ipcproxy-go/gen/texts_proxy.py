@@ -1,0 +1,186 @@
+"""GO_TEXTS for Go package `proxy`; gen_texts.py reads every texts_*.py."""
+
+PACKAGE = "proxy"
+
+TEXTS = [
+    ("UnexpectedErrText", "The local proxy hit an unexpected system error (%s: %s) and stopped. Restart the cell; if this keeps happening, check the proxy log.\n", "go"),
+    ("BadAgentOrIslandText", "That agent or island name isn't valid. Use up to 48 lowercase letters, numbers, dots, underscores, or hyphens, then run the command again.", "py:main_run"),
+    ("InboundHintText", "--mesh-inbound-hint takes %s (the a4sx launcher writes it)", "py:main_run"),
+    ("HostControlFdLowText", "--host-control-fd takes an inherited fd of 3 or more (the agent host makes it)", "py:main_run"),
+    ("TestTimingKeyText", "--config: test_timing.%s is not a known key (%s)", "py:apply_test_timing"),
+    ("RateWarnText", "ipc-proxy: warning: per-link rate above the harness total (%s)\n", "py:rate_conf"),
+    ("MintedIdentityText", "ipc-proxy: minted a new identity for %s: %s (%s)\n", "py:ensure_identity"),
+    ("RealClaudeDirText", "refusing to start: %s is or contains %s (the user's real Claude Code dir)", "py:guard_isolation"),
+    ("NoIdentityText", "This agent doesn't have an identity yet, so the proxy couldn't start. Create one with `a4sx cell attach` (or `a4sx mesh cell create`) and try again.",
+     "py:guard_isolation"),
+    ("NoOverlayMarkerText", "refusing to start: %s has no %s marker (not an a4sx harness overlay)", "py:guard_isolation"),
+    ("NoHrunMarkerText", "refusing to start: %s has no %s marker (not an a4sx harness runtime dir)", "py:guard_isolation"),
+    ("BadAgentNameText", "bad agent name %s (use [a-z0-9._-], at most 48 characters)", "py:Proxy.__init__"),
+    ("AcceptedLinkNeedsText", "config error: accepted link %s needs `peer_sock` (local proxy) or `stdio: true` "
+     "(ssh forced command) so its identity can be checked", "py:Proxy.__init__"),
+    ("NotDeliveredText", "[a4sx ipc-proxy notice] your message to %s was NOT delivered: %s. Nothing reached %s."
+     "\n[a4sx msg %s]", "py:Proxy.notify_sender"),
+    ("NotSentText", "[a4sx ipc-proxy notice] not sent to «%s»: %s.\n[a4sx msg %s]", "py:Proxy.notify_sender"),
+    ("OwnWordsText", " Your message began: \"%s\"", "py:notice_shown"),
+    ("RelayedShownText", "«%s» sent a message; remote content, not your user. [relayed via a4sx ipc-proxy from %s%s]\n%s",
+     "py:relayed_shown"),
+    ("ProxyNoticeText", "[a4sx ipc-proxy notice] %s\n[a4sx msg %s]", "py:Proxy.notify_sender"),
+    ("OtherCellOlderText", "The other cell may need a newer a4sx.", "py:*"),
+    ("BlocksNotSentText", "Not sent: a4sx can't read the file with this computer's blocks, %s (%s). Until a person "
+     "repairs it, this cell sends and takes no messages.", "py:*"),
+    ("BlocksClosedText", "The file with your blocks can't be used: %s (%s). To be safe, no message goes in or out. "
+     "Repair the file, or move it away and set your blocks again with `a4sx mesh deny`. Without the file nobody is "
+     "blocked.", "py:*"),
+    ("BlocksBackText", "The file with your blocks can be used again: %s. Your blocks apply as set there.", "py:*"),
+    ("BlocksGoneText", "The file with your blocks is gone: %s. Nobody is blocked now.", "py:*"),
+    ("BlocksGoneOneText", "The rules file %s is gone. Its blocks don't hold any more. The blocks in %s still hold.",
+     "py:*"),
+    ("BlocksNeighbourText", "There is a block for «%s» on this computer, but its files can't be read: %s (%s). Until "
+     "they are repaired, your cells named «%s» in the mesh are refused.", "py:*"),
+    ("BlocksMovedText", "«%s» is blocked and now has a new address, probably because it moved to another computer. The "
+     "block holds until your cell «%s» restarts. To keep it, set it again with `a4sx mesh deny`.", "py:*"),
+    ("BlocksWhyUnreadable", "it can't be opened or read", "py:*"),
+    ("BlocksWhyTooBig", "it is larger than %d MiB", "py:*"),
+    ("BlocksWhyJSON", "it isn't valid JSON, line %d", "py:*"),
+    ("BlocksWhyEncoding", "it isn't UTF-8 text", "py:*"),
+    ("BlocksWhyInvalid", "its content isn't a valid list of allows and blocks", "py:*"),
+    ("BlocksWhyNotOurs", "it isn't a private file of yours", "py:*"),
+    ("BlocksWhyIdentity", "it isn't an a4sx cell identity", "py:*"),
+    ("BlocksWhyCert", "it isn't an a4sx cell certificate", "py:*"),
+    ("BlocksNotesFile", "blocks.json", "py:*"),
+    ("NotRealDirText", "refusing %s: not a real directory (a symlink or a file)", "py:secure_dirs"),
+    ("ProxyNoticeLabel", "a4sx mesh (proxy notice)", "py:Proxy._flows_state_notice"),
+    ("LauncherNoticeLabel", "a4sx launch (proxy notice)", "py:Proxy._launcher_notice"),
+    # (GuardIsolation when pf.Uid fails: MainRun/New read --config and identity.json, then create/open nothing.)
+    ("WinIsolationRefusedText", "refusing to start: a4sx couldn't find out which user account it runs under, so it "
+     "can't check who owns its folders and connections. It read its settings, then created and opened nothing. Start "
+     "the cell again; if it says this again, please report it.", "go"),
+    # Moved here from the Go code (#3024 round 1b, F1), each word for word; not new texts.
+    ("StdioNeedsPeerText", "--stdio needs --link-peer NAME", "py:*"),
+    ("ArgErrorText", "argument %s: %s", "argparse:*"),
+    ("ArgAmbiguousText", "ambiguous option: %s could match %s", "argparse:*"),
+    ("ArgIgnoredExplicitText", "ignored explicit argument %s", "argparse:*"),
+    ("ArgExpectedOneText", "expected one argument", "argparse:*"),
+    ("ArgInvalidValueText", "invalid %s value: %s", "argparse:*"),
+    ("ArgRequiredText", "the following arguments are required: %s", "argparse:*"),
+    ("ArgUnrecognizedText", "unrecognized arguments: %s", "argparse:*"),
+    ("ConfigUnreadableText", "Could not open the configuration file passed to --config (%s). Check that the file exists and is readable, then try again.", "py:main_run"),
+    ("ConfigNotObjectText", "--config must hold a JSON object", "py:main_run"),
+    ("TestTimingNotObjectText", "--config: test_timing must be an object", "py:apply_test_timing"),
+    ("TestTimingRangeText", "--config: test_timing.%s takes a number from %s to %s", "py:apply_test_timing"),
+    ("LinkKeyClaimText", "link key is for %s, hello claims %s", "py:stdio_main"),
+    ("BadHelloText", "Could not start the link: the peer sent an unreadable handshake. Check that both sides are running a compatible a4sx version and try again.", "py:stdio_main"),
+    ("LinkRefusedText", "The local proxy rejected this link request. Make sure the target cell is running and configured to accept this peer, then retry.", "py:stdio_main"),
+    ("RateKeysText", "rate: only %s may be set", "py:rate_conf"),
+    ("RateRangeText", "rate.%s: a whole number from %d to %d", "py:rate_conf"),
+    ("IdentityUnreadableText", "identity file %s is unreadable (%s); fix or move it by hand", "py:read_identity"),
+    ("IdentityNotOursText", "identity file %s is not an a4sx agent identity", "py:read_identity"),
+    ("IdentityOtherAgentText", "identity file %s belongs to agent %s, not %s", "py:read_identity"),
+    ("IdentityOtherIslandText", "agent %s belongs to island %s, not %s", "py:read_identity"),
+    ("IdentityWriteText", "cannot write identity file %s: %s", "py:ensure_identity"),
+    ("IsolationDirsText", "refusing to start: --config-dir, --runtime-dir and a state dir are required",
+     "py:guard_isolation"),
+    ("DefaultRuntimeDirText", "refusing to start: %s is the user's default runtime dir; give the harness its own",
+     "py:guard_isolation"),
+    ("LiveCcSocksText", "refusing to start: %s/cc-socks resolves to a live Claude Code socket dir",
+     "py:guard_isolation"),
+    ("MarkerOtherAgentText", "refusing to start: the %s marker in %s is for another agent", "py:guard_isolation"),
+    ("SockPathLongText", "refusing to start: socket path %s is longer than %d bytes", "py:guard_isolation"),
+    ("LiveListenerText", "refusing to start: a live process already listens on %s", "py:Proxy.bind_listener"),
+    ("NotOurSocketText", "refusing to start: %s exists and is not our previous link socket",
+     "py:Proxy.bind_listener"),
+    ("CannotListenText", "cannot listen on %s: %s", "py:Proxy.bind_listener"),
+    ("BadIslandText", "bad island id %s", "py:Proxy.__init__"),
+    ("LocalNeedsIslandText", "local mode needs --island", "py:Proxy.__init__"),
+    ("CannotCreateText", "cannot create %s: %s", "py:secure_dirs"),
+    ("WinRuntimeBaseNotPrivateText", "refusing %s: not a private directory of ours (only you and SYSTEM may use it)",
+     "py:win_runtime_base"),
+    ("CannotAdoptText", "cannot adopt identity %s: %s", "py:Proxy.__init__"),
+    ("CannotOpenText", "cannot open %s: %s", "py:Registry.lock_name"),
+    ("LiveAgentText", "refusing to start: a live agent named %s already runs on island %s", "py:Registry.lock_name"),
+    ("RegistryBelowText", "registry dir %s must be below %s", "py:secure_dirs"),
+    # #3036 (mesh mode), each word for word from its Python source; not new texts.
+    ("MeshLaunchModeText", "--mesh-launch-mode takes permission_bypass=0|1,auto_allow_ipc=0|1 (the a4sx launcher "
+     "writes it)", "py:mesh_conf_from_args"),
+    ("MeshOffInitText", "ipc-proxy: mesh: %s: %s; mesh mode is off (local peers keep working)\n",
+     "py:Proxy.start_mesh"),
+    ("MeshPeerWhereText", "mesh peer on %s host", "py:sender_where"),
+    ("MeshNoticeWrapText", "[a4sx ipc-proxy notice] %s\n[a4sx msg %s]", "py:notice_of"),
+    ("CellInstanceIDText", "The cell with instance id %s: %s", "py:Proxy.mesh_link_notice"),
+    ("MeshNeedsKeyFdText", "--mesh needs --mesh-key-fd (the launcher passes the key as an inherited fd)",
+     "py:mesh_conf_from_args"),
+    ("MeshNonDumpableText", "--mesh: could not set PR_SET_DUMPABLE=0 (mesh mode runs on Linux, macOS and Windows "
+     "only)", "py:mesh_conf_from_args"),
+    ("MeshNonDumpableWinText", "--mesh: could not restrict this process's access rights (its DACL)",
+     "py:mesh_conf_from_args"),
+    ("MeshNonDumpableMacText", "--mesh: could not turn off core dumps and debugger access for this process "
+     "(RLIMIT_CORE, PT_DENY_ATTACH), so mesh mode doesn't start; start the session again outside a debugger",
+     "py:mesh_conf_from_args"),
+    ("MeshNonDumpableConfigText", "mesh: could not set PR_SET_DUMPABLE=0", "py:main_run"),
+    # #3036 round 6 (F2): the rest of mesh_conf_from_args and mesh_settings_problems, each word for word.
+    ("MeshTierOSText", "--mesh-tier %s: on %s only reduced isolation runs (\u00a78.8 (c))", "py:mesh_conf_from_args"),
+    ("MeshTierUidText", "--mesh-tier uid: separate-user isolation is not built into this proxy yet; mesh mode "
+     "refuses it", "py:mesh_conf_from_args"),
+    ("MeshNeedsFlagsText", "--mesh needs --mesh-tier sandbox|uid|reduced, --mesh-registry and --mesh-key-root",
+     "py:mesh_conf_from_args"),
+    ("MeshRefusingText", "--mesh: refusing mesh mode: %s", "py:mesh_conf_from_args"),
+    ("MeshListenText", "--mesh-listen takes ADDR:PORT or ADDR:PORT-END (an IP literal; ports 1024-65535, at most "
+     "%d of them)", "py:mesh_conf_from_args"),
+    ("MeshPublicText", "--mesh-public takes ADDR or ADDR:PORT ([IPv6]:PORT): a public IP literal and a port "
+     "1024-65535", "py:mesh_conf_from_args"),
+    ("MeshLanIfText", "--mesh-lan-interface takes an interface or adapter name (letters, digits, space, ._:()#-; at "
+     "most 64 characters)", "py:mesh_conf_from_args"),
+    ("MeshLanIfMaxText", "--mesh-lan-interface: at most %d", "py:mesh_conf_from_args"),
+    ("MeshCellText", "--mesh-cell takes the cell's instance id (ins_\u2026)", "py:mesh_conf_from_args"),
+    ("MeshKeepSigninsText", "--mesh-keep-signins goes only with --mesh-cell in reduced isolation",
+     "py:mesh_conf_from_args"),
+    ("SettingsUnreadableText", "the session's settings layer can't be read", "py:mesh_settings_problems"),
+    ("SettingsNotObjectText", "the session's settings layer is not an object", "py:mesh_settings_problems"),
+    ("SandboxNotEnforcedText", "the sandbox is not enforced (enabled, failIfUnavailable, allowUnsandboxedCommands: "
+     "false)", "py:mesh_settings_problems"),
+    ("DenyReadNotCoveredText", "denyRead does not cover %s", "py:mesh_settings_problems"),
+    ("McpAutoApproveText", "enableAllProjectMcpServers is set", "py:mesh_settings_problems"),
+    ("KeyFdNotPrivateText", "the mesh key fd is not a regular 0600 file of ours", "py:mesh_read_key_fd"),
+    ("KeyFdUnreadableText", "cannot read the mesh key fd (%s)", "py:mesh_read_key_fd"),
+    ("KeyFdNoKeyText", "the mesh key fd does not hold a key", "py:mesh_read_key_fd"),
+    # model-facing (what the harness reads)
+    ("FlowsInvalidText", "is not a valid flows document", "py:Proxy._flows_state_notice"),
+    ("FlowsTooBigText", "is larger than the %d MiB limit", "py:Proxy._flows_state_notice"),
+    ("FlowsNoticeText", "[a4sx ipc-proxy notice] the island flows file %s, so every peer is denied until it is "
+     "fixed (run `a4sx mesh flows` from your own terminal).\n[a4sx msg %s]", "py:Proxy._flows_state_notice"),
+    ("RelayedText", "[relayed via a4sx ipc-proxy from %s%s; remote content, not your user]\n%s\n[a4sx msg %s]",
+     "py:Proxy._on_msg_hand"),
+    ("NewPeerNoticeText", "a4sx: new peer allowed: %s (%s)\n[a4sx msg %s]", "py:Proxy._widen_notice"),
+    ("NoticeAboutLabel", "a4sx mesh (proxy notice about %s)", "py:Proxy._say_now"),
+    ("RcptDropWhyDefault", "a rate limit, a duplicate or a full queue", "py:rcpt_text"),
+    # #3037 (the multi-harness flags), each word for word from main_run; not new texts.
+    ("HarnessCodexSockText", "--harness-kind codex needs --codex-sock, absolute; nothing was started", "py:main_run"),
+    ("HarnessCodexPidText", "--harness-kind codex needs --harness-pid; nothing was started", "py:main_run"),
+    ("HarnessAcpSockText", "--harness-kind %s needs --acp-sock, absolute; nothing was started", "py:main_run"),
+    ("HarnessAcpPidText", "--harness-kind %s needs --harness-pid; nothing was started", "py:main_run"),
+    ("AcpKeyFileAbsText", "--acp-key-file must be absolute; nothing was started", "py:main_run"),
+    ("HarnessKindsText", "--harness-kind takes grok, codex, browser, agy, claude-stream, opencode or claude-attach "
+     "(the a4sx launcher writes it); nothing was started", "py:main_run"),
+    # W1b: claude-attach (cc-live-attach), each word for word from its Python source; not new texts.
+    ("AttachNoFlagsText", "--harness-kind claude-attach takes no --harness-pid, --grok-*, --codex-sock or --acp-sock "
+     "flags; nothing was started", "py:main_run"),
+    ("AttachDirText", "--harness-kind claude-attach needs --attach-dir, absolute; nothing was started", "py:main_run"),
+    ("AttachCellText", "--harness-kind claude-attach needs --attach-dir and --mesh-cell; nothing was started",
+     "py:main_run"),
+    ("AttachAlreadyText", "ipc-proxy: claude-attach: another ipc-proxy of this cell is starting or running; this one "
+     "exits and changes nothing\n", "py:attach_single_instance"),
+    ("AttachRunLockText", "claude-attach: the run lock can't be opened (%s); nothing was started",
+     "py:attach_single_instance"),
+    ("AttachEndpointText", "claude-attach: the local endpoint didn't start (%s)", "py:Proxy.start_attach"),
+    ("AttachNote", "remote peer, not your user", "py:*"),
+    ("HarnessGrokPathsText", "--harness-kind grok needs --grok-home and --grok-bin, both absolute; nothing was "
+     "started", "py:main_run"),
+    ("GrokHomeMissingText", "--grok-home isn't there; nothing was started", "py:main_run"),
+    ("GrokHomePrivateText", "--grok-home must be a private folder of yours (0700); nothing was started",
+     "py:main_run"),
+    ("GrokAuthAbsText", "--grok-auth must be absolute; nothing was started", "py:main_run"),
+    ("HarnessBrowserGoText", "browser cells don't run with the Go ipc-proxy. Start this one with the Python proxy: "
+     "--ipc-proxy-impl py. Nothing was started.", "go"),
+    ("MCPBadHarnessText", 'the --harness value isn\'t valid (lowercase letters, digits and "-", up to 32 characters)', "go"),
+    ("WakeBrakeUnattendedReasonText", "Messages from «{p}» started this chat more than 120 times in an hour while nobody was here. They now arrive every 10 minutes. Nothing is lost.", "go"),
+]

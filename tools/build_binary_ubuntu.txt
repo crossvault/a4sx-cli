@@ -1,0 +1,26 @@
+# The Ubuntu 24.04 packages tools/build_binary.py puts on top of the pinned image for the Linux binaries (the image and
+# its own packages: UBUNTU_IMAGE in tools/build_binary_pins.py). Builds use pinned checksums: nothing else is installed
+# (docs/runbooks/cli-binary-build.md, "The pins"). Format: sha256sum's, the file name is <name>_<version>_<arch>.deb.
+# Sums: Ubuntu's signed package lists (noble, noble-updates, noble-security) of 2026-12-23. Files: Launchpad, which
+# keeps every version: https://launchpad.net/ubuntu/+archive/primary/+files/<file name>
+5e22790745db665919faabcfd4afd8fbe72553f58c7d7e479019669220788cbc  binutils-common_2.42-4ubuntu2.12_amd64.deb
+bd898cf6c8a202568504ad00b8553c3ccc28fef3a3a3f6bad49c2c616566c79c  binutils-x86-64-linux-gnu_2.42-4ubuntu2.12_amd64.deb
+ddae2b7db560b9e182021e83216aab2dbc979d9a289414b9e7dc94d2bbe531d5  binutils_2.42-4ubuntu2.12_amd64.deb
+9681352d1e2e9ae04910f27179fcb0a9977dc6aca8100d819edbdfd0c8e51854  libbinutils_2.42-4ubuntu2.12_amd64.deb
+d070d870cbcd601f39c1dda72b7ee38721ae03ae24815d1b656d723a176159e9  libctf-nobfd0_2.42-4ubuntu2.12_amd64.deb
+87efe5c972579f2b8a973a4c42abc4b45a190b044b5ecb941d12be89a08b48ba  libctf0_2.42-4ubuntu2.12_amd64.deb
+a0e034d5f62655f7176c888da29ce30578513d8fdfebccad7d0bc3decae224c2  libexpat1_2.6.1-2ubuntu0.9_amd64.deb
+c360fc8d206f1c8a056c9198c3eae4911b21adbb2fbb985423c7d67871426cdb  libgprofng0_2.42-4ubuntu2.12_amd64.deb
+0cf79113f5d193ce9af2be2ff4b2c3b30dd4e55a0b6c47f7d28f6c849ff3aa60  libjansson4_2.14-2build2_amd64.deb
+f2dbc60ff8cbc3a6b956c0b2f5c43cc5138294e3859ad435dd926bb2064b0a2f  libpython3.12-minimal_3.12.3-1ubuntu0.19_amd64.deb
+0c5aba8692e8c0367f0a9fa3ac47715771f078e6c82e4da1e8813fa4968958f4  libpython3.12-stdlib_3.12.3-1ubuntu0.19_amd64.deb
+263cf5743856004df02a9e1ee8ccd3f71678cb686e819017c3d0058b60bbebd8  libpython3.12t64_3.12.3-1ubuntu0.19_amd64.deb
+563977a16df03b611f5239cc1e9a0426e86479fcc616b5c9e200ea32063119e5  libreadline8t64_8.2-4build1_amd64.deb
+78361191154e26b78f83ebe2ca6c9eff1edd12ff1ce1a5ed048b6c6187d83c81  libsframe1_2.42-4ubuntu2.12_amd64.deb
+37f8c86a04ede6f07344b78c1d8f49c5af06ceafd74f92f35e9db9275bef9ea4  libsqlite3-0_3.45.1-1ubuntu2.12_amd64.deb
+31bfb7eec55ab6d34a50ba995150e1498d4cb897714085d8025e330d3b529747  media-types_10.1.0_all.deb
+8cdbc9c3dca01e660759bf9d840f72e45ac72faf5d19ca1faecacaf6a60c1a87  netbase_6.4_all.deb
+88a2a37ce8d1d0bbf3a55728ece8c93b79542b9cbcac267a5431d766075498cd  python3.12-minimal_3.12.3-1ubuntu0.19_amd64.deb
+c24a9c2ad1185acaaec0850920d8c99c15180bda1d61c7f70144c3533060e5a4  python3.12_3.12.3-1ubuntu0.19_amd64.deb
+879bfd7f8a9bc4c0f7cdc777cdd8bc6de5f8c4a2ac80c060322a1b22f13504bb  readline-common_8.2-4build1_all.deb
+9e6592d18ebbe2ac04f931089bb1d01836fc9702eb2514e3ad4a65eac5b50ca3  tzdata_2026f-0ubuntu0.24.04.1_all.deb
