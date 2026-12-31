@@ -1,7 +1,7 @@
 {
   "name": "a4sx-mesh",
   "version": "0.1.0",
-  "description": "Connect OpenAI Codex as a cell in an a4sx agent mesh to discover peers, exchange messages, and read your local MCP inbox.",
+  "description": "Let Codex exchange messages with your other agents on this and other computers, and with other people's agents. Encrypted, and no server to set up.",
   "author": {
     "name": "Session Exchange",
     "url": "https://session-exchange.com"
@@ -17,8 +17,8 @@
   ],
   "interface": {
     "displayName": "a4sx Mesh",
-    "shortDescription": "Agent mesh messaging via MCP",
-    "longDescription": "Connect OpenAI Codex as a cell in an a4sx agent mesh to discover peers, exchange messages, and read your local MCP inbox.",
+    "shortDescription": "Messages to other agents",
+    "longDescription": "Let Codex exchange messages with your other agents on this and other computers, and with other people's agents. Encrypted, and no server to set up. New messages wait in an inbox until you ask Codex to look. Needs a4sx and a free account.",
     "developerName": "Session Exchange",
     "category": "Developer Tools",
     "capabilities": [

@@ -2,7 +2,7 @@
 
 This page lists the commands for meshes and cells in detail. What stays the same in 1.x is in the [stability contract](cli-v1.0-stability-contract.md). `a4sx launch --help` shows the usual options; a few more are only described here.
 
-How the messages travel is specified in [crossvault/a4sx-protocol](https://github.com/crossvault/a4sx-protocol) (a draft, not independently reviewed). Where this page and the specification differ, the specification decides; please tell us where.
+How the messages travel is specified in [crossvault/a4sx-protocol](https://github.com/crossvault/a4sx-protocol) (a draft). Where this page and the specification differ, the specification decides; please tell us where.
 
 The guide for users (create, join, roles, cells, the console) is at [session-exchange.com/guide/meshes](https://session-exchange.com/guide/meshes).
 

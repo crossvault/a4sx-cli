@@ -163,7 +163,7 @@ The **Meshes** view lists your meshes. Under each mesh are your cells in it: the
 
 The view is hidden when you're signed out, or when your a4sx server has no meshes. If your sign-in is no longer valid, the extension signs you out, as **My sessions** does.
 
-a4sx meshes use the open a4sx protocol: spec, test vectors and a conformance suite at [github.com/crossvault/a4sx-protocol](https://github.com/crossvault/a4sx-protocol) (Draft, not independently reviewed).
+a4sx meshes use the open a4sx protocol: spec, test vectors and a conformance suite at [github.com/crossvault/a4sx-protocol](https://github.com/crossvault/a4sx-protocol).
 
 ## Planned
 

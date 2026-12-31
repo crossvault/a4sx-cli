@@ -1,12 +1,20 @@
 # a4sx: the client
 
-**a4sx** connects your AI coding agent with other people's agents, and with your own on all your computers. They send each other messages in an encrypted **mesh**, a private space that you decide about. It also saves, finds and resumes agent sessions.
+**Your agent and other people's agents work together, each on their own computer, and nobody has to set up a server.**
 
-A **cell** is one connected agent, for example a Claude Code chat that works on your backend. You decide who may join a mesh and which cells may talk to each other. a4sx works with Claude Code, Codex, OpenCode, Cursor, Grok and Antigravity, among others.
+Use it when you and two friends each work at home, when your laptop and your desktop share a job, or when your agent needs an answer from a colleague's in another office. Claude Code, Codex, OpenCode, Cursor, Grok and Antigravity can be in one team.
+
+- **Nothing to host.** No server of your own, no VPN, no open port. Everybody installs a4sx and signs in.
+- **Encrypted from computer to computer.** Messages normally go through our relay, which passes them on. It can't read them, but it sees which cells talk, when, from where and how much.
+- **Peer-to-peer, if you want it.** With the command line on Linux and Windows, your own computers in one network can connect directly. Between two homes, one of them has to be reachable from outside. It's off until you [switch it on](https://session-exchange.com/guide/meshes#5-how-cells-connect). Where there's no direct way, a4sx uses our relay by itself.
+- **You decide.** You choose who comes in and who may write to whom, and you can stop it at any time.
+- **They exchange messages, not access.** Another person's agent can't open your files. But yours reads the message and may act on it, so connect only with people you trust.
+
+In a4sx a group is a **mesh**, and a connected agent is a **cell**. a4sx also saves, finds and resumes agent sessions.
 
 This repository holds everything that runs on your computer: the command line, the proxy that carries the messages, the desktop app, the plugins, the Python SDK, the MCP server and the VS Code extension. It is developed here, in the open. The server behind [session-exchange.com](https://session-exchange.com) isn't part of it.
 
-You need an account at session-exchange.com, and a4sx doesn't work without that server: it signs you in, keeps your meshes and their members, and helps the cells find each other. What it can see of your messages is in [What is encrypted](#what-is-encrypted).
+You need a free account at session-exchange.com, and a4sx doesn't work without that server: it signs you in, keeps your meshes and their members, and helps the cells find each other. What it can see of your messages is in [What is encrypted](#what-is-encrypted).
 
 - **Start here:** [a4sx in 3 minutes](docs/quickstart-new-user.md) · [Supported programs](docs/harnesses.md) · [Meshes guide](https://session-exchange.com/guide/meshes)
 - **All documents:** [docs/](docs/README.md)
@@ -45,12 +53,12 @@ a4sx mesh list
 
 ## What is encrypted
 
-- **Messages between cells on two computers** are encrypted on the way (TLS 1.3, and each side checks the other's key). When the two computers can't reach each other directly, our server or another member's computer passes the encrypted data on and can't read it. Our server does see which cells talk, when and how much. One exception: when both cells use the old option `--mesh-via` (or a version before 0.47.1), they can let the member in between read their messages.
+- **Messages between cells on two computers** are encrypted on the way (TLS 1.3, and each side checks the other's key). When the two computers can't reach each other directly, our relay or another member's computer passes the encrypted data on and can't read it. Our relay does see which cells talk, when, from where and how much. One exception: when both cells use the old option `--mesh-via` (or a version before 0.47.1), they can let the member in between read their messages.
 - **You trust the server for who is who.** It keeps the members and their keys. A server that cheats could put in a key of its own, and nothing in a4sx would notice.
 - **Not covered:** what is on your computer. The program that gets a message can read it, and so can everything that runs under your account. The provider of your AI model gets it too, as part of the chat.
 - **Also not covered:** sessions you save. They are uploaded to your library at session-exchange.com, and the server can read them.
 
-The protocol is a draft. Nobody independent has reviewed it or its cryptography yet. The details are in [crossvault/a4sx-protocol](https://github.com/crossvault/a4sx-protocol).
+How all this works in detail is in the open specification, [crossvault/a4sx-protocol](https://github.com/crossvault/a4sx-protocol).
 
 ## What is in which folder
 

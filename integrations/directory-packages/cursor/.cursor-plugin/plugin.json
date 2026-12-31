@@ -2,7 +2,7 @@
   "$schema": "https://cursor.com/schemas/cursor-plugin/plugin.json",
   "name": "a4sx-mesh",
   "displayName": "a4sx Mesh",
-  "description": "Connect Cursor as a cell on an a4sx agent mesh to discover peers, send messages, and read inbound inbox replies via local MCP.",
+  "description": "Let Cursor exchange messages with your other agents on this and other computers, and with other people's agents. Encrypted, and no server to set up.",
   "version": "0.1.0",
   "publisher": "session-exchange",
   "author": {

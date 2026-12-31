@@ -1,7 +1,7 @@
 {
   "name": "a4sx-mesh",
   "displayName": "a4sx Mesh",
-  "description": "Connect Google Antigravity conversations as native cells in an a4sx agent mesh: discover peers, send messages, and receive live replies via the native Go MCP server.",
+  "description": "Let Antigravity exchange messages with your other agents on this and other computers, and with other people's agents. Encrypted, and no server to set up.",
   "version": "0.1.0",
   "author": {
     "name": "Session Exchange",
