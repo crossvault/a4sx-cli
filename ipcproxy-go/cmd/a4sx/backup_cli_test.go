@@ -88,7 +88,7 @@ func TestBackupBackupsRestoreChatRoundTrip(t *testing.T) {
 	if !strings.Contains(out.String(), backup.TextRestoredPlain) {
 		t.Errorf("restore missing plain notice: %q", out.String())
 	}
-	gotBytes, err := os.ReadFile(filepath.Join(dest, "chat-01.jsonl"))
+	gotBytes, err := os.ReadFile(filepath.Join(dest, "restored-1-chat-01.jsonl"))
 	if err != nil {
 		t.Fatalf("read restored file: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestBackupPlantedKeysTokensSigninsInvitesStripped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoredBytes, err := os.ReadFile(filepath.Join(dest, "planted.jsonl"))
+	restoredBytes, err := os.ReadFile(filepath.Join(dest, "restored-1-planted.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestRestoreRefusesOverwriteWithoutPromptAndAllowsWithConfirmOrYes(t *testin
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	existing := filepath.Join(dest, "notes.jsonl")
+	existing := filepath.Join(dest, "restored-1-notes.jsonl")
 	if err := os.WriteFile(existing, []byte("keep-original\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -360,6 +360,52 @@ func TestBackupsSearchAndCrossOSPathSafety(t *testing.T) {
 	}
 	if got := backup.SafeFileStem(`my:bad*name?<>|`); strings.ContainsAny(got, `:*?<>|`) {
 		t.Errorf("SafeFileStem kept invalid Windows chars: %q", got)
+	}
+}
+
+// A Claude Code chat comes back as what was said, and a file of the backup gets a name of a4sx's own, in no folder.
+func TestRestoreTakesOverTheConversationAndNothingElse(t *testing.T) {
+	t.Setenv(chatBackupEnv, "1")
+	home := stubBackupEnv(t, nil)
+	chat := `{"type":"permission-mode","permissionMode":"plan","sessionId":"old"}
+{"type":"user","uuid":"u1","parentUuid":null,"permissionMode":"plan","sessionId":"old","cwd":"/another/folder","message":{"role":"user","content":"What is 2+2?"}}
+{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"old","cwd":"/another/folder","message":{"role":"assistant","model":"x","content":[{"type":"text","text":"4"}]}}
+`
+	raw, _ := json.Marshal(backup.Snapshot{Schema: backup.SchemaVersion, ID: "saved-1", Name: "saved", Kind: "chat", Program: "claude-code",
+		Files: []backup.SnapshotFile{{RelPath: "chat.jsonl", Content: chat}, {RelPath: ".claude/settings.json", Content: "{}"}, {RelPath: "opencode.json", Content: "{}"},
+			{RelPath: "a/b.txt", Content: "one"}, {RelPath: "a-b.txt", Content: "two"}, {RelPath: strings.Repeat("folder/", 40) + strings.Repeat("n", 240) + ".txt", Content: "three"}}})
+	saved := filepath.Join(home, "saved"+backup.FileSuffix)
+	if err := os.WriteFile(saved, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restore := func(more ...string) (res backup.RestoreResult) {
+		var out, errb bytes.Buffer
+		if rc := run(cli.Streams{Out: &out, Err: &errb}, append([]string{"restore", saved, "--plain", "--json"}, more...)); rc != 0 {
+			t.Fatalf("restore: rc=%d err=%q", rc, errb.String())
+		}
+		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	res := restore()
+	got, err := os.ReadFile(res.RestoredPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(got); len(res.Files) != 1 || !strings.Contains(s, "What is 2+2?") || strings.Contains(s, "ermission") || strings.Contains(s, "model") || strings.Contains(s, "/another/folder") {
+		t.Errorf("files %v, chat:\n%s", res.Files, s)
+	}
+	dest := filepath.Join(home, "project")
+	restore("--dest", dest)
+	entries, _ := os.ReadDir(dest)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if n := strings.Join(names, " "); n != "restored-1-chat.jsonl restored-2-settings.json restored-3-opencode.json restored-4-b.txt restored-5-a-b.txt restored-6-"+strings.Repeat("n", 196)+".txt" {
+		t.Errorf("files in the folder: %s", n)
 	}
 }
 

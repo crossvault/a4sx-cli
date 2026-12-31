@@ -705,6 +705,10 @@ func LoadTurnsFromSnapshot(path string) ([]ConversationTurn, error) {
 		return turns, nil
 	}
 
+	if strings.HasPrefix(trimmed, "{") {
+		return nil, ErrNoTurnsToRestore // entries of a program, and none of them was said
+	}
+
 	// 3. Plain text fallback
 	return []ConversationTurn{{Role: "user", Text: trimmed}}, nil
 }
@@ -782,6 +786,12 @@ func parseFullTurnLine(line string) (ConversationTurn, bool) {
 	if typ == "session_meta" || typ == "session_header" || (typ == "SYSTEM_MESSAGE" && src == "SYSTEM") {
 		return ConversationTurn{}, false
 	}
+	// Of a Claude Code chat only what `a4sx launch` takes over (_foreign_kind in cli/amdx.py): no side chain, no answer Claude
+	// Code wrote itself (an API error), nothing outside the conversation.
+	msg, _ := obj["message"].(map[string]any)
+	if typ == "system" || typ == "queue-operation" || obj["isSidechain"] == true || obj["isApiErrorMessage"] == true || msg["model"] == "<synthetic>" {
+		return ConversationTurn{}, false
+	}
 
 	role := ""
 	text := ""
@@ -805,13 +815,11 @@ func parseFullTurnLine(line string) (ConversationTurn, bool) {
 	}
 
 	// Claude Code JSONL: {"type":"user"|"assistant","message":{"role":"...","content":...}}
-	if text == "" {
-		if msg, ok := obj["message"].(map[string]any); ok {
-			if r, ok := msg["role"].(string); ok {
-				role = r
-			}
-			text = extractContentText(msg["content"])
+	if text == "" && msg != nil {
+		if r, ok := msg["role"].(string); ok {
+			role = r
 		}
+		text = extractContentText(msg["content"])
 	}
 
 	// Codex rollout JSONL: {"type":"response_item","payload":{"role":"...","content":[...]}}

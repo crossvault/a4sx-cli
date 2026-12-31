@@ -18,5 +18,10 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	syscall.Umask(0o022)
+	for _, k := range []string{"CODEX_STDIO_HELPER_MODE", "GROK_STDIO_HELPER_MODE", "OPENCODE_STDIO_HELPER_MODE"} {
+		if os.Getenv(k) != "" { // a stand-in program below a test: testiso would start `go env`, which writes into the test's home folder
+			os.Exit(m.Run())
+		}
+	}
 	os.Exit(testiso.Main(m))
 }
