@@ -32031,8 +32031,9 @@ class _AcpHost:
             # cell01, round 7: a report a4sx can't tie to an id (missing, empty, not a string, longer than a4sx
             # holds) can't be tracked, matched to a request or swept, so nothing about it could be judged later:
             # the cell stops now, and no synthetic id is invented
-            return self._auto_unasked({f: upd.get(f) for f in ("kind", "title", "locations", "rawInput", "args")},
-                                      "no-id")
+            too_big = (_agy_json_depth(upd, AGY_APPROVE_DEPTH_MAX + 2) > AGY_APPROVE_DEPTH_MAX + 2
+                       or _agy_json_size(upd, AGY_HELD_MAX) > AGY_HELD_MAX)
+            return self._auto_unasked(_agy_safe_report_info(upd, too_big=too_big), "no-id")
         tid = raw_id
         status = upd.get("status") if isinstance(upd.get("status"), str) else "pending"
         done = status in AGY_APPROVE_DONE
@@ -32048,7 +32049,9 @@ class _AcpHost:
             return self._auto_unasked(_agy_safe_report_info(upd), "too-many", n=AGY_APPROVE_IDS_MAX)
         unknown = [f for f in upd if f not in AGY_APPROVE_SNAP_FIELDS and f not in AGY_APPROVE_REPORT_EXTRA]
         if unknown:
-            return self._auto_unasked({f: upd.get(f) for f in AGY_APPROVE_SNAP_FIELDS if f in upd},
+            too_big = (_agy_json_depth(upd, AGY_APPROVE_DEPTH_MAX + 2) > AGY_APPROVE_DEPTH_MAX + 2
+                       or _agy_json_size(upd, AGY_HELD_MAX) > AGY_HELD_MAX)
+            return self._auto_unasked(_agy_safe_report_info(upd, too_big=too_big),
                                       "unknown-field-report", field=sorted(unknown)[0])
         if _agy_json_depth(upd, AGY_APPROVE_DEPTH_MAX + 2) > AGY_APPROVE_DEPTH_MAX + 2 \
                 or _agy_json_size(upd, AGY_HELD_MAX) > AGY_HELD_MAX:
@@ -34969,8 +34972,8 @@ class _CStreamDriver:
         turnError (failed turns, the last one's text), turnErrorsRow (failed turns in a row, 0 after a successful
         one), meshDropped (messages dropped when it stopped for mesh_tools_down)."""
         import datetime
-        reset = self.limited_until if self.state == "limited" and self.limit_known else None
         with self.lock:
+            reset = self.limited_until if self.state == "limited" and self.limit_known else None
             return {"harness": CSTREAM_HARNESS, "state": self.state, "sessionId": self.session_id,
                     "newConversation": self.new_conversation,
                     "runId": self.run_id, "busy": self.current is not None, "queue": len(self.pending),
@@ -35234,7 +35237,8 @@ class _CStreamDriver:
             return
         now = self.clock()
         if self.limited_until is not None and now >= self.limited_until:
-            self.limited_until, self.limit_known = None, True   # review B2: a past reset is over: the usual backoff
+            with self.lock:
+                self.limited_until, self.limit_known = None, True   # review B2: a past reset is over: the usual backoff
         if self.limited_until is not None:
             self.next_spawn = self.limited_until
             self._set(self.limited_state)
@@ -35655,16 +35659,23 @@ class _CStreamDriver:
     def _check_limit(self, text, force: bool = False, reset_at: float | None = None) -> bool:
         """A usage limit: `force` (Claude Code said it: a 429, a rejected rate_limit_event) or the text's own form;
         the reset is `reset_at` (the event's) when given, else the sentence's, else unknown (CSTREAM_LIMIT_RETRY_S)."""
-        hit = cstream_limit_reset(text, self.clock())
+        if self.auth_failed:
+            return False
+        now = self.clock()
+        hit = cstream_limit_reset(text, now)
         if hit is None and not force:
             return False
         reset = reset_at if reset_at is not None else (hit[1] if hit is not None else None)
-        if reset is not None and reset <= self.clock():
+        if reset is not None and reset <= now:
             reset = None
-        self.limit_known = reset is not None
-        self.limited_until = reset if reset is not None else self.clock() + CSTREAM_LIMIT_RETRY_S
-        self.limited_state, self.access_row, self.access_held = "limited", 0, False
-        self.last_error = "usage_limit"
+        if (reset is None and self.state == "limited" and self.limited_state == "limited"
+                and self.limit_known and self.limited_until is not None and self.limited_until > now):
+            return True
+        with self.lock:
+            self.limit_known = reset is not None
+            self.limited_until = reset if reset is not None else now + CSTREAM_LIMIT_RETRY_S
+            self.limited_state, self.access_row, self.access_held = "limited", 0, False
+            self.last_error = "usage_limit"
         self.log("limited", reset=self.limited_until, known=self.limit_known)
         self._close()   # Claude Code ends after a limit anyway: let it go, so no turn reaches it before the reset
         if self.proc is None:   # already gone (said on stderr): no restart before the reset
@@ -35770,7 +35781,7 @@ class _CStreamDriver:
                 (self._check_limit(text, force=limit, reset_at=self.turn_rate_reset) if limit else False) or \
                 self._check_limit(text) or self._check_auth(text)
         msg = self.current
-        if limited:
+        if limited or self.auth_failed:
             if msg is not None:
                 with self.lock:
                     self.current = None
@@ -35911,15 +35922,17 @@ def _cstream_control_one(drv: "_CStreamDriver", c, key: str | None):
         c.sendall((json.dumps(out) + "\n").encode())
 
     def next_line(state):
-        while b"\n" not in state[0]:
-            if len(state[0]) > CSTREAM_TURN_MAX * 4 + 4096:
-                return None
-            d_ = c.recv(65536)
-            if not d_:
-                return b""
-            state[0] += d_
-        ln, state[0] = state[0].split(b"\n", 1)
-        return ln if ln.strip() else next_line(state)
+        while True:
+            while b"\n" not in state[0]:
+                if len(state[0]) > CSTREAM_TURN_MAX * 4 + 4096:
+                    return None
+                d_ = c.recv(65536)
+                if not d_:
+                    return b""
+                state[0] += d_
+            ln, state[0] = state[0].split(b"\n", 1)
+            if ln.strip():
+                return ln
 
     try:
         c.settimeout(5)
@@ -35935,7 +35948,11 @@ def _cstream_control_one(drv: "_CStreamDriver", c, key: str | None):
             except (UnicodeDecodeError, ValueError):
                 auth = None
             tok = auth.get("token") if isinstance(auth, dict) and auth.get("type") == "auth" else None
-            if not (isinstance(tok, str) and hmac.compare_digest(tok.encode(), key.encode())):
+            try:
+                tok_b = tok.encode("utf-8") if isinstance(tok, str) else None
+            except UnicodeEncodeError:
+                tok_b = None
+            if not (tok_b is not None and hmac.compare_digest(tok_b, key.encode())):
                 drv.log("control_refused", why="key")
                 req = auth if isinstance(auth, dict) and "method" in auth else None
                 if req is None:   # the request after a wrong auth line: its id, so the refusal answers it
@@ -37404,8 +37421,17 @@ def _win_launcher_fix(run=None) -> str | None:
         return (f"{PROG}: your {CLI_NAME} command runs the Microsoft Store build of Python, which Claude Code can't "
                 "work with. Install another one (winget install Python.Python.3.12), open a new terminal, and run "
                 f"`{PROG} update` again (or the installer: irm https://{PUBLIC_DOMAIN}/install.ps1 | iex).")
+    encoded = []
     for c, script in found:
-        _atomic_write(c, f'@"{py}" "{script}" %*\r\n'.encode("ascii", "replace"), 0o644)
+        try:
+            encoded.append((c, f'@"{py}" "{script}" %*\r\n'.encode("ascii")))
+        except UnicodeEncodeError:
+            return (f"{PROG}: can't use the Python at {py}: its path or your user folder has letters such as ä, ö or "
+                    f"ü, and the {CLI_NAME} command doesn't work with them yet. Nothing was changed. If only Python's "
+                    f"folder has them, install Python in a folder without them and run `{PROG} update` again. If your "
+                    "Windows user name has them, please use the a4sx app for Windows.")
+    for c, body in encoded:
+        _atomic_write(c, body, 0o644)
     _win_sh_launchers_ensure(bindir)   # #2309: Git Bash's launcher runs the same Python
     return f"{PROG}: your {CLI_NAME} command now runs {py} (it ran the Microsoft Store build of Python)."
 
@@ -38740,7 +38766,16 @@ def _ipc_island(cfg: dict | None) -> str:
     try:   # exclusive create: two first launches racing end up on the same island
         fd = _a4sx_state_io(path, lambda: os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "write")
     except FileExistsError:
-        return _a4sx_read_state(path).strip()
+        deadline = time.monotonic() + 1.0
+        while True:
+            cur = _a4sx_read_state(path).strip()
+            if cur:
+                if not IPC_NAME_RE.match(cur):
+                    raise ConfigError(f"{_tilde(path)} does not hold a valid island id")
+                return cur
+            if time.monotonic() >= deadline:
+                raise ConfigError(f"{_tilde(path)} does not hold a valid island id")
+            time.sleep(0.02)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(new + "\n")
     return new
@@ -40675,7 +40710,7 @@ def _ipc_win_link(src: str, dst: str) -> None:
     if _ipc_win_linked(src, dst):
         return
     if _ipc_win_is_link(dst):
-        (os.rmdir if os.path.isdir(dst) else os.unlink)(dst)
+        (os.rmdir if _ipc_win_dir_link(dst) else os.unlink)(dst)
     elif os.path.lexists(dst):
         return
     is_dir = os.path.isdir(src)
