@@ -129,7 +129,10 @@ func TestUnsentIsWrittenSparingly(t *testing.T) {
 	put := func(mid string) {
 		p.queues["alice"] = append(p.queues["alice"], &queueItem{mid: mid, body: "SECRET", firstT: nowMs(), expMs: nowMs() + 9e5})
 	}
-	stamp := func() time.Time {
+	// written says whether the file was written since the last look. Each look sets its time far back: two writes can fall
+	// into one tick of the disk's clock, so comparing two times isn't enough.
+	past := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	written := func() bool {
 		fi, err := os.Stat(p.unsent.path)
 		if err != nil {
 			t.Fatal(err)
@@ -137,7 +140,10 @@ func TestUnsentIsWrittenSparingly(t *testing.T) {
 		if b, _ := os.ReadFile(p.unsent.path); strings.Contains(string(b), "SECRET") {
 			t.Fatal("the text is on the disk")
 		}
-		return fi.ModTime()
+		if err := os.Chtimes(p.unsent.path, past, past); err != nil {
+			t.Fatal(err)
+		}
+		return !fi.ModTime().Equal(past)
 	}
 	p.unsentTick()
 	if got := readUnsent(t, p); got != nil {
@@ -146,7 +152,9 @@ func TestUnsentIsWrittenSparingly(t *testing.T) {
 	put("m1")
 	p.unsent.at = -1e18
 	p.unsentTick()
-	first := stamp()
+	if !written() {
+		t.Fatal("not written")
+	}
 	put("m2")
 	p.unsentTick()
 	if got := readUnsent(t, p); !slices.Equal(got, []string{"alice m1"}) || !p.unsent.owed.Load() {
@@ -157,10 +165,12 @@ func TestUnsentIsWrittenSparingly(t *testing.T) {
 	if got := readUnsent(t, p); !slices.Equal(got, []string{"alice m1", "alice m2"}) || p.unsent.owed.Load() {
 		t.Fatalf("%v", got)
 	}
-	second := stamp()
+	if !written() {
+		t.Fatal("the second message isn't written")
+	}
 	p.unsent.at -= unsentWriteS
 	p.unsentTick()
-	if first == second || stamp() != second {
+	if written() {
 		t.Fatal("written again though nothing changed")
 	}
 	p.byName["alice"] = "Ix" // back: the backlog goes any moment

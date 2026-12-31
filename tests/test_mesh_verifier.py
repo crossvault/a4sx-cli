@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SRC = (ROOT / "cli" / "amdx.py").read_text()
+SRC = (ROOT / "cli" / "amdx.py").read_text(encoding="utf-8")
 BLOCK = SRC[SRC.index("# === MESH VERIFIER BEGIN ==="):SRC.index("# === MESH VERIFIER END ===")]
 V: dict = {}
 exec(compile(BLOCK, "mesh_verifier_block", "exec"), V)   # noqa: S102 — our own source, run in isolation

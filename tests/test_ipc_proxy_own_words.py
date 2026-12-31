@@ -269,7 +269,7 @@ def test_a_notice_that_waits_for_the_send_hook_has_none(tmp_path):
     text = ipc.NoticeText("[a4sx ipc-proxy notice] not sent to «bob»: x.\n[a4sx msg ab]", None, "bob", WORDS)
     assert p.sender_notice("bob", nid, text, "notice-M1", failed=True)
     files = [f for f in os.listdir(d) if f.startswith(nid)]
-    assert files and json.loads((d / files[0]).read_text())["text"].startswith("[a4sx ipc-proxy notice] not sent to ")
+    assert files and json.loads((d / files[0]).read_text(encoding="utf-8"))["text"].startswith("[a4sx ipc-proxy notice] not sent to ")
     assert _on_disk(d, WORDS) == []
 
 

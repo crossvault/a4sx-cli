@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import x25519
 
 from tests.vectors import human_cell_v1_ref as hc
 
-V = json.loads((Path(__file__).parent / "vectors" / "human-cell-v1.json").read_text())
+V = json.loads((Path(__file__).parent / "vectors" / "human-cell-v1.json").read_text(encoding="utf-8"))
 NOW = V["now"]
 K = V["keys"]
 MESH = V["HC-4"]["mesh_id"]

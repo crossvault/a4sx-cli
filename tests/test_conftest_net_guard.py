@@ -3,8 +3,10 @@ or from a subprocess, unless it is marked @pytest.mark.live_probe. Nothing here 
 connects go to documentation addresses (TEST-NET-1, RFC 5737) and are stopped before any packet leaves."""
 import os
 import socket
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 
@@ -13,6 +15,19 @@ import pytest
 from tests import conftest as guard
 
 DOC_ADDR = ("192.0.2.1", 443)          # TEST-NET-1: never routed
+
+# The guard's port is bound and never listens. Linux and Windows refuse a connect to it at once; macOS lets it time out.
+# Nothing gets through either way, so a child waits only briefly there, and the time-out counts as stopped.
+WAIT = 3 if sys.platform == "darwin" else 20
+STOPPED = ("refused", "timed out") if sys.platform == "darwin" else ("refused",)
+
+
+@pytest.fixture
+def short_dir():
+    """A folder with a short path: a unix socket's path may have 104 characters on macOS, and tmp_path is longer there."""
+    d = tempfile.mkdtemp(prefix="ng", dir="/tmp" if os.path.isdir("/tmp") else None)
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
 
 
 def _drop_hits(before):
@@ -50,8 +65,8 @@ def test_loopback_connect_works():
 
 
 @pytest.mark.skipif(not hasattr(socket, "AF_UNIX") or sys.platform == "win32", reason="AF_UNIX is POSIX-only")
-def test_unix_socket_is_allowed(tmp_path):
-    path = str(tmp_path / "s")
+def test_unix_socket_is_allowed(short_dir):
+    path = os.path.join(short_dir, "s")
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(path)
     srv.listen(1)
@@ -86,7 +101,7 @@ def test_base_default_points_at_the_closed_port_when_unset():
 def test_subprocess_to_a_real_host_fails_fast_via_the_proxy_env():
     code = ("import urllib.request, sys\n"
             "try:\n"
-            "    urllib.request.urlopen('https://example.com', timeout=20)\n"
+            f"    urllib.request.urlopen('https://example.com', timeout={WAIT})\n"
             "except Exception as e:\n"
             "    print(type(e).__name__, e); sys.exit(3)\n"
             "sys.exit(0)\n")
@@ -94,7 +109,7 @@ def test_subprocess_to_a_real_host_fails_fast_via_the_proxy_env():
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
     took = time.monotonic() - t0
     assert r.returncode == 3, (r.stdout, r.stderr)
-    assert "refused" in r.stdout.lower(), r.stdout          # the closed proxy port, not a DNS or TLS error
+    assert any(w in r.stdout.lower() for w in STOPPED), r.stdout          # the closed proxy port, not a DNS or TLS error
     assert took < 15
 
 
@@ -159,7 +174,7 @@ def test_a_python_childs_raw_socket_is_refused_too():
     assert r.stdout.split() == ["refused", "True", "refused", "True"], (r.stdout, r.stderr[-2000:])
 
 
-def test_the_child_guard_keeps_loopback_and_unix_open(tmp_path):
+def test_the_child_guard_keeps_loopback_and_unix_open(short_dir):
     code = ("import socket, sys\n"
             "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(5)\n"
             "c = socket.socket(); c.connect(s.getsockname()); c.close()\n"
@@ -167,7 +182,7 @@ def test_the_child_guard_keeps_loopback_and_unix_open(tmp_path):
             "    u = socket.socket(socket.AF_UNIX); u.bind(sys.argv[1]); u.listen(1)\n"
             "    v = socket.socket(socket.AF_UNIX); v.connect(sys.argv[1])\n"
             "print('ok')\n")
-    r = subprocess.run([sys.executable, "-c", code, str(tmp_path / "s")], capture_output=True, text=True, timeout=60)
+    r = subprocess.run([sys.executable, "-c", code, os.path.join(short_dir, "s")], capture_output=True, text=True, timeout=60)
     assert r.stdout.strip() == "ok", r.stderr[-2000:]
 
 
@@ -223,13 +238,13 @@ def test_guarded_env_merges_the_guard_into_a_hand_built_env():
     assert e["A4SX_BASE"] == guard.NET_GUARD_URL
     assert "A4SX_BASE" not in guarded_env({"PATH": "/usr/bin"}, base=False)
     assert guarded_env({"AGENT_MDX_BASE": "mine.example"}).get("A4SX_BASE") is None   # its own base wins
-    code = "import urllib.request; urllib.request.urlopen('https://example.com', timeout=20)"
+    code = f"import urllib.request; urllib.request.urlopen('https://example.com', timeout={WAIT})"
     child_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
     if sys.platform == "win32" and "SYSTEMROOT" in os.environ:
         child_env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
                        env=guarded_env(child_env))
-    assert r.returncode != 0 and "refused" in r.stderr.lower(), r.stderr[-2000:]
+    assert r.returncode != 0 and any(w in r.stderr.lower() for w in STOPPED), r.stderr[-2000:]
 
 
 def test_the_guard_is_applied_again_at_the_start_of_each_test_part_1():
