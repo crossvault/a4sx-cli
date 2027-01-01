@@ -207,6 +207,8 @@ def test_ipc_island_concurrent_loser_waits_for_written_id(monkeypatch, tmp_path)
     assert got == "isl-abc123"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="an Antigravity cell that a4sx starts itself runs on Linux only; its log of approvals "
+                                                    "checks the file's owner by user number, which Windows doesn't have")
 def test_auto_note_inner_no_id_keeps_diff_content_and_unknown_field_keeps_call_id(tmp_path):
     logs = tmp_path / "logs"
     logs.mkdir()

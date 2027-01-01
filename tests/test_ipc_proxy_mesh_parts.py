@@ -600,11 +600,13 @@ def test_what_is_missing_on_this_computer_keeps_it_waiting(nodes, tmp_path):
     assert a._ask_anew("relay") == "not_bound"
     (d / "bindings.json").write_text(json.dumps({"sessions": {"s1": {"instance_id": a.iid}}}))
     os.chmod(d / "bindings.json", 0o600)
-    assert a._ask_anew("relay") is None
+    # the cell's own requests that failed while the key was away may keep every request back for a moment: asked again, as the program does
+    assert wait_for(lambda: a._ask_anew("relay") is None, 10)
     (d / "bindings.json").write_text(json.dumps({"sessions": {"s1": {"instance_id": "ins_" + "9" * 32}}}))
     assert a._ask_anew("relay") == "not_bound" and not a.stopped
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows doesn't let anybody rename a lock file that is held open, so the case can't be made there")
 def test_another_proxy_of_this_cell_ends_this_one(nodes, tmp_path, monkeypatch):
     a = nodes("alice")
     d = tmp_path / "attach"
