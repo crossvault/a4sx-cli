@@ -212,6 +212,44 @@ func (p *Proxy) OnMeshLinkDown(ml *mesh.MeshLink) {
 	p.RequestSync()
 }
 
+// Stopping: the proxy is shutting down.
+func (p *Proxy) Stopping() bool { return p.stopping.Load() }
+
+// CellHere is the host's side of MeshMode._here_still: a chat is still bound to an attached cell, and no other proxy took its
+// run lock file (taken).
+func (p *Proxy) CellHere() (why string, taken bool) {
+	ep := p.attachEP
+	if ep == nil {
+		return "", false
+	}
+	if attachRunLock != nil {
+		path := attachRunLockPath(ep.dir, ep.iid)
+		if fi, err := os.Stat(path); err == nil {
+			now, ours := pf.InoAt(path, fi), pf.InoOf(attachRunLock)
+			if now != 0 && ours != 0 && now != ours { // (0: can't be told)
+				return "", true
+			}
+		}
+	}
+	if !ep.boundElsewhere() {
+		return "not_bound", false
+	}
+	return "", false
+}
+
+// LocksFree: nobody holds the proxy's lock for good (mesh.Mode.locksOrEnd asks after an unexpected error).
+func (p *Proxy) LocksFree(d time.Duration) bool {
+	for end := time.Now().Add(d); ; time.Sleep(5 * time.Millisecond) {
+		if p.mu.TryLock() {
+			p.mu.Unlock()
+			return true
+		}
+		if time.Now().After(end) {
+			return false
+		}
+	}
+}
+
 func (p *Proxy) OnMeshFrame(ml *mesh.MeshLink, m map[string]any) {
 	p.mu.Lock()
 	l := p.meshLinks[ml]

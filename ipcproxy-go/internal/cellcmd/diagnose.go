@@ -62,7 +62,7 @@ var (
 var errorEvents = map[string]bool{}
 
 func init() {
-	for _, e := range []string{"drop", "gate_refused", "nack_local", "nack_rx", "nack_ignored", "link_refused", "dial_refused", "dial_failed", "ann_refused", "relay_declined", "relay_dial_failed", "relay_conn_error", "relay_listen_failed", "mesh_link_refused", "mesh_handshake_refused", "mesh_fail_closed", "mesh_client_update_required", "mesh_stopped", "mesh_peers_unavailable", "mint_failed", "publish_failed", "registry_error", "sync_error", "link_send_failed", "mirror_error", "mirror_lost", "mirror_deliver_unavailable", "harness_ambiguous", "harness_no_key", "rcpt_untracked", "revocations_failed", "notice_dropped", "mesh_clock_skew", "agy_push_off", "agy_trust_notice"} {
+	for _, e := range []string{"drop", "gate_refused", "nack_local", "nack_rx", "nack_ignored", "link_refused", "dial_refused", "dial_failed", "ann_refused", "relay_declined", "relay_dial_failed", "relay_conn_error", "relay_listen_failed", "mesh_link_refused", "mesh_handshake_refused", "mesh_fail_closed", "mesh_client_update_required", "mesh_stopped", "mesh_peers_unavailable", "mint_failed", "publish_failed", "registry_error", "sync_error", "link_send_failed", "mirror_error", "mirror_lost", "mirror_deliver_unavailable", "harness_ambiguous", "harness_no_key", "rcpt_untracked", "revocations_failed", "notice_dropped", "mesh_clock_skew", "mesh_part_failed", "mesh_task_failed", "agy_push_off", "agy_trust_notice"} {
 		errorEvents[e] = true
 	}
 }

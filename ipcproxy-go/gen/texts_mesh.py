@@ -21,6 +21,16 @@ TEXTS = [
     ("UidTierText", "separate-user isolation is not built into this proxy yet", "py:MeshMode.__init__"),
     ("MeshRetryingText", "mesh mode is off until it registers (still trying; local peers keep working)", "py:*"),
     ("MeshUpAfterRetryText", "mesh mode is on: registered after all", "py:*"),
+    ("MeshPartFailedText", "internal: a part of the mesh connection failed (%s: %s); it's started again by itself", "py:*"),
+    ("MeshPartDownText", "This cell hasn't been fully connected to its mesh since %s: %s. a4sx keeps trying by itself.", "py:*"),
+    ("MeshPartBackText", "This cell is fully connected to its mesh again.", "py:*"),
+    ("MeshPartWhyDiskFullText", "the disk is full", "py:*"),
+    ("MeshPartWhyNoAccessText", "a4sx can't write one of its files", "py:*"),
+    ("MeshPartWhyNoAnswerText", "the server can't be reached", "py:*"),
+    ("MeshPartWhyNotLetInText", "the server doesn't let this cell in right now", "py:*"),
+    ("MeshPartWhyNotBoundText", "no chat is connected to this cell", "py:*"),
+    ("MeshPartWhyKeyMissingText", "this cell's key isn't on this computer", "py:*"),
+    ("MeshPartWhyUnexpectedText", "an unexpected error", "py:*"),
     # #3036 round 6 (F7): the first bootstrap retry line with its message part, word for word.
     ("MeshBootstrapRetryText", "%s: %s; %s", "py:MeshMode._bootstrap"),
     # a4sx-protocol v0.12.15 §4.3a (the registration challenge), each word for word from its Python source; not

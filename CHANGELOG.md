@@ -11,6 +11,7 @@ Cells stay connected to their mesh more reliably.
 
 **What's fixed**
 - **Staying connected:** a cell no longer drops out of its mesh when a4sx can't write its own log for a moment, for example because Windows refuses it or the disk is full. The log goes on by itself afterwards.
+- **Coming back by itself:** if a part of a cell's mesh connection fails unexpectedly, a4sx now starts that part again by itself and keeps trying, as long as the cell is still allowed in its mesh. Before, the cell could stay unreachable until you started it again. If it takes longer, a4sx tells you since when and why; `a4sx cell diagnose` shows it too.
 - **Usage limits:** a Claude Code cell that runs in the background now keeps the time when your usage limit ends, even if Claude Code reports the limit again without a time. An expired sign-in is no longer hidden behind a usage limit.
 - **First start:** if you start two cells at the same moment on a computer that has never run one, both now join the same local group. Before, they could end up in different ones.
 - **Background cells:** empty lines or a damaged character on a cell's control connection no longer end it with an error, and a cell's status is always read in one piece.

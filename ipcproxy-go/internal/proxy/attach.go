@@ -850,6 +850,19 @@ func (ep *attachEndpoint) statusDetail(bound, watching, detailLinks bool) pyjson
 	}
 	links, linkList := p.linkStatusSnapshot()
 	state, why, noOut := ep.meshState()
+	var again, relay any
+	if state != "stopped" && p.mesh != nil {
+		if down := p.mesh.Restarting(); len(down) > 0 { // parts of the mesh connection that are started again: never "up" then
+			l := make([]any, len(down))
+			for i, d := range down {
+				l[i] = d
+			}
+			again, state, why = l, "connecting", p.mesh.PartText()
+		}
+		if up, offered := p.mesh.RelayState(); offered {
+			relay = up
+		}
+	}
 	counters, rates := p.metrics.snapshot()
 	st := pyjson.Obj{{K: "cell", V: p.Agent}, {K: "mesh_id", V: ep.meshID()}, {K: "mesh_name", V: name},
 		{K: "instance_id", V: ep.iid}, {K: "links", V: links},
@@ -858,8 +871,12 @@ func (ep *attachEndpoint) statusDetail(bound, watching, detailLinks bool) pyjson
 		// #3303 S4: data only: the bound session takes messages through its own inbox pipe right now
 		{K: "inbox", V: attachPipeOn() && p.attachPipeRecord() != nil},
 		{K: "day0_ws", V: false}, {K: "mesh", V: state}, {K: "mesh_why", V: why},
-		{K: "no_out_rules", V: noOut},
-		{K: "counters", V: counters}, {K: "rates", V: rates}}
+		{K: "no_out_rules", V: noOut}}
+	if again != nil {
+		st = append(st, pyjson.KV{K: "mesh_restarting", V: again})
+	}
+	st = append(st, pyjson.KV{K: "relay_up", V: relay})
+	st = append(st, pyjson.Obj{{K: "counters", V: counters}, {K: "rates", V: rates}}...)
 	if detailLinks {
 		st = append(st, pyjson.KV{K: "link_list", V: linkList})
 	}

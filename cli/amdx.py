@@ -51054,7 +51054,7 @@ def _bin_unused(paths: list, names: tuple = ()) -> list:
 # `python3 tools/stamp_ipc_proxy_sha.py`. The sibling sits next to this file's realpath (or, when that dir
 # is not writable, in the user cache as ipc_proxy-<sha>.py) and is fetched on first use, so a CLI that was
 # updated by an older `update` (which replaced amdx.py only) still works.
-IPC_PROXY_SHA = "979034399c2798ff2e88e82e827ea170451d7c3368586ea17f7008ee0ad3a2e3"
+IPC_PROXY_SHA = "365fdd296c39f7c77aa4e8d08de42666a945316a5301d5cf68fe1be0d37ad763"
 IPC_PROXY_FILE = "ipc_proxy.py"
 IPC_PROXY_PATH = f"/cli/{IPC_PROXY_FILE}"
 #: The pin line. `update` reads the NEW build's pin with it, and tools/stamp_ipc_proxy_sha.py writes it.
@@ -62887,7 +62887,7 @@ CELL_DIAG_ERROR_EVENTS = frozenset((
     "mesh_link_refused", "mesh_handshake_refused", "mesh_fail_closed", "mesh_client_update_required", "mesh_stopped",
     "mesh_peers_unavailable", "mint_failed", "publish_failed", "registry_error", "sync_error", "link_send_failed",
     "mirror_error", "mirror_lost", "mirror_deliver_unavailable", "harness_ambiguous", "harness_no_key",
-    "rcpt_untracked", "revocations_failed", "notice_dropped", "mesh_clock_skew"))
+    "rcpt_untracked", "revocations_failed", "notice_dropped", "mesh_clock_skew", "mesh_part_failed"))
 #: the only fields of a proxy.log event a report shows, and the shape each value must have (anything else is left out)
 _CELL_DIAG_CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9_:.-]{0,79}")
 _CELL_DIAG_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
@@ -62984,6 +62984,8 @@ CELL_DIAG_WARMING_FRESH_S = 600   # a warming answer older than this is not said
 CELL_TEXT_DIAG_WARMING_NEW = "the server is starting up; this cell will register when it's ready (messages wait)"
 CELL_TEXT_DIAG_WARMING = "the server is starting up; this cell will reconnect to it when it's ready"
 CELL_TEXT_DIAG_UNREGISTERED = "not registered with the server yet (messages wait)"
+CELL_TEXT_DIAG_RESTARTING = ("not fully connected to the mesh since {hhmm}Z ({parts}: {why}); a4sx keeps trying by itself, and "
+                             "messages may wait until then")
 
 
 def _cell_diag_value(kind: str, v):
@@ -63881,6 +63883,7 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
         # 12-03: the proxy's own registry state; never next to "off the mesh" (its mesh mode ended), "starting up" only
         # while its last answer was a warming one and recent (not a network gone since, not a cell asleep)
         stopped = isinstance(pub.get("mesh_stopped"), str)
+        again = [x for x in pub["restarting"] if isinstance(x, str)] if isinstance(pub.get("restarting"), list) else []
         skew = pub.get("clock_skew_s")
         skew_bad = isinstance(skew, int) and not isinstance(skew, bool) and abs(skew) > 60
         auth_err = pub.get("auth_error") if isinstance(pub.get("auth_error"), str) else None
@@ -63908,11 +63911,16 @@ def _cell_diag_report(doc: dict, peer: str | None, in_cell: bool) -> list[str]:
                 # and a proxy surely runs: the file outlives it. An older launcher's snapshot doesn't say
                 m.get("proxy_running", not (isinstance(lm.get("proxy_exit"), int) or isinstance(doc.get("proxy_down"), dict)))
                 is not True or
-                stopped or auth_err or m.get("rules") == "unavailable"
+                stopped or auth_err or again or m.get("rules") == "unavailable"
                 or m.get("mesh_status") not in (None, "active")
                 or (m.get("policy_mode") != "grants" and m.get("traffic") == "closed")):
             out.append("  " + CELL_TEXT_DIAG_FLOWING)
             flowing_at = at if isinstance(at, int) and at > 0 else None
+        if again and not stopped:
+            at0, w = pub.get("restarting_since"), pub.get("restarting_why")
+            out.append("  " + CELL_TEXT_DIAG_RESTARTING.format(
+                hhmm=time.strftime("%H:%M", time.gmtime(at0)) if isinstance(at0, int) else "?",
+                parts=_mesh_show(", ".join(again), 120), why=_mesh_show((w if isinstance(w, str) else "unexpected_error").replace("_", " "), 40)))
         flow_since.append(flowing_at)   # review B1: a paused, unlisted or warming mesh is None, never missing
         if stopped:   # #2309 F3: the proxy runs on, its mesh mode ended
             out.append(f"  state: {_cell_off_mesh_text(pub['mesh_stopped'])}")

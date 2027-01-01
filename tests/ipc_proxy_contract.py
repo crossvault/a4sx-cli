@@ -86,7 +86,7 @@ DIAGNOSE_EVENTS = (
     "mesh_link_refused", "mesh_handshake_refused", "mesh_fail_closed", "mesh_client_update_required", "mesh_stopped",
     "mesh_peers_unavailable", "mint_failed", "publish_failed", "registry_error", "sync_error", "link_send_failed",
     "mirror_error", "mirror_lost", "mirror_deliver_unavailable", "harness_ambiguous", "harness_no_key",
-    "rcpt_untracked", "revocations_failed", "notice_dropped", "mesh_clock_skew")
+    "rcpt_untracked", "revocations_failed", "notice_dropped", "mesh_clock_skew", "mesh_part_failed")
 #: plus `access_rules` (its last line, and every one with ok false)
 DIAGNOSE_RULES_EVENT = "access_rules"
 DIAGNOSE_FIELDS = {"peer": "id", "name": "id", "msg_id": "id", "reason": "code", "code": "code", "error": "code",

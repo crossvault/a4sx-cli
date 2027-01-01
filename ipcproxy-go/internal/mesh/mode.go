@@ -467,10 +467,13 @@ type Mode struct {
 	// testDialHook (tests only) sees every cold dial that passed the filter and the budget.
 	testDialHook func(addr string, port int, site bool)
 	// testNow, testRegDo and sayTo (tests only): the clock, the registry round trip and MeshMode.say's stderr.
-	testNow    func() time.Time
-	testSleep  func(time.Duration) bool
-	testRegDo  func(RequestOpts) RequestResult
-	testDialWS func(origin, path string, headers map[string]string, timeout time.Duration) (*WSConn, error)
+	testNow   func() time.Time
+	testSleep func(time.Duration) bool
+	// testAsk stands in for askAnewOnce, testFetchKeys for the key fetch in it (parts.go)
+	testAsk       func(part string) string
+	testFetchKeys func(context.Context) bool
+	testRegDo     func(RequestOpts) RequestResult
+	testDialWS    func(origin, path string, headers map[string]string, timeout time.Duration) (*WSConn, error)
 	// testAfterSkewUnlock (tests only) runs in handlePopClockSkew right after m.mu is released on a skew past the
 	// notice threshold: a test drives a concurrent answer into that window.
 	testAfterSkewUnlock func()
@@ -547,8 +550,10 @@ type Mode struct {
 	listenLn            net.Listener
 	listenAddr          string
 	listenPort          int
-	relayUp             bool               // the relay said `ready` on our listen connection (the `relay` marker is published)
-	relayStarted        atomic.Bool        // relayLoop runs (started once, by relayFirst)
+	relayUp             bool       // the relay said `ready` on our listen connection (the `relay` marker is published)
+	partsMu             sync.Mutex // partsStarted and partsDown (parts.go)
+	partsStarted        map[string]bool
+	partsDown           map[string]*partDown
 	relaySettled        atomic.Bool        // links up first: the first listen said `ready`, or it failed or closed
 	firstPublish        bool               // the bootstrap's first publish is under way: a `ready` from now publishes itself
 	pubInFlight         int                // publishes whose PUT is on its way (publishSoon waits for them)
@@ -699,7 +704,7 @@ func (m *Mode) dur(key string) time.Duration {
 }
 
 func (m *Mode) Start() {
-	go m.bootstrap()
+	go m.guarded("start", m.bootstrap, nil)
 }
 
 func (m *Mode) Stop() {
@@ -816,12 +821,10 @@ func (m *Mode) bootstrap() {
 			wait = maxWait
 		}
 	}
-	go m.revocationsLoop()
-	go m.peersLoop()
-	go m.controlLoop()
-	if !m.relayStarted.Swap(true) { // (relayFirst started it before the first publish)
-		go m.relayLoop()
-	}
+	m.startPart("lists", m.revocationsLoop, nil)
+	m.startPart("peers", m.peersLoop, nil)
+	m.startPart("control", m.controlLoop, nil)
+	m.startPart("relay", m.relayLoop, m.relayFailed) // (relayFirst started it before the first publish)
 	// Release one-time bootstrap heap (JWKS/RSA/TLS/peer init) back to the OS promptly
 	// instead of waiting for Go's background scavenger (~5 min).
 	go func() {
@@ -1080,7 +1083,7 @@ func (m *Mode) publishSoon() {
 	m.pubPending = true
 	since := time.Now()
 	m.mu.Unlock()
-	go func() {
+	go m.task("publish", func() {
 		for {
 			m.mu.Lock()
 			at := m.pubDoneAt
@@ -1102,7 +1105,11 @@ func (m *Mode) publishSoon() {
 			}
 		}
 		_ = m.publish()
-	}()
+	}, func() {
+		m.mu.Lock()
+		m.pubPending = false
+		m.mu.Unlock()
+	})
 }
 
 // relayFirst ports MeshMode._relay_first (links up first, P1): the relay listen starts before the first publish,
@@ -1111,9 +1118,7 @@ func (m *Mode) publishSoon() {
 // claim in our own list, our own credentials not fine, no token). A listen not up in time: the record goes out
 // without the marker, and the `ready` publishes it later (relayText).
 func (m *Mode) relayFirst() {
-	if !m.relayStarted.Swap(true) {
-		go m.relayLoop() // runs while our own list's `relay` claim offers the relay (relay_claim), not on a flag
-	}
+	m.startPart("relay", m.relayLoop, m.relayFailed) // runs while our own list's `relay` claim offers the relay (relay_claim)
 	m.mu.Lock()
 	tok := m.token
 	m.mu.Unlock()
@@ -2074,7 +2079,7 @@ func (m *Mode) RefreshForSend() bool {
 	m.mu.Unlock()
 	var took atomic.Bool
 	done := make(chan struct{})
-	go func() {
+	go m.task("refresh", func() {
 		defer close(done)
 		for _, step := range []func(int) error{m.pollRevocations, m.pollPeers} {
 			if err := step(0); err != nil {
@@ -2083,7 +2088,7 @@ func (m *Mode) RefreshForSend() bool {
 			}
 			took.Store(true)
 		}
-	}()
+	}, nil)
 	t := time.NewTimer(SendRefreshWait)
 	select {
 	case <-done:
@@ -2710,7 +2715,10 @@ func (m *Mode) openListener() error {
 	host := m.Cfg.ListenHost
 	port := m.Cfg.ListenPort
 	endPort := m.Cfg.ListenEnd
-	if host == "" {
+	m.mu.Lock()
+	have := m.listenLn != nil // a bootstrap started again keeps the listener it has
+	m.mu.Unlock()
+	if host == "" || have {
 		return nil
 	}
 	if endPort < port {
@@ -2740,7 +2748,7 @@ func (m *Mode) openListener() error {
 		m.listenPort = ta.Port
 	}
 	m.mu.Unlock()
-	go m.acceptLoop(ln)
+	m.startPart("listen", func() { m.acceptLoop(ln) }, nil)
 	return nil
 }
 
@@ -3471,7 +3479,7 @@ func (m *Mode) acceptLoop(ln net.Listener) {
 			_ = raw.Close()
 			continue
 		}
-		go m.serveAccepted(raw, key)
+		go m.task("handshake", func() { m.serveAccepted(raw, key) }, func() { key.Done(); _ = raw.Close() })
 	}
 }
 
@@ -3621,10 +3629,10 @@ func (m *Mode) linkUp(ml *MeshLink) bool {
 		retire = prev.Kind == "relay" && ml.Kind != "relay" && m.upgrades(ml)
 	}
 	ml.setOnDown(func() {
-		go func() {
+		go m.task("link", func() {
 			<-upDone
 			m.linkGone(ml)
-		}()
+		}, nil)
 	})
 	ml.touchActive(m.now())
 	ml.onActive = func() {
@@ -3664,7 +3672,7 @@ func (m *Mode) linkUp(ml *MeshLink) bool {
 	}
 	close(upDone)
 	if ml.Alive() {
-		go m.readLinkLoop(ml)
+		go m.task("link", func() { m.readLinkLoop(ml) }, func() { ml.CloseWith("leaving") })
 	}
 	if !stillCur {
 		return false
@@ -3673,7 +3681,7 @@ func (m *Mode) linkUp(ml *MeshLink) bool {
 		m.Host.Event("relay_upgraded", "peer", ml.Peer, "path", ml.Path)
 		m.retire(displaced, ml)
 	}
-	go m.writePeerView()
+	go m.task("view", m.writePeerView, nil)
 	return true
 }
 
@@ -3696,7 +3704,7 @@ func (m *Mode) retire(relay, nw *MeshLink) {
 		got, ok := m.retiring[peer]
 		return !m.stopped && m.direct[peer] == nw && ok && got.relay == relay
 	}
-	go func() {
+	go m.task("retire", func() {
 		t0 := time.Now()
 		if !mine {
 			for relay.Alive() && current() && time.Since(t0) < rt.orphan {
@@ -3722,7 +3730,7 @@ func (m *Mode) retire(relay, nw *MeshLink) {
 			m.Host.Event("relay_retired", "peer", peer, "opener", mine)
 			relay.CloseWith("leaving")
 		}
-	}()
+	}, nil)
 }
 
 func (ml *MeshLink) lastRx() time.Time {
@@ -4030,12 +4038,12 @@ func (m *Mode) DialWanted() {
 	}
 	for _, rec := range todo {
 		go func() {
-			m.dialSeq(rec)
+			m.task("dial", func() { m.dialSeq(rec) }, nil)
 			if keptFor[rec.InstanceID] {
 				m.mu.Lock()
 				m.keptOpenDials--
 				m.mu.Unlock()
-				m.DialWanted() // the next one of those that had to wait
+				m.task("dial", m.DialWanted, nil) // the next one of those that had to wait
 			}
 		}()
 	}
@@ -4283,6 +4291,7 @@ func (m *Mode) relayLoop() {
 		go func() { // if the context ends outside Stop(), close the listen connection
 			select {
 			case <-stop:
+			case <-ws.done:
 			case <-m.ctx.Done():
 				_ = ws.Close(1000, "leaving")
 			}
@@ -5395,7 +5404,7 @@ func (m *Mode) relayText(ws *WSConn, fr map[string]any) {
 		frm, _ := fr["from_instance"].(string)
 		fm, _ := fr["from_mesh"].(string)
 		if RelayLinkRe.MatchString(lid) && ObjRe.MatchString(frm) && fm == m.MeshID {
-			go m.relayIncoming(ws, lid, frm)
+			go m.task("relay_link", func() { m.relayIncoming(ws, lid, frm) }, nil)
 		}
 	}
 }
@@ -5522,6 +5531,9 @@ func (m *Mode) writePeerView() {
 	}
 	if listening {
 		status["endpoints"] = m.publishedEndpoints
+	}
+	if down, first := m.partsNow(); len(down) > 0 && !m.stopped { // parts that failed unexpectedly and are started again
+		status["restarting"], status["restarting_since"], status["restarting_why"] = down, first.since.Unix(), first.why
 	}
 	if m.authError != "" { // #3041 publish_status: this cell's own sign-in failure and clock difference
 		status["auth_error"] = m.authError

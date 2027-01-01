@@ -890,6 +890,9 @@ const CellTextDiagWarming = "the server is starting up; this cell will reconnect
 // CellTextDiagUnregistered is cli/amdx.py CELL_TEXT_DIAG_UNREGISTERED.
 const CellTextDiagUnregistered = "not registered with the server yet (messages wait)"
 
+// CellTextDiagRestarting is cli/amdx.py CELL_TEXT_DIAG_RESTARTING.
+const CellTextDiagRestarting = "not fully connected to the mesh since {hhmm}Z ({parts}: {why}); a4sx keeps trying by itself, and messages may wait until then"
+
 // CellTextDiagGateStale is cli/amdx.py CELL_TEXT_DIAG_GATE_STALE.
 const CellTextDiagGateStale = "Your person: this machine didn't send a message ({code}): this cell's mesh sign-in or the mesh's list of removed members is out of date, so nothing left this machine. Restart the cell; if it keeps happening, run `{prog} update` in a normal terminal first."
 

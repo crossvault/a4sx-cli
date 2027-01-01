@@ -45,6 +45,7 @@ TEXTS = [
     ("CellTextDiagWarmingNew", "CELL_TEXT_DIAG_WARMING_NEW"),
     ("CellTextDiagWarming", "CELL_TEXT_DIAG_WARMING"),
     ("CellTextDiagUnregistered", "CELL_TEXT_DIAG_UNREGISTERED"),
+    ("CellTextDiagRestarting", "CELL_TEXT_DIAG_RESTARTING"),
     ("CellTextDiagGateStale", "CELL_TEXT_DIAG_GATE_STALE"),
     ("CellTextDiagGateMesh", "CELL_TEXT_DIAG_GATE_MESH"),
     ("CellTextDiagGateOther", "CELL_TEXT_DIAG_GATE_OTHER"),

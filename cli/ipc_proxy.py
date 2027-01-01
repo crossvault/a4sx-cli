@@ -29912,7 +29912,17 @@ class MeshRelayConn:
         self.done = threading.Event()
 
     def start(self):
-        threading.Thread(target=self._io, daemon=True).start()
+        try:
+            threading.Thread(target=self._io, daemon=True).start()
+        except RuntimeError:   # no thread to be had: nothing stays open
+            self.alive = False
+            for s in (self.sock, self.local, self.wake_r, self.wake_w):
+                if s is not None:
+                    try:
+                        pf_wake_close(s)
+                    except OSError:
+                        pass
+            raise
         return self
 
     def _push(self, data):
@@ -30562,6 +30572,43 @@ MESH_OPENSSL_TRIES = 3   # bootstrap: openssl failing this many times in a row e
 # the proxy's two bootstrap-retry lines on stderr; the launcher's supervisor (_mesh_off_watch) matches both
 MESH_TEXT_RETRYING = "mesh mode is off until it registers (still trying; local peers keep working)"
 MESH_TEXT_UP_AFTER_RETRY = "mesh mode is on: registered after all"
+# An unexpected error in one part of the mesh connection: only that part is started again (MeshMode._guarded), and only after
+# asking anew whether this cell may come back (_ask_anew). The waits before it, each up to a quarter shorter or longer, so that
+# many cells don't ask at once; then every MESH_PART_SLOW_S, without an end. A part that ran MESH_PART_FRESH_S failed anew.
+MESH_PART_WAITS_S, MESH_PART_SLOW_S, MESH_PART_FRESH_S = (1.0, 2.0, 5.0, 15.0, 60.0), 300.0, 600.0
+MESH_PART_SETTLED_S = 10.0   # started again and running this long: not shown as failed any more
+MESH_PART_TELL_AFTER = 3     # from this failure in a row on, the person is told
+MESH_PART_NAMES = {"_bootstrap": "start", "_revocations_loop": "lists", "_peers_loop": "peers", "_control_loop": "control",
+                   "_clock_watch_loop": "clock", "_rendezvous_loop": "punch", "_relay_loop": "relay"}
+MESH_PART_WHY = {"disk_full": "the disk is full", "no_access": "a4sx can't write one of its files",
+                 "no_answer": "the server can't be reached",
+                 "not_let_in": "the server doesn't let this cell in right now", "not_bound": "no chat is connected to this cell",
+                 "key_missing": "this cell's key isn't on this computer", "unexpected_error": "an unexpected error"}
+MESH_TEXT_PART_DOWN = "This cell hasn't been fully connected to its mesh since {hhmm}: {why}. a4sx keeps trying by itself."
+MESH_TEXT_PART_BACK = "This cell is fully connected to its mesh again."
+
+
+def mesh_hopeless(e):
+    """An unexpected error that no new try can heal: an ssl without TLS 1.3 (0.59.188, owner's Mac)."""
+    return isinstance(e, ValueError) and "0x304" in str(e)
+
+
+def mesh_part_wait(n):
+    """The wait after failure `n` in a row."""
+    return (MESH_PART_WAITS_S[n - 1] if n <= len(MESH_PART_WAITS_S) else MESH_PART_SLOW_S) * random.uniform(0.75, 1.25)
+
+
+def mesh_part_why(e):
+    """An unexpected error as a key of MESH_PART_WHY."""
+    if isinstance(e, OSError):
+        if e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) or getattr(e, "winerror", None) in (39, 112):
+            return "disk_full"
+        if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            return "no_access"
+    return "unexpected_error"
+
+
+MESH_TEXT_PART_FAILED = "internal: a part of the mesh connection failed ({part}: {why}); it's started again by itself"
 # cell01's rule (a4sx msg cc347aee): a line whose `{code}: {text}` ends in a full stop gets its "mesh mode is off ..."
 # tail as a sentence of its own, never a ".;" join (mesh_ends_sentence); otherwise the "; mesh mode is off ..." form stays
 # tester-approved (cell01, 2026-12-16), verbatim — a4sx msg cc347aee
@@ -31017,6 +31064,7 @@ class MeshMode:
         self.list_mono = None                    # monotonic: when the own list was last accepted (list_at's twin)
         self._key = mc.get("key") or ""          # the mesh:join key: memory only, never logged
         self.key_root, self.key_file = mc.get("key_root"), mc.get("key_file")
+        self.key_file_was = bool(self.key_file and os.path.exists(self.key_file))   # (_here_still)
         self.agent = mc.get("agent") or host.agent
         self.ident = mc.get("identity") or MeshIdentity(mesh_key_dir(self.key_root, self.agent, self.mesh_id))
         if getattr(self.ident, "pure", False):   # plan A: no openssl that signs, the pure-Python Ed25519 does it
@@ -31095,7 +31143,7 @@ class MeshMode:
                 mid = socket.gethostname()
             self.island_id = mesh_b64u(hashlib.sha256(
                 f"a4sx-mesh-island/1\n{mid}\n{pf_uid()}\n{self.island}\n{self.mesh_id}".encode()).digest())[:22]
-        self.lock = threading.RLock()
+        self.lock, self.end_lock = threading.RLock(), threading.RLock()
         self.token = self.token_claims = None
         self.token_at = float("-inf")
         self.mint_lock = threading.Lock()        # one mint at a time: the control tick's and a resume's
@@ -31315,8 +31363,11 @@ class MeshMode:
     def say(self, text):
         """One line on the proxy's stderr (proxy.stderr.log): a clear operator-facing error. Printable characters
         only (#1896 review, nit 7), as the CLI's `_mesh_clean`."""
-        sys.stderr.write(f"ipc-proxy: mesh: {mesh_printable(text)}\n")
-        sys.stderr.flush()
+        try:
+            sys.stderr.write(f"ipc-proxy: mesh: {mesh_printable(text)}\n")
+            sys.stderr.flush()
+        except (OSError, ValueError):   # a log that can't be written (a full disk) never ends the mesh mode
+            pass
 
     @property
     def warm(self):
@@ -31336,20 +31387,191 @@ class MeshMode:
     def start(self):
         threading.Thread(target=self._guarded(self._bootstrap), daemon=True).start()
 
-    def _guarded(self, fn):
-        """0.59.188 (owner's Mac, cell01 4f949c68): a mesh thread that dies on an unexpected exception (there: the TLS
-        listener's `minimum_version = TLSv1_3` raised ValueError on an old ssl) must not leave a proxy that looks
-        healthy: mesh mode stops with the reason (fail_mode), so /v1/status says "stopped" and why."""
+    #: one mark for "wants to end" (`stopped`): set before the closing begins and read right before a part is started again,
+    #: both under this lock; an ordered end often arrives as an exception too (a connection that was closed)
+    end_lock = threading.RLock()   # bare instances (tests); __init__ gives each mode its own
+
+    def _end(self):
+        """Set the mark. False when it was set already."""
+        with self.end_lock:
+            was, self.stopped = self.stopped, True
+            return not was
+
+    def _ending(self):
+        with self.end_lock:
+            return self.stopped or bool(getattr(getattr(self, "host", None), "_shutting_down", False))
+
+    def _guarded(self, fn, part=None):
+        """A part of the mesh connection that ends by an unexpected exception is started again by itself, and only that part:
+        the links, the queues (they belong to the proxy) and the other parts run on. Until 1.1.1 it ended the whole mesh mode
+        for good, and a relay part ended without a word.
+
+        Before every start it waits (mesh_part_wait), then asks anew whether this cell may come back (_ask_anew): an end by the
+        server or a person is final, no answer is neither a yes nor a no and is asked again. The part runs in this one thread,
+        so the old one is over before the new one begins. Meanwhile `restarting` names it, so a cell never looks connected
+        when it isn't. A part that returns has ended on purpose and stays ended. Only what can't heal by itself
+        (mesh_hopeless) still ends mesh mode with its reason (fail_mode)."""
+        part = part or MESH_PART_NAMES.get(getattr(fn, "__name__", ""), "mesh")
+
         def run():
-            try:
-                fn()
-            except Exception as e:   # noqa: BLE001 — every unexpected one; MeshError paths handle their own
-                self.fail_mode(e)
+            n = 0
+            while True:
+                began = time.monotonic()
+                try:
+                    return fn()
+                except Exception as e:   # noqa: BLE001 — every unexpected one; MeshError paths handle their own
+                    if self._ending():
+                        return
+                    if mesh_hopeless(e):
+                        self.fail_mode(e)
+                        return
+                    n = 1 if time.monotonic() - began >= MESH_PART_FRESH_S else n + 1
+                    why, err = mesh_part_why(e), e
+                while True:
+                    wait = mesh_part_wait(n)
+                    self._part_down(part, why, n, wait, err)
+                    self._sleep(wait)
+                    if self._ending():
+                        return
+                    why, err = self._ask_anew(part), None
+                    if self._ending():
+                        return
+                    if why is None:
+                        break
+                    n += 1
+                self._part_again(part, n)
         run.__name__ = getattr(fn, "__name__", "mesh")
         return run
 
+    def _ask_anew(self, part):
+        """May this cell come back? None: yes. Else why not now (a key of MESH_PART_WHY), to be asked again after the next wait.
+        A final answer ends mesh mode here (_ending). Never from memory: this computer's own files first, then the server
+        with a new token (revoked, removed, signed out, moved: _mint_or_stop ends mesh mode), and its keys, its list and with it
+        the rules, so what was tightened in between holds; the links that are still there are judged by them at once."""
+        try:
+            why = self._here_still()
+            if why is not None or self._ending():
+                return why
+            if part == "start" or self.asleep or self.paused is not None:
+                return None   # the bootstrap asks the server all of this itself; asleep or paused: nothing connects until woken
+            if not self._mint_or_stop(force=True):
+                return None   # ended, or paused just now
+            if getattr(self, "mint_failed_code", None) is not None:
+                return "no_answer"
+            self.jwks.fetch()
+            self.poll_revocations(wait=0)
+            own = self.own_ok()
+            self.recheck_links()
+            if own in ("revoked", "mesh_inactive"):   # newer than the token: the next try's mint says which end it is, or a pause
+                return "not_let_in"
+            return "no_answer" if own in ("revocation_stale", "token_expired") else None
+        except MeshError:
+            return "no_answer"
+        except Exception as e:   # noqa: BLE001
+            return mesh_part_why(e)
+
+    def _here_still(self):
+        """This computer's side: the cell's keys are there, a chat is still bound to an attached cell, and no other proxy
+        serves it now (that ends this one's mesh mode)."""
+        for path in [getattr(self.ident, "key", None), getattr(self.ident, "cert_der_path", None), self.key_file if getattr(self, "key_file_was", False) else None]:
+            if path and not os.path.exists(path):
+                return "key_missing"
+        ep = getattr(self.host, "attach_ep", None)
+        if ep is None:
+            return None
+        if attach_lock_lost(ep.dir, ep.iid):
+            self.stop_mode(code="cell_in_use")
+            return None
+        doc = attach_read_json(os.path.join(ep.dir, "bindings.json"))
+        return "not_bound" if doc is None or not ep.bound_elsewhere() else None
+
+    def _part_down(self, part, why, n, wait, err=None):
+        """Say it: one event each time (the waits keep it rare), the error and the traceback's tail in proxy.stderr.log for the
+        1st, 2nd, 4th ... in a row, the peer view at once, and the person from MESH_PART_TELL_AFTER on (that needs no log, and
+        no disk). Never raises."""
+        try:
+            down = self.__dict__.setdefault("parts_down", {})
+            old = down.get(part) or {}
+            down[part] = {"at": None, "since": old.get("since") or time.time(), "why": why, "told": old.get("told", False)}
+            self.event("mesh_part_failed", reason=part, code=err.__class__.__name__ if err is not None else why, count=n,
+                       wait_s=round(wait, 1))
+            if err is not None and n & (n - 1) == 0:
+                import traceback
+                said = f"{err.__class__.__name__}: {str(err).strip()}".rstrip(": ")[:300]
+                if part == "start":   # the launcher shows this line in the terminal, and the one that it's on after all
+                    self.retry_said = True
+                    self.say(f"internal: {said}; {MESH_TEXT_RETRYING}")
+                else:
+                    self.say(MESH_TEXT_PART_FAILED.format(part=part, why=said))
+                tail = "".join(traceback.format_exception(type(err), err, err.__traceback__)).rstrip().splitlines()
+                for ln in [ln for ln in tail if ln.strip()][-8:]:
+                    sys.stderr.write(f"ipc-proxy:   {ln}\n")
+                sys.stderr.flush()
+        except Exception:   # noqa: BLE001 — saying it never keeps the part from being started again
+            pass
+        try:
+            if n >= MESH_PART_TELL_AFTER and not down[part]["told"]:
+                down[part]["told"] = True
+                self.host.mesh_local_notice("mesh-part-down", self.part_text())
+        except Exception:   # noqa: BLE001
+            pass
+        self._part_view()
+
+    def _part_again(self, part, n):
+        try:
+            self.parts_down[part]["at"] = time.monotonic()
+            self.event("mesh_part_restarted", reason=part, count=n)
+        except Exception:   # noqa: BLE001
+            pass
+
+    def _part_view(self):
+        try:
+            self.peer_view_at = float("-inf")
+            self.write_peer_view()
+        except Exception:   # noqa: BLE001 — a hint only
+            pass
+
+    def _parts_now(self):
+        """{part: its entry} of those that wait, or were started again less than MESH_PART_SETTLED_S ago. One that has run longer
+        is forgotten, and the person hears that it's back if they heard that it was gone."""
+        now, out, back = time.monotonic(), {}, False
+        down = getattr(self, "parts_down", None) or {}
+        for p, d in list(down.items()):
+            if d["at"] is None or now - d["at"] < MESH_PART_SETTLED_S:
+                out[p] = d
+            elif down.pop(p, None) is not None:
+                back = back or d["told"]
+        if back and not any(d["told"] for d in out.values()) and not self.stopped:
+            try:
+                self.host.mesh_local_notice("mesh-part-back", MESH_TEXT_PART_BACK)
+            except Exception:   # noqa: BLE001
+                pass
+        return out
+
+    def restarting(self):
+        return sorted(self._parts_now())
+
+    def part_text(self):
+        """"This cell hasn't been fully connected to its mesh since 10:42: the disk is full. ...", or None."""
+        got = [d for d in (getattr(self, "parts_down", None) or {}).values()]
+        if not got:
+            return None
+        first = min(got, key=lambda d: d["since"])
+        return MESH_TEXT_PART_DOWN.format(hhmm=time.strftime("%H:%M", time.localtime(first["since"])), why=MESH_PART_WHY[first["why"]])
+
+    def _start_part(self, fn, part=None, name=None):
+        """Start a part's thread, once: a bootstrap that is started again after an unexpected error finds the parts that run
+        already, and never starts a second one beside them."""
+        part = part or MESH_PART_NAMES[fn.__name__]
+        with self.lock:
+            started = self.__dict__.setdefault("parts_started", set())
+            if part in started:
+                return
+            threading.Thread(target=self._guarded(fn, part), daemon=True, name=name).start()
+            started.add(part)
+
     def fail_mode(self, e):
-        """Mesh mode ends on an unexpected exception: one stderr line in the form a4sx reads (`ipc-proxy: mesh: <code>:
+        """Mesh mode ends on an unexpected exception that can't heal (mesh_hopeless), or while it starts: one stderr line in the form a4sx reads (`ipc-proxy: mesh: <code>:
         <why>; mesh mode is off …`), the traceback's tail after it (the log), the event, and the stopped state with
         the reason for /v1/status. Never raises."""
         import traceback
@@ -31388,7 +31610,7 @@ class MeshMode:
         MESH_OPENSSL_TRIES times in a row) stops mesh mode with one line. The first retry is said on stderr too
         (MESH_TEXT_RETRYING), and so is a registration that works after it (MESH_TEXT_UP_AFTER_RETRY)."""
         delay = self.timing["backoff_start_s"]
-        said_retry, openssl_fails = False, 0
+        said_retry, openssl_fails = bool(getattr(self, "retry_said", False)), 0
         registered = False   # this bootstrap registered already: a retry after a later step (the mint) doesn't again
         while not self.stopped:
             try:
@@ -31471,6 +31693,7 @@ class MeshMode:
             return
         self._leave_paused(steps=False)   # started while paused: resumed now (the steps below follow anyway)
         if said_retry:               # the one later line: it did come up after all
+            self.retry_said = False
             self.say(MESH_TEXT_UP_AFTER_RETRY)
         self._check_lan_names()
         self._open_listeners()
@@ -31482,7 +31705,7 @@ class MeshMode:
         if mesh_punch_supported():
             loops.append(self._rendezvous_loop)
         for fn in loops:
-            threading.Thread(target=self._guarded(fn), daemon=True).start()
+            self._start_part(fn)
 
     _pop_skew_lock = threading.RLock()   # bare instances (tests); __init__ gives each mode its own
 
@@ -32177,9 +32400,8 @@ class MeshMode:
     def stop_mode(self, text=None, code=None, source="proxy"):
         """End mesh mode now (local peers keep working). `source` (review N20): "registry" when `code` is the registry's
         own answer, else "proxy"."""
-        if self.stopped:
+        if not self._end():
             return
-        self.stopped = True
         self.stopped_code = code or ("credential_store" if text == MESH_TEXT_STOPPED else "stopped")
         self.stopped_why = (text or "").strip() or self.stopped_code
         self._close_all("leaving")
@@ -32199,8 +32421,7 @@ class MeshMode:
 
     def stop(self):
         """Shutdown: delete the peer record, `close`/`leaving` on every link (§8.3)."""
-        was = self.stopped
-        self.stopped = True
+        was = not self._end()
         if not was and self.token:
             try:
                 self._call("DELETE", f"/meshes/{self.mesh_id}/peers/self", timeout=3)
@@ -33735,6 +33956,9 @@ class MeshMode:
             out["reason"] = pe["reason"]
         if self.stopped and getattr(self, "stopped_code", None):   # #2309 F3: running, but off the mesh (and why)
             out["mesh_stopped"] = self.stopped_code
+        if not self.stopped and (down := self._parts_now()):   # parts that failed unexpectedly and are started again (_guarded)
+            first = min(down.values(), key=lambda d: d["since"])
+            out.update(restarting=sorted(down), restarting_since=int(first["since"]), restarting_why=first["why"])
         if getattr(self, "auth_error", None):
             out["auth_error"] = self.auth_error
         if getattr(self, "clock_skew_s", None) is not None:
@@ -34469,13 +34693,13 @@ class MeshMode:
         self._contexts()
         if self.listen:
             lst = tuple(self.listen)
-            s = self._bind_range(lst[0], lst[1], lst[2] if len(lst) > 2 else lst[1])
+            # a bootstrap started again keeps the listener it has
+            s = self.listen_sock or self._bind_range(lst[0], lst[1], lst[2] if len(lst) > 2 else lst[1])
             if s is not None:
                 self.listen_sock = s
-                threading.Thread(target=self._accept_loop,
-                                 args=(s, self._serve_tls, self.preauth_tls, self.serve_tls_pool, self.accept_rate),
-                                 daemon=True, name="a4sx-mesh-accept").start()
-        if self.island_dir and self.iid:
+                self._start_part(lambda: self._accept_loop(s, self._serve_tls, self.preauth_tls, self.serve_tls_pool,
+                                                           self.accept_rate), "listen", "a4sx-mesh-accept")
+        if self.island_dir and self.iid and self.island_sock is None:
             try:
                 path = self.island_sock_path(self.mesh_id, self.iid)
                 d = os.path.dirname(path)
@@ -34497,9 +34721,9 @@ class MeshMode:
                 finally:
                     os.umask(old)
                 self.island_sock, self.island_path = s, path
-                threading.Thread(target=self._accept_loop,
-                                 args=(s, self._serve_island, self.preauth_island, self.serve_island_pool, None),
-                                 daemon=True, name="a4sx-mesh-island-accept").start()
+                self._start_part(lambda: self._accept_loop(s, self._serve_island, self.preauth_island,
+                                                           self.serve_island_pool, None),
+                                 "island", "a4sx-mesh-island-accept")
             except OSError as e:
                 self.event("island_listen_failed", error=e.__class__.__name__)
 
@@ -36474,7 +36698,7 @@ class MeshMode:
         once: no `relay` claim in our own fresh list, our own credentials not fine, no token, asleep or paused. A
         listen not up in time: the record goes out without the marker, and the next publish_if_due (control_tick)
         adds it once `ready` comes (§8.3: a candidate change is published)."""
-        threading.Thread(target=self._relay_loop, daemon=True).start()
+        self._start_part(self._relay_loop)
         if self.relay_claim() is None or self.own_ok() is not None or self.token is None or self.asleep \
                 or self.paused is not None:
             return
@@ -36495,6 +36719,21 @@ class MeshMode:
         return ra if ra is not None else ra_det
 
     def _relay_loop(self):
+        """_relay_listen; when it ends unexpectedly, its connection is closed and the relay counted as down before anything else,
+        so our record drops the `relay` marker and the next start never has a second connection beside the old one."""
+        try:
+            self._relay_listen()
+        except Exception:
+            conn, self.relay_conn = self.relay_conn, None
+            self.relay_up, self.relay_was_down = False, True
+            self.relay_settled.set()   # the first publish waits no longer
+            if conn is not None:   # a new one begins only once this one is over (its thread closes it within a second)
+                conn.close(1000, "leaving")
+                while not conn.done.wait(0.5) and not self.stopped:
+                    pass
+            raise
+
+    def _relay_listen(self):
         """Keep one listen connection while our own list offers the relay (§24.5), reconnecting with backoff (1 s,
         doubling, at most backoff_max_s, full jitter); a registry answering a plain 404 is asked again after
         relay_missing_s; 429/502/503/504 refusals honour bounded Retry-After / details.retry_after_s. The `relay`
@@ -38219,6 +38458,13 @@ class AttachEndpoint:
                 name = v["mesh_name"]
         links = sum(1 for link in list(p.links.values()) if getattr(link, "alive", False))
         state, why = self.mesh_state()
+        m = getattr(p, "mesh", None)
+        again = getattr(m, "restarting", None)   # parts of the mesh connection that are started again
+        again = again() if callable(again) and state != "stopped" else []
+        if again:   # never "up" while a part is down
+            state, why = "connecting", m.part_text()
+        claim = getattr(m, "relay_claim", None)
+        relay = bool(getattr(m, "relay_up", False)) if callable(claim) and state != "stopped" and claim() is not None else None
         # 4f949c68 (R3): the access rules (grants mode) give this cell no peer it may message (MeshMode.no_out_notice's
         # own reliable test, the flag it keeps); False in a preset, or while the rules are unknown
         no_out = bool(getattr(getattr(p, "mesh", None), "no_out_noticed", False))
@@ -38226,7 +38472,8 @@ class AttachEndpoint:
                 "links": links, "watchers": self.count(), "bound": bool(bound), "watching": bool(watching),
                 # #3303 S4: data only: the bound session takes messages through its own inbox pipe right now
                 "inbox": bool(attach_pipe_on() and p._attach_pipe_record() is not None),
-                "day0_ws": False, "mesh": state, "mesh_why": why, "no_out_rules": no_out, **self.identity()}
+                "day0_ws": False, "mesh": state, "mesh_why": why, "no_out_rules": no_out,
+                **({"mesh_restarting": again} if again else {}), "relay_up": relay, **self.identity()}
 
     def mesh_state(self):
         """0.59.188 (f): ("up" | "connecting" | "stopped" | "off", why or None). "stopped": mesh mode ended (at its
@@ -38801,6 +39048,18 @@ ATTACH_ALREADY_EXIT = 17      # a second proxy of the same cell: nothing to do, 
 
 def attach_run_lock_path(d, iid):
     return os.path.join(d, "cells", f"{iid}.run.lock")
+
+
+def attach_lock_lost(d, iid):
+    """The run lock this process took isn't the cell's run lock file any more: another proxy may serve the cell now."""
+    if not ATTACH_RUN_LOCKS:
+        return False   # never taken (tests)
+    try:
+        st = os.stat(attach_run_lock_path(d, iid))
+    except OSError:
+        return False   # can't be told
+    ours = os.fstat(ATTACH_RUN_LOCKS[0]).st_ino
+    return bool(st.st_ino and ours and st.st_ino != ours)   # (0: can't be told)
 
 
 def attach_single_instance(d, iid):

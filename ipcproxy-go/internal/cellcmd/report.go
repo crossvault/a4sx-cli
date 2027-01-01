@@ -493,6 +493,14 @@ func report(doc cli.Obj, peer any, inCell bool) []string {
 		at := get(m, "list_at")
 		pub := or(get(m, "publish"), cli.Obj{})
 		stoppedV, stopped := get(pub, "mesh_stopped").(string)
+		var again []string // parts that failed and are started again
+		if l, ok := get(pub, "restarting").([]any); ok {
+			for _, x := range l {
+				if s, ok := x.(string); ok {
+					again = append(again, s)
+				}
+			}
+		}
 		skew, skewInt := strictInt(get(pub, "clock_skew_s"))
 		skewBad := skewInt && (skew > 60 || skew < -60)
 		authErr, isAuthStr := get(pub, "auth_error").(string)
@@ -527,13 +535,24 @@ func report(doc cli.Obj, peer any, inCell bool) []string {
 			out = append(out, "  "+cli.Format(cli.CellTextDiagPaused, "hhmm", gm(atN).Format("15:04")))
 		case isFalse(lf):
 			out = append(out, "  "+cli.CellTextDiagNoList)
-		case isTrue(lf) && proxyRuns(m, exited || ended) && !(stopped || hasAuth || eq(get(m, "rules"), "unavailable") ||
+		case isTrue(lf) && proxyRuns(m, exited || ended) && !(stopped || hasAuth || len(again) > 0 || eq(get(m, "rules"), "unavailable") ||
 			!(get(m, "mesh_status") == nil || eq(get(m, "mesh_status"), "active")) ||
 			(!eq(get(m, "policy_mode"), "grants") && eq(get(m, "traffic"), "closed"))):
 			out = append(out, "  "+cli.CellTextDiagFlowing)
 			if atInt && atN > 0 {
 				flowingAt = atN
 			}
+		}
+		if len(again) > 0 && !stopped {
+			hhmm, why := "?", "unexpected_error"
+			if n, ok := pyInt(get(pub, "restarting_since")); ok {
+				hhmm = gm(n).Format("15:04")
+			}
+			if s, ok := get(pub, "restarting_why").(string); ok {
+				why = s
+			}
+			out = append(out, "  "+cli.Format(cli.CellTextDiagRestarting, "hhmm", hhmm, "parts",
+				cli.Show(strings.Join(again, ", "), 120), "why", cli.Show(strings.ReplaceAll(why, "_", " "), 40)))
 		}
 		flowSince = append(flowSince, flowingAt)
 		if stopped {

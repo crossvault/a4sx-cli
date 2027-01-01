@@ -99,6 +99,26 @@ const MeshRetryingText = "mesh mode is off until it registers (still trying; loc
 
 const MeshUpAfterRetryText = "mesh mode is on: registered after all"
 
+const MeshPartFailedText = "internal: a part of the mesh connection failed (%s: %s); it's started again by itself"
+
+const MeshPartDownText = "This cell hasn't been fully connected to its mesh since %s: %s. a4sx keeps trying by itself."
+
+const MeshPartBackText = "This cell is fully connected to its mesh again."
+
+const MeshPartWhyDiskFullText = "the disk is full"
+
+const MeshPartWhyNoAccessText = "a4sx can't write one of its files"
+
+const MeshPartWhyNoAnswerText = "the server can't be reached"
+
+const MeshPartWhyNotLetInText = "the server doesn't let this cell in right now"
+
+const MeshPartWhyNotBoundText = "no chat is connected to this cell"
+
+const MeshPartWhyKeyMissingText = "this cell's key isn't on this computer"
+
+const MeshPartWhyUnexpectedText = "an unexpected error"
+
 const MeshBootstrapRetryText = "%s: %s; %s"
 
 const MeshRetryingSentenceText = "Mesh mode is off until it registers (still trying; local peers keep working)."

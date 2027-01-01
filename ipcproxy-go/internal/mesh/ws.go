@@ -777,6 +777,7 @@ func (w *WSConn) SplicePipe() net.Conn {
 	w.StartKeepalive()
 	// Relay -> TLS (binary WS frames -> relaySide)
 	go func() {
+		defer func() { _ = recover() }() // one connection's unexpected error ends that connection only (shutdown)
 		defer shutdown()
 		buf := make([]byte, 8*1024)
 		msgs := pending
@@ -807,6 +808,7 @@ func (w *WSConn) SplicePipe() net.Conn {
 	}()
 	// TLS -> Relay (relaySide -> binary WS frames capped at RelayChunkMax)
 	go func() {
+		defer func() { _ = recover() }() // one connection's unexpected error ends that connection only (shutdown)
 		defer shutdown()
 		buf := make([]byte, RelayChunkMax)
 		for {

@@ -32,7 +32,7 @@ def _mode():
 
     def stop_mode(text=None, code=None, source="proxy"):
         m.stopped, m.stopped_code = True, code
-    m.stop_mode = stop_mode
+    m.stop_mode, m._ending = stop_mode, lambda: m.stopped
     m.fail_mode = lambda e: ipc.MeshMode.fail_mode(m, e)
     m._guarded = lambda fn: ipc.MeshMode._guarded(m, fn)
     return m
@@ -68,7 +68,9 @@ def test_a_half_built_mode_still_ends_stopped(capsys):
 def test_the_bootstrap_and_every_loop_run_guarded():
     import inspect
     assert "self._guarded(self._bootstrap)" in inspect.getsource(ipc.MeshMode.start)
-    assert "target=self._guarded(fn)" in inspect.getsource(ipc.MeshMode._bootstrap)
+    assert "self._start_part(fn)" in inspect.getsource(ipc.MeshMode._bootstrap)
+    assert "self._start_part(self._relay_loop)" in inspect.getsource(ipc.MeshMode._relay_first)
+    assert "target=self._guarded(fn, part)" in inspect.getsource(ipc.MeshMode._start_part)
 
 
 # ---- 2. no rename notice under --json ----------------------------------------------------------------------------
