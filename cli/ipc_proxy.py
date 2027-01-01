@@ -1396,6 +1396,7 @@ SUPERVISOR_SLOW_S = 5.0    # a mirror request holding the supervisor thread long
 SUPERVISOR_WAIT_S = 120.0  # a caller gives up waiting for the supervisor after this
 PROXY_LOG_MAX = 8 << 20    # proxy.log is rotated to proxy.log.1 at this size
 PROXY_LOG_RETRY_S = 30.0   # proxy.log: after a rotation that failed (a rename refused), the next try waits this
+PROXY_LOG_REOPEN_S = 5.0   # proxy.log: after two failures in a row, the next try to open and write it waits this
 PROXY_LOG_TRIES, PROXY_LOG_TRY_S = 40, 0.05   # proxy.log's rename: one try inline, the rest in the background
 LINK_BACKLOG = socket.SOMAXCONN if hasattr(socket, "SOMAXCONN") else 512
 MIRROR_BACKLOG = 64
@@ -17687,6 +17688,7 @@ class Proxy:
         self.log_lock, self.log_fh, self.log_size = threading.Lock(), None, 0
         self.log_rotate_at = 0.0   # monotonic: no rotation before it (after one that failed, #2997)
         self.log_rotor = None      # the background rotation (_rotate_log_later) while one runs
+        self.log_bad, self.log_torn, self.log_open_at = 0, False, 0.0   # failures in a row; half a line may be there; see event
         self.rate = rate_conf(conf.get("rate"))
         self.inbound = Bucket(self.rate["total_burst"], self.rate["total_per_min"])   # all links to this harness
         self.agent = conf.get("agent")
@@ -17924,25 +17926,61 @@ class Proxy:
             return seq
 
     def event(self, kind, **kw):
+        """One line in proxy.log. A log that can't be written (an error of the disk or of Windows, a full disk) is never
+        raised into the caller: one line that wasn't written ended a cell's whole mesh mode (1 January 2027). The file is
+        closed, opened again and the line written once more; if that fails too, the line is lost. The next event tries
+        again, and from the second failure in a row at most every PROXY_LOG_REOPEN_S."""
         line = json.dumps({"t": time.time(), "proxy": self.id, "ev": kind, **kw}) + "\n"
         with self.log_lock:
-            if self.log_fh is None:
-                try:
-                    self._open_log()
-                except OSError:   # #2997 review: never raised into the caller (often under self.lock); the next
-                    return        # event tries to open it again
-            self.log_fh.write(line)
-            self.log_size += len(line)
-            if (self.log_size >= PROXY_LOG_MAX and getattr(self, "log_rotor", None) is None
+            if (self.log_fh is None and getattr(self, "log_bad", 0) > 1
+                    and _log_clock() < getattr(self, "log_open_at", 0.0)):
+                return
+            if not (self._log_write(line) or self._log_write(line)):
+                self.log_bad = getattr(self, "log_bad", 0) + 1
+                self.log_open_at = _log_clock() + PROXY_LOG_REOPEN_S
+                return
+            self.log_bad = 0
+            if (self.log_fh is not None and self.log_size >= PROXY_LOG_MAX and getattr(self, "log_rotor", None) is None
                     and _log_clock() >= getattr(self, "log_rotate_at", 0.0)):
                 self._rotate_log()
+
+    def _log_write(self, line):
+        """True when the line is in the file (log_lock held). Otherwise the file is closed and forgotten. Unbuffered: what a
+        refused write leaves in a buffer would be written again by close(), and the line be there twice."""
+        part = False
+        try:
+            if self.log_fh is None:
+                self._open_log()
+            data = (b"\n" if getattr(self, "log_torn", False) else b"") + line.encode("utf-8")
+            while data:
+                n = self.log_fh.write(data)
+                part, self.log_size, data = True, self.log_size + n, data[n:]
+            self.log_torn = False
+            return True
+        except (OSError, ValueError):   # ValueError: the file was closed
+            self.log_torn = part or getattr(self, "log_torn", False)
+            self._close_log()
+            return False
+
+    def _close_log(self):
+        fh, self.log_fh = self.log_fh, None
+        try:
+            if fh is not None:
+                fh.close()
+        except OSError:
+            pass
 
     def _open_log(self):
         path = os.path.join(self.state, "proxy.log")
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | PF_O_NOFOLLOW | PF_O_BINARY, 0o600)
-        pf_fchmod(fd, 0o600)   # an older version left it 0644
-        self.log_fh = os.fdopen(fd, "a", buffering=1, encoding="utf-8")
-        self.log_size = os.fstat(fd).st_size
+        try:
+            pf_fchmod(fd, 0o600)   # an older version left it 0644
+            size = os.fstat(fd).st_size
+            self.log_fh = os.fdopen(fd, "ab", buffering=0)
+        except OSError:
+            os.close(fd)
+            raise
+        self.log_size = size
 
     def _rotate_log(self):
         """proxy.log -> proxy.log.1 (one generation), log_lock held. #2997: our own append handle is closed BEFORE
@@ -17953,7 +17991,10 @@ class Proxy:
         if self._rotate_log_try():
             return
         self.log_rotor = threading.Thread(target=self._rotate_log_later, name="proxy-log-rotate", daemon=True)
-        self.log_rotor.start()
+        try:
+            self.log_rotor.start()
+        except RuntimeError:   # no new thread to be had: logging goes on in the same file
+            self.log_rotor, self.log_rotate_at = None, _log_clock() + PROXY_LOG_RETRY_S
 
     def _rotate_log_try(self):
         """One rename, log_lock held: close, rename, reopen. True when done (renamed, or the path names another
@@ -17968,10 +18009,9 @@ class Proxy:
                 return False
         try:
             ours = os.stat(path).st_ino == os.fstat(self.log_fh.fileno()).st_ino
-        except OSError:
+        except (OSError, ValueError):
             ours = False
-        self.log_fh.close()   # line-buffered: every line written so far is in the file
-        self.log_fh = None
+        self._close_log()   # unbuffered: every line written so far is in the file
         done = True
         if ours:
             try:

@@ -53,6 +53,7 @@ const (
 	SeqBlock              = 1000
 	SupervisorWaitS       = 120.0
 	ProxyLogMax           = 8 << 20
+	ProxyLogReopenS       = 5.0 // proxy.log: after two failures in a row, the next try to open and write it waits this
 	RcptPerMsg            = 4
 	RcptTrackMax          = 2048
 	AnnounceEveryS        = 120.0

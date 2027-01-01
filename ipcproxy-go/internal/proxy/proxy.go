@@ -129,6 +129,9 @@ type Proxy struct {
 	logMu      sync.Mutex
 	logFh      *os.File
 	logSize    int64
+	logBad     int     // failures in a row
+	logTorn    bool    // half a line may be there
+	logOpenAt  float64 // after two failures in a row: no new try before it
 	rate       map[string]int
 	inbound    *Bucket
 	Agent      string
@@ -485,21 +488,45 @@ func (p *Proxy) Event(kind string, kv ...any) {
 	line := pyjson.Dumps(o) + "\n"
 	p.logMu.Lock()
 	defer p.logMu.Unlock()
-	if p.logFh == nil {
-		if err := p.openLog(); err != nil {
-			return
-		}
+	if p.logFh == nil && p.logBad > 1 && mono() < p.logOpenAt {
+		return
 	}
-	n, _ := p.logFh.WriteString(line)
-	p.logSize += int64(n)
+	if !p.logWrite(line) && !p.logWrite(line) {
+		p.logBad++
+		p.logOpenAt = mono() + ProxyLogReopenS
+		return
+	}
+	p.logBad = 0
 	if p.logSize >= ProxyLogMax {
 		p.rotateLog()
 	}
 }
 
+// logWrite is _log_write: true when the line is in the file (logMu held). Otherwise the file is closed and forgotten, so
+// the next try opens it again; from the second failure in a row, Event waits ProxyLogReopenS before that.
+func (p *Proxy) logWrite(line string) bool {
+	if p.logFh == nil && p.openLog() != nil {
+		return false
+	}
+	if p.logTorn {
+		line = "\n" + line
+	}
+	n, err := p.logFh.WriteString(line)
+	p.logSize += int64(n)
+	if err != nil {
+		_ = p.logFh.Close()
+		p.logFh, p.logTorn = nil, p.logTorn || n > 0
+		return false
+	}
+	p.logTorn = false
+	return true
+}
+
+var logOpenFile = pf.OpenNoFollow // a test stands a full disk in here
+
 func (p *Proxy) openLog() error {
 	path := filepath.Join(p.State, "proxy.log")
-	f, err := pf.OpenNoFollow(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	f, err := logOpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}

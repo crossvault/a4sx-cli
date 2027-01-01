@@ -51054,7 +51054,7 @@ def _bin_unused(paths: list, names: tuple = ()) -> list:
 # `python3 tools/stamp_ipc_proxy_sha.py`. The sibling sits next to this file's realpath (or, when that dir
 # is not writable, in the user cache as ipc_proxy-<sha>.py) and is fetched on first use, so a CLI that was
 # updated by an older `update` (which replaced amdx.py only) still works.
-IPC_PROXY_SHA = "a85ff9b0f80cf8d48d4fde62922e4cf24328de238b64b18af11001e5378c7c52"
+IPC_PROXY_SHA = "979034399c2798ff2e88e82e827ea170451d7c3368586ea17f7008ee0ad3a2e3"
 IPC_PROXY_FILE = "ipc_proxy.py"
 IPC_PROXY_PATH = f"/cli/{IPC_PROXY_FILE}"
 #: The pin line. `update` reads the NEW build's pin with it, and tools/stamp_ipc_proxy_sha.py writes it.
