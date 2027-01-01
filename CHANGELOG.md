@@ -5,6 +5,34 @@ Starting with `1.0.0`, the CLI follows [Semantic Versioning](https://semver.org/
 
 ---
 
+## [1.1.2] — RELEASE-DAY
+
+Background cells and updates on Windows work more reliably.
+
+**What's fixed**
+- **Usage limits:** a Claude Code cell that runs in the background now keeps the time when your usage limit ends, even if Claude Code reports the limit again without a time. An expired sign-in is no longer hidden behind a usage limit.
+- **First start:** if you start two cells at the same moment on a computer that has never run one, both now join the same local group. Before, they could end up in different ones.
+- **Background cells:** empty lines or a damaged character on a cell's control connection no longer end it with an error, and a cell's status is always read in one piece.
+- **Antigravity:** if an agent reports an action without a usable id, a4sx stops the cell, as before. Its note now also names the files the action was about.
+- **Updating on Windows:** if the path to Python has letters such as ä, ö or ü, `a4sx update` no longer writes a start file that doesn't work. It changes nothing and tells you what you can do.
+- **Old links on Windows:** if a4sx finds a link to a folder that no longer exists, it now removes it correctly.
+
+**How to update**
+- If you still have 1.0.7 or older, please also read [the notes for 1.1.0](https://github.com/crossvault/a4sx-cli/releases/tag/v1.1.0): they say what else has changed and what can happen while some of your cells are still on the old version.
+- Run `a4sx update`, then restart your cells. A running cell keeps the old version until you restart it.
+- To restart a chat you've attached, run `a4sx mesh cell stop <cell name>`, close the chat, open it again and attach the cell there with `a4sx cell attach --as <cell name>`.
+- When you can, update your other computers and the desktop app too, and ask the people you share a mesh with to do the same.
+- To go back, run `a4sx update --version 1.1.1 --allow-downgrade`.
+
+**Good to know**
+- Right after a quick restart, a cell's first messages can take about a minute.
+- On Windows, `a4sx mesh cell stop` still ends the connection of a chat you've attached at once, without sending waiting messages first. The chat itself stays open.
+- A Claude Code cell that starts with permission prompts skipped takes mesh messages without asking you. `a4sx mesh cell auto-allow <cell name> off` turns that off, but Claude Code may still take some. To keep them out, add `"crossSessionInbound": "hold"` to your own Claude Code settings.
+- On Windows, if more than 16 messages reach the same cell at the same moment, some can still get lost, and the sender may not be told.
+- On Windows, if your user name has letters such as ä, ö or ü, please use the a4sx Mesh app for now. Installing the command line with PowerShell doesn't work there yet.
+- After a crash or a power failure, a message can still get lost. It can also arrive twice, because a4sx sends unconfirmed messages again.
+- This isn't a complete list. Some known issues of 1.1.1 are still there too.
+
 ## [1.1.1] — 2027-01-01
 
 Messages between cells on the same Windows PC arrive more reliably.
