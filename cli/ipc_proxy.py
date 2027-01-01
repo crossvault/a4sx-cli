@@ -30577,6 +30577,7 @@ MESH_TEXT_UP_AFTER_RETRY = "mesh mode is on: registered after all"
 # many cells don't ask at once; then every MESH_PART_SLOW_S, without an end. A part that ran MESH_PART_FRESH_S failed anew.
 MESH_PART_WAITS_S, MESH_PART_SLOW_S, MESH_PART_FRESH_S = (1.0, 2.0, 5.0, 15.0, 60.0), 300.0, 600.0
 MESH_PART_SETTLED_S = 10.0   # started again and running this long: not shown as failed any more
+MESH_RELAY_END_S = 15.0      # a failed relay part waits this long at most for its old connection to end, then shuts it itself
 MESH_PART_TELL_AFTER = 3     # from this failure in a row on, the person is told
 MESH_PART_NAMES = {"_bootstrap": "start", "_revocations_loop": "lists", "_peers_loop": "peers", "_control_loop": "control",
                    "_clock_watch_loop": "clock", "_rendezvous_loop": "punch", "_relay_loop": "relay"}
@@ -36729,8 +36730,12 @@ class MeshMode:
             self.relay_settled.set()   # the first publish waits no longer
             if conn is not None:   # a new one begins only once this one is over (its thread closes it within a second)
                 conn.close(1000, "leaving")
-                while not conn.done.wait(0.5) and not self.stopped:
+                end = time.monotonic() + MESH_RELAY_END_S
+                while not conn.done.wait(0.25) and not self.stopped and time.monotonic() < end:
                     pass
+                if not conn.done.is_set() and not self.stopped:   # its thread is gone or hangs: the socket is shut here then
+                    self.event("relay_close_late", waited_s=MESH_RELAY_END_S)
+                    _shut_quietly(conn.sock)
             raise
 
     def _relay_listen(self):

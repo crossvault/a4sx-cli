@@ -276,6 +276,46 @@ def test_the_relay_is_down_before_anything_else_and_never_twice(monkeypatch):
     assert seen[:3] == [(False, None, ["relay"], True)] * 3, "it looked connected while it wasn't"
 
 
+def test_an_old_connection_that_never_says_it_is_over_does_not_keep_the_relay_away(monkeypatch):
+    """Its thread is gone without a word: after a while it's shut from here, said once, and the relay comes back."""
+    import socket
+    monkeypatch.setattr(ipc, "MESH_RELAY_END_S", 0.6, raising=False)
+    m, conns, ends = Bare(), [], []
+    m.timing = {"backoff_start_s": 1.0, "backoff_max_s": 60.0, "relay_missing_s": 300.0}
+    m.relay_settled, m.relay_conn, m.relay_up, m.relay_was_down = threading.Event(), None, False, False
+    m.asleep, m.paused, m.token = False, None, "t"
+    m.own_ok = lambda: None
+
+    class Mute:
+        def __init__(self):
+            self.sock, self.far = socket.socketpair()
+            self.done, self.remote_close = threading.Event(), None
+
+        def close(self, code=1000, reason=""):
+            pass                                  # nobody left to do it, and `done` is never set
+
+    def claim():
+        if m.relay_up and len(conns) == 1:
+            raise KeyError("unexpected")
+        return {"v": 1}
+    m.relay_claim = claim
+
+    def ws(query, **kw):
+        if conns:
+            conns[0].far.settimeout(2)
+            ends.append(conns[0].far.recv(1))     # the old one is shut before a new one is opened
+            m.stopped = True
+        conns.append(Mute())
+        m.relay_up = True
+        return conns[-1]
+    m._relay_ws = ws
+    t = threading.Thread(target=m._guarded(m._relay_loop), daemon=True)
+    t.start()
+    t.join(10)
+    assert not t.is_alive(), "the relay part waits for ever"
+    assert len(conns) == 2 and ends == [b""] and [k for k, _ in m.events].count("relay_close_late") == 1
+
+
 def test_a_relay_connection_that_gets_no_thread_leaves_nothing_open(monkeypatch):
     import socket
     a, b = socket.socketpair()
