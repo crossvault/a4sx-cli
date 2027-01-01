@@ -77,7 +77,7 @@ We state the release-signing threat model explicitly:
 
 ## What Protects Messages, and What Doesn't
 
-What is encrypted between cells, what the server sees and what you trust it for is in the [README](README.md#what-is-encrypted). In short: the relay sees only encrypted data, but the server decides which key belongs to which cell. The protocol and its cryptography have had no independent review.
+What is encrypted between cells, what the server sees and what you trust it for is in the [README](README.md#what-is-encrypted). In short: the relay sees only encrypted data, but the server decides which key belongs to which cell. The protocol is a draft, and it and its cryptography have had no independent review. Before v1, don't make it the only protection of something critical.
 
 ---
 
