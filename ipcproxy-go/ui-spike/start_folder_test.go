@@ -68,7 +68,7 @@ func TestChatPageStartTakesTheCellsOwnFolder(t *testing.T) {
 				write(t, dir)
 				u, got := startFolderUI(t, goos, true)
 				res := u.startStoppedSidebarCell(chatPageRow(), "claude", sessionbackup.ProgramClaudeCode, true)
-				if !res.OK || len(*got) != 1 || (*got)[0].WorkDir != dir {
+				if !res.OK || len(*got) != 1 || filepath.Clean((*got)[0].WorkDir) != dir {
 					t.Fatalf("folder there: %+v, started %+v; want one start in %s", res, *got, dir)
 				}
 				if err := os.Rename(dir, dir+"-away"); err != nil {

@@ -174,6 +174,7 @@ func TestHeldKeyConfirmsNothing(t *testing.T) {
 	runJS(t, "question_test.js", "/*APP*/", jsPart(t, src, "// 5) Confirm Action Modal", `$("#home-new-cell").onclick`))
 	// btn-danger is what openConfirmModal takes when nothing else is said; every explicit confirmClass must be audited.
 	expectedConfirmClasses := []string{
+		`confirmLabel: typeof onAccepted === "function" ? "Start" : "Allow",` + "\n    confirmClass: \"btn-primary\",",
 		`confirmLabel: "Back to previous version",` + "\n        confirmClass: \"btn-primary\",",
 		`confirmLabel: "Install a4sx",` + "\n    confirmClass: \"btn-primary\",",
 		`confirmLabel: "Restart cell",` + "\n            confirmClass: \"btn-primary\",",

@@ -896,6 +896,7 @@ func TestLaunchChatAsCellLocalLoginCarriedBeforeStopAndOnlyForClaude(t *testing.
 		u.amdx.Python = pyBin
 		u.amdx.Script = script
 		u.goosFn = func() string { return "linux" }
+		u.resolvePyExecFn = func(string, string) (string, bool) { return pyBin, true } // Windows marks no file as a program
 		var gotExec SidebarCellExecRequest
 		u.stopLiveCellFn = func(_ context.Context, _, _ string) error { return nil }
 		u.launchCellFn = func(_ context.Context, req SidebarCellExecRequest) error {
@@ -945,6 +946,7 @@ func TestLaunchChatAsCellLocalLoginCarriedBeforeStopAndOnlyForClaude(t *testing.
 		amdx.Script = script
 		u := newUI(amdx, nil, false)
 		u.goosFn = func() string { return "linux" }
+		u.resolvePyExecFn = func(string, string) (string, bool) { return pyBin, true } // Windows marks no file as a program
 		for _, hk := range []string{"antigravity"} {
 			plan, err := u.planSidebarCellLaunch(SidebarCellExecRequest{
 				CellName:   "worker",

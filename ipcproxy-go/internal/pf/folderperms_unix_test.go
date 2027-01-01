@@ -152,6 +152,14 @@ func TestIsSoloGroupProof(t *testing.T) {
 	})
 }
 
+// ownGroup gives d the group that the made-up group file names: on a Mac, a new folder takes the group of the folder it's in.
+func ownGroup(t *testing.T, d string, gid int) {
+	t.Helper()
+	if err := os.Chown(d, -1, gid); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCloseFolderAndNotifyAllFourCases(t *testing.T) {
 	uid := os.Geteuid()
 	gid := os.Getegid()
@@ -195,6 +203,7 @@ func TestCloseFolderAndNotifyAllFourCases(t *testing.T) {
 		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		ownGroup(t, d, gid)
 		if err := os.Chmod(d, 0o770); err != nil {
 			t.Fatal(err)
 		}
@@ -216,6 +225,7 @@ func TestCloseFolderAndNotifyAllFourCases(t *testing.T) {
 			if err := os.Mkdir(d, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			ownGroup(t, d, gid)
 			if err := os.Chmod(d, mode); err != nil {
 				t.Fatal(err)
 			}

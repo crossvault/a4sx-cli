@@ -46,7 +46,7 @@ global.window = { addEventListener() {}, A4SXSidebarMenu: { refresh() {} } };
     command: "a4sx launch --cell worker",
     needs_mac_reduced_consent: true,
   }, { mesh_id: "msh_team1" });
-  assert.ok(back.macReducedConsentNote && back.macReducedConsentNote.includes("--mesh-reduced-isolation"));
+  assert.ok(back.macReducedConsentNote && back.macReducedConsentNote.includes("until you allow reduced isolation"));
   assert.deepStrictEqual(back.macReducedConsent, { meshID: "msh_team1", cellName: "worker" });
 
   // 1b. Side-panel "Allow reduced isolation…" (no onAccepted) labels the confirm button "Allow".
