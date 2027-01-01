@@ -84,7 +84,14 @@ func liveMode(t *testing.T, lp *livePair, cfg Config) (*Mode, *stubHost) {
 	m.Reg = &RegistryClient{Origin: "https://reg.example", Issuer: lp.iss}
 	m.Nonces = NewNonceCache()
 	m.ctx, m.cancel = context.WithCancel(context.Background())
-	t.Cleanup(m.cancel)
+	t.Cleanup(func() {
+		m.cancel()
+		// a part that is just ending may still write the peer view: waited for, and none begins after it, or the test's own
+		// folder can't be removed. Kept locked on purpose; not waited for longer than this (a test may leave it locked itself).
+		for end := time.Now().Add(5 * time.Second); !m.peerViewMu.TryLock() && time.Now().Before(end); {
+			time.Sleep(time.Millisecond)
+		}
+	})
 	return m, h
 }
 
