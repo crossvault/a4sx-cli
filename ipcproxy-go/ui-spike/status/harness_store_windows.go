@@ -17,3 +17,14 @@ func listStorePackages() ([]string, error) {
 	defer k.Close()
 	return k.ReadSubKeyNames(-1)
 }
+
+// storePackageTitle is the name that Windows shows for an installed package, "" when it isn't known.
+func storePackageTitle(fullName string) string {
+	k, err := registry.OpenKey(registry.CURRENT_USER, windowsStorePackagesSubKey+`\`+fullName, registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer k.Close()
+	title, _, _ := k.GetStringValue("DisplayName")
+	return title
+}

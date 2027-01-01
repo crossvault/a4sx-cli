@@ -988,8 +988,19 @@ import { Call } from "/wails/runtime.js";
     }
   }
 
+  // A program that is here only as a part of another one (Codex in ChatGPT) is in that one's row, unless it has cells of its own.
+  function joinParts(list) {
+    const inside = (p) => p && p.installed && p.part_of && !p.running && !(Array.isArray(p.cells) && p.cells.length);
+    return list.filter((p) => p && !inside(p)).map((p) => {
+      const parts = list.filter((q) => inside(q) && q.part_of === p.id);
+      return parts.length ? { ...p, parts: parts.map((q) => q.id), title: [p.name || p.id, ...parts.map((q) => q.name || q.id)].join(" with ") } : p;
+    });
+  }
+
   function renderInstalledRow(entry, snapOS, legacyControls, runningKnown = true) {
-    const legacyMeta = legacyControls ? legacyControls.get(String(entry.id || "").toLowerCase().trim()) : null;
+    const legacyMeta = legacyControls
+      ? [entry.id, ...(entry.parts || [])].map((id) => legacyControls.get(String(id || "").toLowerCase().trim())).find(Boolean) || null
+      : null;
     const row = makeEl("div", {
       class: "programs-live-row is-installed" + (entry.running ? " is-running" : ""),
       role: "listitem",
@@ -1001,7 +1012,7 @@ import { Call } from "/wails/runtime.js";
 
     // Top line: Name + Version (or version -> available badge) + Install method + Companion CLI badge + Connection badge
     const titleLine = makeEl("div", { class: "programs-live-title-line" });
-    titleLine.appendChild(makeEl("span", { class: "programs-live-name", text: entry.name || entry.id || "" }));
+    titleLine.appendChild(makeEl("span", { class: "programs-live-name", text: entry.title || entry.name || entry.id || "" }));
     if (canShowUpdate) {
       const verText = entry.version
         ? entry.version + " \u2192 " + entry.available_version + " available"
@@ -1230,7 +1241,7 @@ import { Call } from "/wails/runtime.js";
       renderPendingRestartBanner(pendingRestartInfo);
     }
 
-    const list = Array.isArray(snap.programs) ? snap.programs : [];
+    const list = joinParts(Array.isArray(snap.programs) ? snap.programs : []);
     const installed = list.filter((p) => p && p.installed);
     const unchecked = list.filter((p) => p && !p.installed && p.check_failed);
     const notInstalled = list.filter((p) => p && !p.installed && !p.check_failed);

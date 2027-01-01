@@ -211,7 +211,8 @@ func defaultReadExeVersion(exePath string) (string, error) {
 	return fmt.Sprintf("%d.%d.%d", major, minor, patch), nil
 }
 
-// defaultReadWindowsAppx asks the user's own list of Store packages; no program is started for it.
+// defaultReadWindowsAppx asks the user's own list of Store packages; no program is started for it. The new ChatGPT app is
+// the package OpenAI.Codex, the older one OpenAI.ChatGPT-Desktop.
 func defaultReadWindowsAppx(_ context.Context, pattern string) (ProgramMSIXInfo, bool, error) {
 	if pattern != "*OpenAI*ChatGPT*" {
 		return ProgramMSIXInfo{}, false, nil

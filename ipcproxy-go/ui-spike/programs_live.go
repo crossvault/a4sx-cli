@@ -43,6 +43,7 @@ const (
 	bundleIDAntigravity = "com.google.antigravity"
 	bundleIDCursor      = "com.todesktop.230313mzl4w4u92"
 	bundleIDChatGPT     = "com.openai.chat"
+	bundleIDCodexApp    = "com.openai.codex" // the former Codex app, and the new ChatGPT app that came from it
 )
 
 // ProgramCompanionCLI describes a separate companion CLI paired with a desktop harness
@@ -89,6 +90,7 @@ type ProgramLiveEntry struct {
 	Version              string               `json:"version,omitempty"`
 	AvailableVersion     string               `json:"available_version,omitempty"`
 	InstallMethod        string               `json:"install_method,omitempty"`
+	PartOf               string               `json:"part_of,omitempty"` // here only as a part of this other program
 	BinaryPath           string               `json:"binary_path,omitempty"`
 	FoundOnlyRunning     bool                 `json:"-"` // BinaryPath is a running process's file: never start it
 	BundlePath           string               `json:"bundle_path,omitempty"`
@@ -159,6 +161,8 @@ type ProgramsLiveEnv struct {
 	RunCommand     func(ctx context.Context, name string, args ...string) ([]byte, error)
 	ReadAppx       func(ctx context.Context, pattern string) (ProgramMSIXInfo, bool, error)
 	StoreVersion   func(id string) (string, bool)
+	// StoreIsNewChatGPT: the package OpenAI.Codex is the ChatGPT app.
+	StoreIsNewChatGPT func() bool
 }
 
 // ProgramsLiveScanner performs strictly read-only detection for all 7 supported harnesses.
@@ -291,6 +295,12 @@ func NewProgramsLiveScanner(env ProgramsLiveEnv) *ProgramsLiveScanner {
 				return pkg.Version, found
 			}
 		}
+		if env.StoreIsNewChatGPT == nil {
+			env.StoreIsNewChatGPT = func() bool {
+				pkg, found, _ := status.StorePackageOf("codex")
+				return found && pkg.IsChatGPT
+			}
+		}
 	}
 	return &ProgramsLiveScanner{env: env, stuck: &programsStuckLooks{}}
 }
@@ -402,7 +412,9 @@ func (s *ProgramsLiveScanner) Scan(ctx context.Context, cells []ProgramLiveCell,
 		}},
 		{"claude-code", "Claude Code", "cli", func(ctx context.Context) ProgramLiveEntry { return s.scanClaudeCode(ctx, userProcs, metric) }},
 		{"cursor", "Cursor", "desktop", func(ctx context.Context) ProgramLiveEntry { return s.scanCursor(ctx, userProcs, macBundles, metric) }},
-		{"codex", "Codex", "cli", func(ctx context.Context) ProgramLiveEntry { return s.scanCodex(ctx, userProcs, metric) }},
+		{"codex", "Codex", "cli", func(ctx context.Context) ProgramLiveEntry {
+			return s.scanCodex(ctx, userProcs, s.findNewChatGPT(macBundles), metric)
+		}},
 		{"chatgpt", "ChatGPT", "desktop", func(ctx context.Context) ProgramLiveEntry {
 			return s.scanChatGPT(ctx, userProcs, macBundles, metric)
 		}},
@@ -1080,7 +1092,30 @@ func (s *ProgramsLiveScanner) scanCursor(ctx context.Context, userProcs []ProcSa
 
 // --- 4. Codex ---
 
-func (s *ProgramsLiveScanner) scanCodex(ctx context.Context, userProcs []ProcSample, metric string) ProgramLiveEntry {
+// inNewChatGPT reports whether a process belongs to the ChatGPT app that brings Codex with it. app is where that is on a Mac.
+func inNewChatGPT(p ProcSample, app newChatGPT) bool {
+	return app.inStore && status.InCodexPackage(p.ExePath) ||
+		app.bundle.BundlePath != "" && pathWithinDir(p.ExePath, app.bundle.BundlePath, "darwin")
+}
+
+// newChatGPT is the ChatGPT app that brings Codex with it, if it's here: as a Store package or as a Mac app.
+type newChatGPT struct {
+	inStore bool
+	bundle  MacAppBundleInfo
+}
+
+func (s *ProgramsLiveScanner) findNewChatGPT(macBundles map[string]MacAppBundleInfo) newChatGPT {
+	var app newChatGPT
+	if s.env.GOOS == "windows" && s.env.StoreIsNewChatGPT != nil {
+		app.inStore = s.env.StoreIsNewChatGPT()
+	}
+	if bi, ok := macBundles[bundleIDCodexApp]; ok && status.IsNewChatGPTApp(bi.BundleID, bi.Name, pathBaseLower(bi.BundlePath)) {
+		app.bundle = bi
+	}
+	return app
+}
+
+func (s *ProgramsLiveScanner) scanCodex(ctx context.Context, userProcs []ProcSample, chatGPT newChatGPT, metric string) ProgramLiveEntry {
 	entry := ProgramLiveEntry{
 		ID:           "codex",
 		Name:         "Codex",
@@ -1094,6 +1129,9 @@ func (s *ProgramsLiveScanner) scanCodex(ctx context.Context, userProcs []ProcSam
 	for _, p := range userProcs {
 		base := pathBaseLower(p.ExePath)
 		if base == "codex" || base == "codex.exe" {
+			if inNewChatGPT(p, chatGPT) {
+				continue // ChatGPT's own, in its row
+			}
 			// Skip separate Codex Desktop app-server daemon when distinguishable.
 			if strings.Contains(strings.ToLower(p.CommandLine), "app-server") {
 				continue
@@ -1128,7 +1166,14 @@ func (s *ProgramsLiveScanner) scanCodex(ctx context.Context, userProcs []ProcSam
 			entry.Installed = true
 			entry.Version = v
 			entry.InstallMethod = "msix"
+			if chatGPT.inStore {
+				entry.PartOf = "chatgpt"
+			}
 		}
+	}
+	if !entry.Installed && chatGPT.bundle.BundlePath != "" {
+		entry.Installed, entry.PartOf = true, "chatgpt"
+		entry.Version, entry.InstallMethod = chatGPT.bundle.Version, "bundle"
 	}
 
 	s.attachWholeTree(&entry, userProcs, rootPIDs, nil)
@@ -1187,7 +1232,12 @@ func (s *ProgramsLiveScanner) scanChatGPT(ctx context.Context, userProcs []ProcS
 
 	case "darwin":
 		entry.BundleID = bundleIDChatGPT
-		if bi, ok := macBundles[bundleIDChatGPT]; ok {
+		bi, ok := macBundles[bundleIDChatGPT]
+		if app := s.findNewChatGPT(macBundles).bundle; app.BundlePath != "" {
+			bi, ok = app, true
+			entry.BundleID = bundleIDCodexApp
+		}
+		if ok {
 			entry.Installed = true
 			entry.Version = bi.Version
 			entry.BundlePath = bi.BundlePath
@@ -1196,7 +1246,7 @@ func (s *ProgramsLiveScanner) scanChatGPT(ctx context.Context, userProcs []ProcS
 			appDirs = append(appDirs, bi.BundlePath)
 		}
 		for _, p := range userProcs {
-			if p.BundleID == bundleIDChatGPT {
+			if p.BundleID == entry.BundleID {
 				if !isElectronHelperProc(p) {
 					rootPIDs = append(rootPIDs, p.PID)
 				}

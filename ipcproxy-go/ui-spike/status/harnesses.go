@@ -71,6 +71,7 @@ type HarnessInfo struct {
 	PluginInstalled bool   `json:"plugin_installed"`
 	WakeMode        string `json:"wake_mode,omitempty"`
 	AgentCLIFound   bool   `json:"agent_cli_found,omitempty"`
+	PartOf          string `json:"part_of,omitempty"` // it's there only as a part of this other program, which has a row of its own
 }
 
 // HostSetup summarizes local host setup state (installed harnesses + reboot watchdog).
@@ -102,6 +103,8 @@ type HarnessDetector struct {
 	ReadPEFileVersion func(string) string
 	// StorePackages lists the full names of the current user's Microsoft Store packages (Windows only).
 	StorePackages func() ([]string, error)
+	// StorePackageTitle is the name Windows shows for one of them.
+	StorePackageTitle func(fullName string) string
 
 	mu       sync.Mutex
 	hasCache bool
@@ -787,7 +790,8 @@ func (d *HarnessDetector) probeClaudeDesktop(_ context.Context) HarnessInfo {
 			}
 		}
 		if !info.Installed {
-			info.Version, info.Installed = d.storeVersionOf(claudeDesktopStorePackage)
+			pkg, found := d.storePackage("claude-desktop")
+			info.Version, info.Installed = pkg.Version, found
 		}
 	case "darwin":
 		for _, app := range []string{
@@ -1067,7 +1071,14 @@ func (d *HarnessDetector) probeCodex(ctx context.Context) HarnessInfo {
 		info.Installed = true
 		info.Version = d.runVersion(ctx, bin, "--version")
 	} else {
-		info.Version, info.Installed = d.storeVersionOf(codexStorePackage)
+		pkg, found := d.storePackage("codex")
+		info.Version, info.Installed = pkg.Version, found
+		if pkg.IsChatGPT {
+			info.PartOf = "chatgpt"
+		}
+		if _, ver, found := d.newChatGPTOnMac(); found {
+			info.Version, info.Installed, info.PartOf = ver, true, "chatgpt"
+		}
 	}
 	return info
 }
@@ -1183,6 +1194,49 @@ func (d *HarnessDetector) probeCursor(ctx context.Context) HarnessInfo {
 	return info
 }
 
+// newChatGPTOnMac finds the ChatGPT app that brings Codex with it. It has the bundle id of the former Codex app, which is no
+// ChatGPT: so its name must say so, too.
+func (d *HarnessDetector) newChatGPTOnMac() (app, version string, found bool) {
+	if d.goos() != "darwin" {
+		return "", "", false
+	}
+	for _, dir := range []string{"/Applications", filepath.Join(d.homeDir(), "Applications")} {
+		for _, name := range []string{"ChatGPT.app", "Codex.app"} {
+			app := filepath.Join(dir, name)
+			if !d.dirExists(app) {
+				continue
+			}
+			b, ok := d.readSmallFile(filepath.Join(app, "Contents", "Info.plist"), 64<<10)
+			if !ok {
+				continue
+			}
+			id, title := plistString(b, "CFBundleIdentifier"), plistString(b, "CFBundleDisplayName")
+			if title == "" {
+				title = plistString(b, "CFBundleName")
+			}
+			if IsNewChatGPTApp(id, title, name) {
+				return app, d.readPlistVersion(filepath.Join(app, "Contents", "Info.plist")), true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// IsNewChatGPTApp reports whether a Mac app with this bundle id, title and folder is the ChatGPT app that brings Codex with it.
+func IsNewChatGPTApp(bundleID, title, folder string) bool {
+	return bundleID == "com.openai.codex" && (isNowChatGPT(title) || strings.EqualFold(folder, "ChatGPT.app"))
+}
+
+func plistString(plist []byte, key string) string {
+	_, rest, ok := bytes.Cut(plist, []byte("<key>"+key+"</key>"))
+	rest, isString := bytes.CutPrefix(bytes.TrimSpace(rest), []byte("<string>"))
+	val, _, closed := bytes.Cut(rest, []byte("</string>"))
+	if !ok || !isString || !closed {
+		return ""
+	}
+	return strings.TrimSpace(string(val))
+}
+
 func (d *HarnessDetector) probeChatGPT(_ context.Context) HarnessInfo {
 	info := HarnessInfo{ID: "chatgpt", Name: "ChatGPT", WakeMode: WakeModePullOnly}
 	home := d.homeDir()
@@ -1205,20 +1259,25 @@ func (d *HarnessDetector) probeChatGPT(_ context.Context) HarnessInfo {
 
 	switch goos {
 	case "windows":
+		pkg, found := d.storePackage("chatgpt")
+		info.Version, info.Installed = pkg.Version, found
 		local := d.localAppData()
 		for _, p := range []string{
 			filepath.Join(local, "Programs", "ChatGPT", "ChatGPT.exe"),
 			filepath.Join(local, "Microsoft", "WindowsApps", "ChatGPT.exe"),
 		} {
 			if d.fileExists(p) {
-				info.Installed = true
+				if !info.Installed { // an older one from OpenAI's site
+					info.Installed = true
+				}
 				break
 			}
 		}
-		if !info.Installed {
-			info.Version, info.Installed = d.storeVersionOf(chatgptStorePackage)
-		}
 	case "darwin":
+		if _, ver, found := d.newChatGPTOnMac(); found {
+			info.Installed, info.Version = true, ver
+			break
+		}
 		for _, app := range []string{
 			"/Applications/ChatGPT.app",
 			filepath.Join(home, "Applications", "ChatGPT.app"),

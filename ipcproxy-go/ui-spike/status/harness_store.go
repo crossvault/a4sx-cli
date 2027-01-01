@@ -77,25 +77,25 @@ func (p storePackage) highestVersion(fullNames []string) (storeVersion, bool) {
 	return best, found
 }
 
-// storeVersionOf is the version of a Store package installed for the current user. It only looks at package
-// names; nothing in the package is opened or started. Always "not found" on other systems than Windows.
-func (d *HarnessDetector) storeVersionOf(p storePackage) (string, bool) {
+// isNowChatGPT: in 2026 OpenAI's Codex app became the new ChatGPT app. Its package kept the name OpenAI.Codex; what it is
+// only its title says, the name in the Start menu.
+func isNowChatGPT(title string) bool { return strings.EqualFold(strings.TrimSpace(title), "ChatGPT") }
+
+// storePackage looks for the Store package of "chatgpt", "codex" or "claude-desktop" installed for the current user. It only
+// looks at the packages' names and titles; nothing in a package is opened or started. Never found on other systems than Windows.
+func (d *HarnessDetector) storePackage(id string) (StorePackage, bool) {
 	if d.goos() != "windows" {
-		return "", false
+		return StorePackage{}, false
 	}
-	list := listStorePackages
+	list, title := listStorePackages, storePackageTitle
 	if d != nil && d.StorePackages != nil {
-		list = d.StorePackages
+		list, title = d.StorePackages, func(string) string { return "" }
 	}
-	names, err := list()
-	if err != nil {
-		return "", false
+	if d != nil && d.StorePackageTitle != nil {
+		title = d.StorePackageTitle
 	}
-	v, ok := p.highestVersion(names)
-	if !ok {
-		return "", false
-	}
-	return v.String(), true
+	pkg, found, err := storePackageIn(id, list, title)
+	return pkg, found && err == nil
 }
 
 // StorePackage is an installed Microsoft Store package of the current user.
@@ -103,15 +103,17 @@ type StorePackage struct {
 	Version    string
 	FamilyName string
 	FullName   string
+	IsChatGPT  bool // the new ChatGPT app, which brings Codex with it
 }
 
 // StorePackageOf looks for the Store package of "chatgpt" or "codex" by name only; nothing is opened or started.
+// The new ChatGPT app is found as both.
 func StorePackageOf(id string) (StorePackage, bool, error) {
-	return storePackageIn(id, listStorePackages)
+	return storePackageIn(id, listStorePackages, storePackageTitle)
 }
 
-func storePackageIn(id string, list func() ([]string, error)) (StorePackage, bool, error) {
-	p, ok := map[string]storePackage{"chatgpt": chatgptStorePackage, "codex": codexStorePackage}[id]
+func storePackageIn(id string, list func() ([]string, error), title func(fullName string) string) (StorePackage, bool, error) {
+	p, ok := map[string]storePackage{"chatgpt": chatgptStorePackage, "codex": codexStorePackage, "claude-desktop": claudeDesktopStorePackage}[id]
 	if !ok {
 		return StorePackage{}, false, nil
 	}
@@ -122,9 +124,20 @@ func storePackageIn(id string, list func() ([]string, error)) (StorePackage, boo
 	if err != nil {
 		return StorePackage{}, false, err
 	}
+	if id != "claude-desktop" {
+		if pkg, found := codexStorePackage.newest(names); found && isNowChatGPT(title(pkg.FullName)) {
+			pkg.IsChatGPT = true
+			return pkg, true, nil
+		}
+	}
+	pkg, found := p.newest(names)
+	return pkg, found, nil
+}
+
+func (p storePackage) newest(names []string) (StorePackage, bool) {
 	best, found := p.highestVersion(names)
 	if !found {
-		return StorePackage{}, false, nil
+		return StorePackage{}, false
 	}
 	out := StorePackage{Version: best.String(), FamilyName: p.name + "_" + p.publisher}
 	for _, full := range names {
@@ -132,5 +145,11 @@ func storePackageIn(id string, list func() ([]string, error)) (StorePackage, boo
 			out.FullName = full
 		}
 	}
-	return out, true, nil
+	return out, true
+}
+
+// InCodexPackage reports whether a program's file is one of the Store package OpenAI.Codex, in any of its versions.
+func InCodexPackage(exe string) bool {
+	_, ok := codexStorePackage.highestVersion(strings.FieldsFunc(exe, func(r rune) bool { return r == '/' || r == '\\' }))
+	return ok
 }

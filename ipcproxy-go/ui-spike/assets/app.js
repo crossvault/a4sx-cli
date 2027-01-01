@@ -517,7 +517,7 @@ function cursorAppOnlyNotice(kind, hLabel) {
 function detectedChatPrograms() {
   const hs = hostSetupState || (snap && snap.host_setup) || null;
   const list = (hs && Array.isArray(hs.harnesses)) ? hs.harnesses : [];
-  return list.filter((h) => h && h.installed && h.name).map((h) => String(h.name));
+  return list.filter((h) => h && h.installed && h.name && !h.part_of).map((h) => String(h.name));
 }
 // Plain-language instructions per supported program when 0 open chats are found.
 const CHAT_PROGRAM_STEPS = {
@@ -536,7 +536,7 @@ function emptyChatProgramInstructions() {
   const items = [];
   const seen = new Set();
   for (const h of list) {
-    if (!h || !h.installed) continue;
+    if (!h || !h.installed || h.part_of) continue;
     const id = String(h.id || "").toLowerCase().trim();
     const spec = CHAT_PROGRAM_STEPS[id];
     const name = (spec && spec.name) || String(h.name || id || "").trim();
@@ -14028,7 +14028,9 @@ function renderHostSetup() {
 
   const tbody = $("#harnesses-table tbody");
   if (!tbody) return;
-  const list = (hs && Array.isArray(hs.harnesses)) ? hs.harnesses : [];
+  const all = (hs && Array.isArray(hs.harnesses)) ? hs.harnesses : [];
+  const list = all.filter((h) => !h.part_of); // that one is in the row of the program it's a part of
+  const withParts = (h) => [h.name || h.id || "", ...all.filter((p) => p.part_of && p.part_of === h.id).map((p) => p.name)].join(" with ");
   if (typeof updateFirstCellProgramsText === "function") updateFirstCellProgramsText();
   if (!hs) {
     tbody.replaceChildren(
@@ -14053,7 +14055,7 @@ function renderHostSetup() {
       ? domEl("span", { class: "pill pill-accent", text: "Wakes by itself" })
       : (h.wake_mode === "pull_only" ? domEl("span", { class: "pill pill-dim", text: "Reads when asked" }) : null);
     return domEl("tr", { class: h.installed ? "" : "dim" },
-      domEl("td", null, domEl("span", { class: "harness-name-cell" }, domEl("span", { text: h.name || h.id || "" }), instPill)),
+      domEl("td", null, domEl("span", { class: "harness-name-cell" }, domEl("span", { text: withParts(h) }), instPill)),
       domEl("td", { class: "mono" }, h.version ? String(h.version) : domEl("span", { class: "muted", text: "—" })),
       domEl("td", null, domEl("span", { class: "harness-name-cell" }, plugPill, wakePill))
     );
