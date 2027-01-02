@@ -2,18 +2,23 @@
 # their own check, packages.yml. Rules for every workflow here: read access only, every action pinned by its full commit sha,
 # never pull_request_target.
 #
-# By hand (Actions, ci, Run workflow) with "all": every test in tests/ and every Go package, on all three systems.
+# By hand (Actions, ci, Run workflow): some Python test files on macOS only, for what the quick check leaves out there.
 name: ci
+run-name: ${{ inputs.mac_tests && format('macOS tests of {0}', inputs.commit || github.sha) || '' }}
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
-      all:
-        description: "Run all tests, not only the small core (takes long)"
-        type: boolean
-        default: false
+      mac_tests:
+        description: "Python tests to run on macOS, with spaces between: tests/test_x.py or tests/test_x.py::test_y"
+        type: string
+        required: true
+      commit:
+        description: "The commit to check, all 40 characters (empty: the newest one)"
+        type: string
+        default: ""
 permissions:
   contents: read
 # A newer push to a pull request replaces the running check. Every push to main has a group of its own: in a shared one, GitHub would
@@ -24,13 +29,43 @@ concurrency:
 defaults:
   run:
     shell: bash
-env:
-  ALL: ${{ inputs.all && '1' || '' }}
 jobs:
+  mac-tests:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: only test files of this repository, and a whole commit number
+        env:
+          TESTS: ${{ inputs.mac_tests }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          one='tests/test_[A-Za-z0-9_]+[.]py(::[A-Za-z0-9_]+)?'
+          files="^$one( $one)*\$"
+          commit='^([0-9a-f]{40})?$'
+          [[ "$TESTS" =~ $files ]]
+          [[ "$COMMIT" =~ $commit ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: test tools
+        run: python -m pip install -r tests/requirements.txt
+      - name: tests
+        env:
+          TESTS: ${{ inputs.mac_tests }}
+        run: |
+          read -ra files <<< "$TESTS"
+          python -m pytest -v -rsfE "${files[@]}"
+
   python:
+    if: github.event_name != 'workflow_dispatch'
     name: python (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ inputs.all && 240 || 15 }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -53,10 +88,10 @@ jobs:
       - name: test tools
         run: python -m pip install -r tests/requirements.txt
       - name: tests
-        run: |
-          if [ -n "$ALL" ]; then python -m pytest -q -n auto tests; else python -m pytest -q @tests/core.txt; fi
+        run: python -m pytest -q @tests/core.txt
 
   files:
+    if: github.event_name != 'workflow_dispatch'
     name: files fit together
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -81,9 +116,10 @@ jobs:
           python ipcproxy-go/gen/gen_cli_texts.py --check
 
   go:
+    if: github.event_name != 'workflow_dispatch'
     name: go (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ inputs.all && 120 || 25 }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -108,7 +144,7 @@ jobs:
       - name: "command line and proxy: tests"
         working-directory: ipcproxy-go
         run: |
-          if [ -n "$ALL" ] || [ "$RUNNER_OS" = Linux ]; then go test -timeout 20m ./...; else go test $CORE; fi
+          if [ "$RUNNER_OS" = Linux ]; then go test -timeout 20m ./...; else go test $CORE; fi
       - name: "app: vet"
         working-directory: ipcproxy-go/ui-spike
         run: go vet -tags "$APP_TAGS" ./...
@@ -120,9 +156,10 @@ jobs:
         env:
           A4SX_TESTS_NEED_NODE: "1"     # the page's scripts are tested with Node.js: fail without it, don't skip
         run: |
-          if [ -n "$ALL" ] || [ "$RUNNER_OS" = Windows ]; then go test -tags "$APP_TAGS" ./...; else go test -tags "$APP_TAGS" ./status/... ./openagain/... ./cellchat/... ./cmd/...; fi
+          if [ "$RUNNER_OS" = Windows ]; then go test -tags "$APP_TAGS" ./...; else go test -tags "$APP_TAGS" ./status/... ./openagain/... ./cellchat/... ./cmd/...; fi
 
   release-ci-tests:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -137,6 +174,7 @@ jobs:
         run: python -I tests/test_cli_release_ci.py -v
 
   secret-scan:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

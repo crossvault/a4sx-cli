@@ -5,7 +5,7 @@ Starting with `1.0.0`, the CLI follows [Semantic Versioning](https://semver.org/
 
 ---
 
-## [1.1.2] — RELEASE-DAY
+## [1.1.2] — 2027-01-02
 
 Cells stay connected to their mesh more reliably.
 
@@ -16,7 +16,7 @@ Cells stay connected to their mesh more reliably.
 - **First start:** if you start two cells at the same moment on a computer that has never run one, both now join the same local group. Before, they could end up in different ones.
 - **Background cells:** empty lines or a damaged character on a cell's control connection no longer end it with an error, and a cell's status is always read in one piece.
 - **Antigravity:** if an agent reports an action without a usable id, a4sx stops the cell, as before. Its note now also names the files the action was about.
-- **Updating on Windows:** if the path to Python has letters such as ä, ö or ü, `a4sx update` no longer writes a start file that doesn't work. It changes nothing and tells you what you can do.
+- **Updating on Windows:** if the path to Python has letters such as ä, ö or ü, `a4sx update` no longer writes a start file that doesn't work. It keeps the one you have and tells you what you can do. Sometimes that advice doesn't fit yet: it tells you to install another Python although yours is fine.
 - **Old links on Windows:** if a4sx finds a link to a folder that no longer exists, it now removes it correctly.
 
 **How to update**
@@ -31,7 +31,7 @@ Cells stay connected to their mesh more reliably.
 - On Windows, `a4sx mesh cell stop` still ends the connection of a chat you've attached at once, without sending waiting messages first. The chat itself stays open.
 - A Claude Code cell that starts with permission prompts skipped takes mesh messages without asking you. `a4sx mesh cell auto-allow <cell name> off` turns that off, but Claude Code may still take some. To keep them out, add `"crossSessionInbound": "hold"` to your own Claude Code settings.
 - On Windows, if more than 16 messages reach the same cell at the same moment, some can still get lost, and the sender may not be told.
-- On Windows, if your user name has letters such as ä, ö or ü, please use the a4sx Mesh app for now. Installing the command line with PowerShell doesn't work there yet.
+- On Windows, if your user name has letters such as ä, ö or ü, installing the command line with PowerShell doesn't work yet.
 - After a crash or a power failure, a message can still get lost. It can also arrive twice, because a4sx sends unconfirmed messages again.
 - This isn't a complete list. Some known issues of 1.1.1 are still there too.
 
